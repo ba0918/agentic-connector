@@ -66,6 +66,15 @@ class Recovery(Sandbox):
         self.assertEqual(self.resume(a["id"], model="new")["status"], "load_failed")
         self.assertFalse((self.work / "session-a").exists())
 
+    def test_switch_acknowledgement_is_not_a_model_report(self):
+        for flag, expected in (("silent", "model_unverified"), ("unchanged", "model_mismatch")):
+            item = self.add(flag, flag)
+            key = self.submit(job(flag))[0]["id"]
+            item["model"] = "next"
+            self.user("register", update=True, **item)
+            self.assertEqual(self.resume(key, model="next")["status"], expected)
+            self.assertEqual((self.work / flag).read_text(), "task-" + flag)
+
     def test_crash_preserves_only_metadata_and_never_resends(self):
         self.add("fast", "signal")
         self.add("slow", "hold")

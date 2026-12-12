@@ -135,13 +135,14 @@ class Agent:
             self.model, self.option = model_report(info)
 
     async def switch(self, model):
+        self.model = None
         if self.option:
             info = await self.rpc("session/set_config_option", sessionId=self.session,
                                   configId=self.option, value=model)
-            self.model, self.option = model_report(info)
         else:
-            await self.rpc("session/set_model", sessionId=self.session, modelId=model)
-            self.model = model
+            info = await self.rpc("session/set_model", sessionId=self.session, modelId=model)
+        if info and (info.get("configOptions") or info.get("models")):
+            self.model, self.option = model_report(info)
 
     async def prompt(self, text):
         self.messages.clear()

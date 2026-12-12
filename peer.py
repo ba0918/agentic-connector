@@ -61,6 +61,11 @@ for line in sys.stdin:
                 send(id=msg["id"], error=dict(code=-32601, message="unsupported"))
                 continue
             Path("model").write_text(params["modelId"])
+            if "silent" not in flags:
+                selected = "m" if "unchanged" in flags else params["modelId"]
+                send(method="session/update", params=dict(sessionId=session, update=dict(
+                    sessionUpdate="config_option_update",
+                    configOptions=[dict(id="model", category="model", currentValue=selected)])))
             result = {}
         case "session/new":
             assert params["cwd"] == str(Path.cwd())

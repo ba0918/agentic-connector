@@ -19,6 +19,17 @@ def clean(text):
     return TRAILING.sub(lambda m: " " if m[0] == "," else m[0], text)
 
 
+class DuplicateKey(ValueError):
+    pass
+
+
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise DuplicateKey
+    return obj
+
+
 def edit(text, source, keys, value):
     decoder = json.JSONDecoder()
     start = source.index("{")
@@ -62,7 +73,10 @@ def install(base, project, command, update):
                     continue
                 text = path.read_text()
                 source = clean(text)
-                data = json.loads(source)
+                try:
+                    data = json.loads(source, object_pairs_hook=unique_object)
+                except DuplicateKey:
+                    return "conflict"
                 configs[path] = text, source, data
                 mcp = data.get("mcp", {})
                 for keys, servers in [(("mcp", NAME), mcp),

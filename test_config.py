@@ -95,6 +95,18 @@ class Setup(Sandbox):
                 self.assertEqual(path.read_text(), original)
                 self.assertEqual(status, "conflict")
 
+    def test_duplicate_jsonc_keys_block_update(self):
+        path = self.work / "opencode.jsonc"
+        original = '''{"mcp":{"servers":{
+            "agentic-connector":{}, // shadowed
+            "agentic-connector":{"command":["other"]}
+        }}}'''
+        path.write_text(original)
+        status = self.run_cli("setup", "opencode", "project", "--project", str(self.work),
+                              "--update")
+        self.assertEqual(status, "conflict")
+        self.assertEqual(path.read_text(), original)
+
     def test_add_to_user_jsonc_preserves_other_servers(self):
         path = self.root / ".config/opencode/opencode.jsonc"
         path.parent.mkdir(parents=True)

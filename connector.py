@@ -1,0 +1,50 @@
+"""Local MCP connector for Linux and WSL (Python 3.11+)."""
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from storage import directory, locked, replace, setting
+
+
+def setup(args):
+    project = directory(args.project) if args.project else None
+    command = [sys.executable, str(Path(__file__).resolve()), "serve"]
+    if project:
+        command += ["--project", project]
+    if args.product == "claude":
+        path = (Path(project) / ".mcp.json" if project else
+                Path(os.getenv("CLAUDE_CONFIG_DIR", Path.home())) / ".claude.json")
+        key = "mcpServers"
+        entry = {"type": "stdio", "command": command[0], "args": command[1:]}
+    else:
+        base = Path(project) if project else Path(
+            os.getenv("XDG_CONFIG_HOME", Path.home() / ".config")) / "opencode"
+        path = base / "opencode.json"
+        key = "mcp"
+        entry = {"type": "local", "command": command}
+    with locked(path):
+        data = json.loads(path.read_bytes()) if path.exists() else {}
+        status = setting(data.setdefault(key, {}), "agentic-connector", entry, args.update)
+        if status in ("added", "updated"):
+            replace(path, json.dumps(data, ensure_ascii=False, indent=2))
+        return status
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    install = commands.add_parser("setup", help="Configure the agentic-connector MCP server")
+    install.add_argument("product", choices=["claude", "opencode"])
+    install.add_argument("scope", choices=["user", "project"])
+    install.add_argument("--project")
+    install.add_argument("--update", action="store_true")
+    args = parser.parse_args()
+    if (args.scope == "project") != bool(args.project):
+        parser.error("--project DIR is required only for project scope")
+    print(setup(args))
+
+
+if __name__ == "__main__":
+    main()

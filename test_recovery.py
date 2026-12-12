@@ -1,3 +1,4 @@
+import asyncio
 import os
 import signal
 from unittest.mock import patch
@@ -127,6 +128,33 @@ class Recovery(Sandbox):
         self.assertNotIn("slow", rows())
         self.assertEqual((self.work / "session-slow").read_text(), "follow")
         self.assertEqual((self.work / "slow").read_text(), "follow")
+
+    def test_history_timeout_never_cancels_unknown_work(self):
+        from delegate import worker
+        from records import Records
+        item = self.add("a", "drop", "stall-load")
+        row, = self.submit(job("a"))
+        self.assertEqual(row["status"], "unknown")
+        os.mkfifo(self.work / "loading")
+        fd = os.open(self.work / "loading", os.O_RDWR | os.O_NONBLOCK)
+        self.addCleanup(os.close, fd)
+
+        async def load():
+            loop = asyncio.get_running_loop()
+            now = [100]
+            loop.time = lambda: now[0]
+            def expire():
+                loop.remove_reader(fd)
+                now[0] = 110
+            loop.add_reader(fd, expire)
+            request = dict(cwd=self.cwd, batch="history", subject="")
+            return await worker(Records(), {"a": item}, request, dict(id=row["id"]), True)
+
+        with patch.dict(os.environ, self.env, clear=True):
+            result = asyncio.run(load())
+        self.assertEqual(result.get("reason"), "idle")
+        self.assertFalse((self.work / "cancel-a").exists())
+        self.assertEqual(self.user("consultations", cwd=self.cwd)[0]["status"], "unknown")
 
     def test_only_confirmed_records_expire(self):
         self.add("ok")

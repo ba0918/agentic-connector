@@ -31,6 +31,7 @@ class Agent:
         self.process = None
         self.model = self.option = None
         self.observe = None
+        self.prompt_sent = False
 
     async def start(self, cwd):
         self.process = await asyncio.create_subprocess_exec(
@@ -58,6 +59,8 @@ class Agent:
 
     async def send(self, **packet):
         self.process.stdin.write((json.dumps(dict(jsonrpc="2.0", **packet)) + "\n").encode())
+        if packet.get("method") == "session/prompt":
+            self.prompt_sent = True
         await self.process.stdin.drain()
 
     async def rpc(self, method, **params):
@@ -82,7 +85,7 @@ class Agent:
 
     async def cancel(self):
         self.observe = None
-        if self.session:
+        if self.prompt_sent:
             try:
                 async with asyncio.timeout(1):
                     await self.send(method="session/cancel", params=dict(sessionId=self.session))

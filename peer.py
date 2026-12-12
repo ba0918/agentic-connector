@@ -53,6 +53,10 @@ for line in sys.stdin:
                 continue
             result = dict(protocolVersion=1, agentCapabilities={"loadSession": "unsupported" not in flags})
         case "session/load":
+            if "stall-load" in flags:
+                signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                Path("loading").write_text("ready")
+                continue
             if params["sessionId"] != session or not archive.exists():
                 send(id=msg["id"], error=dict(code=-32602, message="gone"))
                 continue

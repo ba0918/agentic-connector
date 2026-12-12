@@ -109,5 +109,6 @@ for line in sys.stdin:
                 break
             if "empty" not in flags:
                 update("agent_message_chunk", authorize() if "ask" in flags else name)
-            result = dict(stopReason="end_turn")
+            result = dict(stopReason=next((f for f in flags if f in (
+                "max_tokens", "max_turn_requests", "refusal")), "end_turn"))
     send(id=msg["id"], result=result)

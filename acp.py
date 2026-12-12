@@ -152,7 +152,10 @@ class Agent:
         result = await self.rpc("session/prompt", sessionId=self.session,
                                 prompt=[dict(type="text", text=text)])
         reason = result["stopReason"]
+        if reason == "cancelled":
+            return dict(status="cancelled")
         if reason != "end_turn":
-            return {"status": "cancelled" if reason == "cancelled" else "incomplete"}
+            known = ("max_tokens", "max_turn_requests", "refusal")
+            return dict(status="incomplete", reason=reason if reason in known else "unknown")
         answer = "".join(m["text"] for m in self.messages if m["role"] == "agent")
         return dict(status="answered", answer=answer) if answer else dict(status="no_answer")

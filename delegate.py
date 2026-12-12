@@ -70,6 +70,8 @@ async def run(agent, entry, job, row, old, history, save):
         result = dict(status="unknown" if agent.process else "launch_failed")
     try:
         if not history and (not old or row["status"] == "running"):
+            if "reason" in result:
+                row["reason"] = result["reason"]
             row.update(status=result["status"], time=time.time())
             save(row)
         return row | result

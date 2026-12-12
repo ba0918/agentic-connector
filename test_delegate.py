@@ -40,6 +40,15 @@ class Delegation(Sandbox):
             self.assertEqual(row["answer"], row["name"])
             self.assertEqual((self.work / row["name"]).read_text(), "task-" + row["name"])
 
+    def test_incomplete_reasons_survive_reconnection(self):
+        reasons = ["max_tokens", "max_turn_requests", "refusal"]
+        for reason in reasons:
+            self.add(reason, reason)
+        rows = self.batch(*reasons)
+        self.assertEqual([r.get("reason") for r in rows], reasons)
+        saved = self.connect()("consultations", cwd=str(self.work))
+        self.assertEqual({r["name"]: r["reason"] for r in saved}, {r: r for r in reasons})
+
     def test_unverified_exception_never_overrides_mismatch(self):
         self.add("yes", "missing", trust=True)
         self.add("no", "missing")

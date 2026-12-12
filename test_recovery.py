@@ -113,6 +113,24 @@ class Recovery(Sandbox):
         self.assertEqual(self.resume(a["id"], model="new")["status"], "load_failed")
         self.assertFalse((self.work / "session-a").exists())
 
+    def test_resume_failure_is_distinct_from_original_work(self):
+        item = self.add("a", "fixed")
+        self.add("b", "unsupported")
+        a, b = self.submit(job("a"), job("b"))
+        item["model"] = "new"
+        self.user("register", update=True, **item)
+        attempts = self.submit(dict(id=a["id"], prompt="follow", model="new"),
+                               dict(id=b["id"], prompt="follow"))
+        rows = self.connect()("consultations", cwd=self.cwd)
+        saved = {r["id"]: r for r in rows}
+        for original, attempt in zip((a, b), attempts):
+            row = saved[original["id"]]
+            for field in ("batch", "session", "status", "model", "progress"):
+                self.assertEqual(row[field], original[field])
+            for field in ("batch", "name", "status"):
+                self.assertEqual(row["attempt"][field], attempt[field])
+        self.assertEqual(self.resume(a["id"])["status"], "model_changed")
+
     def test_mode_only_load_result_preserves_model_mismatch(self):
         item = registration("a", PEER, "a", "mode-only")
         self.user("register", **item, allow_unverified=True)

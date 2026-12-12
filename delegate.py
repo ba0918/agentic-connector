@@ -56,7 +56,10 @@ async def run(agent, entry, job, row, old, history, save):
             timer.reschedule(state.limit()[0])
             agent.prompt_deadline = timer.when()
             row["progress"] = dict(change, time=time.time())
-            save(row if agent.prompt_sent else old | {"progress": row["progress"]})
+            if agent.prompt_sent:
+                save(row)
+            elif not history:
+                save(old | {"attempt": dict(row, status="starting", time=time.time())})
 
     agent.observe = observe
     try:
@@ -72,11 +75,14 @@ async def run(agent, entry, job, row, old, history, save):
     except Exception:
         result = dict(status="unknown" if agent.process else "launch_failed")
     try:
-        if not history and (not old or row["status"] == "running"):
+        if not history:
             if "reason" in result:
                 row["reason"] = result["reason"]
             row.update(status=result["status"], time=time.time())
-            save(row)
+            if old and not agent.prompt_sent:
+                save(old | {"attempt": row})
+            else:
+                save(row)
         return row | result
     finally:
         await agent.close()

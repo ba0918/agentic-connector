@@ -19,11 +19,10 @@ def setup(args):
         key = "mcpServers"
         entry = {"type": "stdio", "command": command[0], "args": command[1:]}
     else:
+        from opencode_config import install
         base = Path(project) if project else Path(
             os.getenv("XDG_CONFIG_HOME", Path.home() / ".config")) / "opencode"
-        path = base / "opencode.json"
-        key = "mcp"
-        entry = {"type": "local", "command": command}
+        return install(base, project, command, args.update)
     with locked(path):
         data = json.loads(path.read_bytes()) if path.exists() else {}
         status = setting(data.setdefault(key, {}), "agentic-connector", entry, args.update)

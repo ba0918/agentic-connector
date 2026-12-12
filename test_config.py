@@ -82,6 +82,43 @@ class Registry(Sandbox):
 
 
 class Setup(Sandbox):
+    def test_add_to_user_jsonc_preserves_other_servers(self):
+        path = self.root / ".config/opencode/opencode.jsonc"
+        path.parent.mkdir(parents=True)
+        path.write_text('{"mcp":{"servers":{"existing":{"command":["x,}"]}}}}')
+        args = ["setup", "opencode", "user"]
+        self.assertEqual(self.run_cli(*args), "added")
+        self.assertEqual(self.run_cli(*args), "unchanged")
+        servers = json.loads(path.read_text())["mcp"]["servers"]
+        self.assertEqual(servers["existing"]["command"], ["x,}"])
+        self.assertIn("agentic-connector", servers)
+
+    def test_opencode_jsonc_conflict(self):
+        path = self.work / "opencode.jsonc"
+        original = '''{ // retain
+          "mcp": {"servers": {"agentic-connector": {"type":"local","command":["other"]},}},
+          "instructions": ["https://example.org/*"], /* keep */
+        }'''
+        path.write_text(original)
+        args = ["setup", "opencode", "project", "--project", str(self.work)]
+        self.assertEqual(self.run_cli(*args), "conflict")
+        self.assertEqual(path.read_text(), original)
+        self.assertEqual(self.run_cli(*args, "--update"), "updated")
+        self.assertEqual(self.run_cli(*args), "unchanged")
+        self.assertIn("https://example.org/*", path.read_text())
+
+    def test_project_hidden_config_conflict_with_direct_file(self):
+        direct = self.work / "opencode.json"
+        direct.write_text("{}")
+        hidden = self.work / ".opencode/opencode.jsonc"
+        hidden.parent.mkdir()
+        hidden.write_text('{"mcp":{"agentic-connector":{"type":"local","command":["old"]}}}')
+        args = ["setup", "opencode", "project", "--project", str(self.work)]
+        self.assertEqual(self.run_cli(*args), "conflict")
+        self.assertEqual(direct.read_text(), "{}")
+        self.assertEqual(self.run_cli(*args, "--update"), "updated")
+        self.assertEqual(self.run_cli(*args), "unchanged")
+
     def test_merge_only_on_explicit_update(self):
         for product, scope, path, key in [
             ("claude", "user", self.root / ".claude.json", "mcpServers"),
@@ -90,13 +127,17 @@ class Setup(Sandbox):
             ("opencode", "project", self.work / "opencode.json", "mcp"),
         ]:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps({"other": 1, key: {"existing": {}}}))
+            servers = {"existing": {}}
+            path.write_text(json.dumps({"other": 1, key: (
+                {"servers": servers} if product == "opencode" else servers)}))
+            def entries(data):
+                return data[key]["servers"] if product == "opencode" else data[key]
             args = ["setup", product, scope]
             if scope == "project":
                 args += ["--project", str(self.work / ".." / "work")]
             self.assertEqual(self.run_cli(*args), "added")
             original = path.read_bytes()
-            entry = json.loads(original)[key]["agentic-connector"]
+            entry = entries(json.loads(original))["agentic-connector"]
             cmd = entry["command"]
             if product == "claude":
                 cmd = [cmd, *entry["args"]]
@@ -104,11 +145,11 @@ class Setup(Sandbox):
             self.assertEqual(self.run_cli(*args), "unchanged")
             self.assertEqual(original, path.read_bytes())
             data = json.loads(original)
-            data[key]["agentic-connector"] = {}
+            entries(data)["agentic-connector"] = {}
             path.write_text(json.dumps(data))
             self.assertEqual(self.run_cli(*args), "conflict")
             self.assertEqual(json.loads(path.read_bytes()), data)
             self.assertEqual(self.run_cli(*args, "--update"), "updated")
             self.assertEqual(original, path.read_bytes())
-            self.assertEqual(data[key]["existing"], {})
+            self.assertEqual(entries(data)["existing"], {})
             self.assertEqual(data["other"], 1)

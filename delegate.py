@@ -27,13 +27,16 @@ async def exchange(agent, entry, job, row, old, history, save):
         return dict(status="load_failed" if old else "session_failed")
     if history:
         return dict(status="loaded", messages=agent.messages, work_status=old["status"])
+    require_confirmation = False
     if old and old["model"] != entry["model"]:
+        require_confirmation = check_model(agent.model, entry) == "mismatch"
         try:
             await agent.switch(entry["model"])
         except Rejected:
             return dict(status="model_switch_failed")
     check = row["model_check"] = check_model(agent.model, entry)
-    if check == "mismatch" or (check == "unverified" and not entry.get("allow_unverified")):
+    if check == "mismatch" or (check == "unverified" and
+                               (require_confirmation or not entry.get("allow_unverified"))):
         return dict(status="model_" + check)
     row.update(session=agent.session, status="running", time=time.time())
     save(row)

@@ -121,6 +121,14 @@ class Recovery(Sandbox):
         self.assertEqual((self.work / "a").read_text(), "task-a")
 
     def test_switch_acknowledgement_is_not_a_model_report(self):
+        item = registration("trusted", PEER, "trusted", "silent")
+        self.user("register", **item, allow_unverified=True)
+        key = self.submit(job("trusted"))[0]["id"]
+        item["model"] = "next"
+        self.user("register", update=True, **item, allow_unverified=True)
+        self.assertEqual(self.resume(key, model="next")["status"], "model_unverified")
+        self.assertEqual((self.work / "trusted").read_text(), "task-trusted")
+
         for flag, expected in (("silent", "model_unverified"), ("unchanged", "model_mismatch")):
             item = self.add(flag, flag)
             key = self.submit(job(flag))[0]["id"]

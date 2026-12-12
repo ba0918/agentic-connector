@@ -21,13 +21,6 @@ def permission(params, session, policy):
     return {"outcome": "cancelled"}
 
 
-def model_report(info):
-    for option in info.get("configOptions") or []:
-        if option.get("category") == "model" or option.get("id") == "model":
-            return option.get("currentValue"), option["id"]
-    return (info.get("models") or {}).get("currentModelId"), None
-
-
 class Agent:
     def __init__(self, profile):
         self.profile = profile
@@ -118,7 +111,18 @@ class Agent:
                 if content["type"] == "text":
                     self.messages.append(dict(role=kind.split("_")[0], text=content["text"]))
             elif kind == "config_option_update":
-                self.model, self.option = model_report(update)
+                self.apply_model(update)
+
+    def apply_model(self, info):
+        for option in info.get("configOptions") or []:
+            if option.get("category") == "model" or option.get("id") == "model":
+                self.option = option["id"]
+                if option.get("currentValue"):
+                    self.model = option["currentValue"]
+                    return
+        current = (info.get("models") or {}).get("currentModelId")
+        if current:
+            self.model = current
 
     async def open(self, cwd, session=None):
         if session:
@@ -131,8 +135,7 @@ class Agent:
             self.session = info["sessionId"]
         if not isinstance(self.session, str) or not self.session:
             raise Rejected
-        if info.get("models") or info.get("configOptions"):
-            self.model, self.option = model_report(info)
+        self.apply_model(info)
 
     async def switch(self, model):
         self.model = None
@@ -141,8 +144,7 @@ class Agent:
                                   configId=self.option, value=model)
         else:
             info = await self.rpc("session/set_model", sessionId=self.session, modelId=model)
-        if info and (info.get("configOptions") or info.get("models")):
-            self.model, self.option = model_report(info)
+        self.apply_model(info or {})
 
     async def prompt(self, text):
         self.messages.clear()

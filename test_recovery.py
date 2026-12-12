@@ -66,6 +66,13 @@ class Recovery(Sandbox):
         self.assertEqual(self.resume(a["id"], model="new")["status"], "load_failed")
         self.assertFalse((self.work / "session-a").exists())
 
+    def test_mode_only_load_result_preserves_model_mismatch(self):
+        item = registration("a", PEER, "a", "mode-only")
+        self.user("register", **item, allow_unverified=True)
+        key = self.submit(job("a"))[0]["id"]
+        self.assertEqual(self.resume(key)["status"], "model_mismatch")
+        self.assertEqual((self.work / "a").read_text(), "task-a")
+
     def test_switch_acknowledgement_is_not_a_model_report(self):
         for flag, expected in (("silent", "model_unverified"), ("unchanged", "model_mismatch")):
             item = self.add(flag, flag)

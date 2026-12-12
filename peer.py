@@ -56,6 +56,11 @@ for line in sys.stdin:
             update("user_message_chunk", archive.read_text())
             update("agent_message_chunk", name)
             result = dict(models=dict(currentModelId="m", availableModels=[]))
+            if "mode-only" in flags:
+                send(method="session/update", params=dict(sessionId=session, update=dict(
+                    sessionUpdate="config_option_update",
+                    configOptions=[dict(id="model", category="model", currentValue="other")])))
+                result = dict(configOptions=[dict(id="mode", category="mode", currentValue="ask")])
         case "session/set_model":
             if "fixed" in flags:
                 send(id=msg["id"], error=dict(code=-32601, message="unsupported"))

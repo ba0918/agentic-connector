@@ -55,6 +55,36 @@ class Recovery(Sandbox):
         self.assertEqual((self.work / "model").read_text(), "next")
         self.assertEqual((self.work / "session-a").read_text(), "follow")
 
+    def test_permission_during_load_extends_idle_through_prompt(self):
+        from delegate import worker
+        from records import Records
+
+        item = self.add("a", "ask-load", "empty")
+        key = self.submit(job("a"))[0]["id"]
+        loading = self.work / "loading"
+
+        class Store(Records):
+            def write(self, record):
+                super().write(record)
+                if record["status"] == "running":
+                    now[0] = 111
+
+        now = [100]
+
+        def clock():
+            return max(now[0], 105) if loading.exists() else now[0]
+
+        async def resume():
+            asyncio.get_running_loop().time = clock
+            request = dict(cwd=self.cwd, batch="resume", subject="topic")
+            return await worker(Store(), {"a": item}, request, dict(id=key, prompt="follow"), False)
+
+        with patch.dict(os.environ, self.env, clear=True):
+            row = asyncio.run(resume())
+        self.assertEqual(row["status"], "no_answer")
+        self.assertEqual(row["progress"]["kind"], "permission")
+        self.assertEqual((self.work / "session-a").read_text(), "follow")
+
     def test_replay_is_not_progress_on_a_new_turn(self):
         self.add("a", "empty")
         key = self.submit(job("a"))[0]["id"]

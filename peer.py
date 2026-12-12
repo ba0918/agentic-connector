@@ -60,6 +60,9 @@ for line in sys.stdin:
             if params["sessionId"] != session or not archive.exists():
                 send(id=msg["id"], error=dict(code=-32602, message="gone"))
                 continue
+            if "ask-load" in flags:
+                Path("loading").touch()
+                authorize()
             update("user_message_chunk", archive.read_text())
             update("agent_message_chunk", name)
             result = dict(models=dict(currentModelId="m", availableModels=[]))

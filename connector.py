@@ -16,8 +16,10 @@ def setup(args):
     if args.product == "claude":
         path = (Path(project) / ".mcp.json" if project else
                 Path(os.getenv("CLAUDE_CONFIG_DIR", Path.home())) / ".claude.json")
-        key = "mcpServers"
         entry = {"type": "stdio", "command": command[0], "args": command[1:]}
+    elif args.product == "gemini":
+        path = Path.home() / ".gemini/config/mcp_config.json"
+        entry = {"command": command[0], "args": command[1:], "disabled": False}
     else:
         from opencode_config import install
         base = Path(project) if project else xdg_home("XDG_CONFIG_HOME", ".config") / "opencode"
@@ -29,7 +31,7 @@ def setup(args):
             data = json.loads(path.read_bytes(), object_pairs_hook=unique_object) if path.exists() else {}
         except DuplicateKey:
             return "conflict"
-        status = setting(data.setdefault(key, {}), "agentic-connector", entry, args.update)
+        status = setting(data.setdefault("mcpServers", {}), "agentic-connector", entry, args.update)
         if status in ("added", "updated"):
             replace(path, json.dumps(data, ensure_ascii=False, indent=2))
         return status
@@ -39,7 +41,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     install = commands.add_parser("setup", help="Configure the agentic-connector MCP server")
-    install.add_argument("product", choices=["claude", "opencode"])
+    install.add_argument("product", choices=["claude", "opencode", "gemini"],
+                         help="gemini configures Antigravity CLI (agy), user scope only")
     install.add_argument("scope", choices=["user", "project"])
     install.add_argument("--project")
     install.add_argument("--update", action="store_true")
@@ -54,6 +57,8 @@ def main():
         import asyncio
         from server import serve
         return asyncio.run(serve(directory(args.project) if args.project else None))
+    if args.product == "gemini" and args.scope != "user":
+        parser.error("gemini (Antigravity CLI) supports user scope only")
     if (args.scope == "project") != bool(args.project):
         parser.error("--project DIR is required only for project scope")
     print(setup(args))

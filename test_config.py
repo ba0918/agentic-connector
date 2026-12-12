@@ -98,6 +98,32 @@ class Registry(Sandbox):
 
 
 class Setup(Sandbox):
+    def test_gemini_user_setup_preserves_other_antigravity_servers(self):
+        path = self.root / ".gemini/config/mcp_config.json"
+        path.parent.mkdir(parents=True)
+        other = {"command": "other"}
+        path.write_text(json.dumps({"mcpServers": {"existing": other}}))
+        args = ["setup", "gemini", "user"]
+        self.assertEqual(self.run_cli(*args), "added")
+        servers = json.loads(path.read_text())["mcpServers"]
+        self.assertEqual(servers["existing"], other)
+        self.assertEqual(servers["agentic-connector"], {
+            "command": sys.executable, "args": [self.cli[-1], "serve"], "disabled": False})
+        self.assertEqual(self.run_cli(*args), "unchanged")
+        servers["agentic-connector"]["disabled"] = True
+        path.write_text(json.dumps({"mcpServers": servers}))
+        self.assertEqual(self.run_cli(*args), "conflict")
+        self.assertEqual(json.loads(path.read_text())["mcpServers"], servers)
+        self.assertEqual(self.run_cli(*args, "--update"), "updated")
+        self.assertFalse(json.loads(path.read_text())["mcpServers"]["agentic-connector"]["disabled"])
+
+    def test_gemini_project_setup_does_not_write_user_config(self):
+        result = subprocess.run(self.cli + ["setup", "gemini", "project", "--project", str(self.work)],
+                                cwd=self.work, env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("user scope only", result.stderr)
+        self.assertFalse((self.root / ".gemini").exists())
+
     def test_claude_duplicate_keys_preserve_both_scopes(self):
         original = '{"mcpServers":{"existing":{}},"mcpServers":{}}'
         for path, args in [(self.root / ".claude.json", ["user"]),

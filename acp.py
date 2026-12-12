@@ -36,6 +36,7 @@ class Agent:
         self.messages = []
         self.process = None
         self.model = self.option = None
+        self.observe = None
 
     async def start(self, cwd):
         self.process = await asyncio.create_subprocess_exec(
@@ -68,7 +69,12 @@ class Agent:
     async def rpc(self, method, **params):
         self.seq += 1
         await self.send(id=self.seq, method=method, params=params)
+        return await self.receive()
+
+    async def receive(self):
         while True:
+            # A continuously buffered stream must still yield to cancellation.
+            await asyncio.sleep(0)
             line = await self.process.stdout.readline()
             if not line:
                 raise EOFError
@@ -80,15 +86,32 @@ class Agent:
                     raise Rejected
                 return packet["result"]
 
+    async def cancel(self):
+        self.observe = None
+        if self.session:
+            try:
+                async with asyncio.timeout(1):
+                    await self.send(method="session/cancel", params=dict(sessionId=self.session))
+                    result = await self.receive()
+                    return result.get("stopReason") in (
+                        "cancelled", "end_turn", "max_tokens", "max_turn_requests", "refusal")
+            except Exception:
+                pass
+        return False
+
     async def incoming(self, packet):
         params = packet.get("params", {})
         if packet["method"] == "session/request_permission":
             choice = permission(params, self.session, self.profile["permission"])
+            if self.observe and params.get("sessionId") == self.session:
+                self.observe("permission", packet["id"])
             await self.send(id=packet["id"], result={"outcome": choice})
         elif "id" in packet:
             await self.send(id=packet["id"], error=dict(code=-32601, message="Unsupported"))
         elif packet["method"] == "session/update" and params.get("sessionId") == self.session:
             update = params["update"]
+            if self.observe:
+                self.observe("update", update)
             kind = update["sessionUpdate"]
             if kind in ("agent_message_chunk", "user_message_chunk"):
                 content = update["content"]

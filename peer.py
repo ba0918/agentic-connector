@@ -40,6 +40,13 @@ for line in sys.stdin:
     msg = json.loads(line)
     params = msg["params"]
     match msg["method"]:
+        case "session/cancel":
+            assert params["sessionId"] == session
+            Path("cancel-" + name).write_text(session)
+            if "ignore" in flags:
+                break
+            send(id=pending, result=dict(stopReason="cancelled"))
+            continue
         case "initialize":
             result = dict(protocolVersion=1, agentCapabilities={"loadSession": "unsupported" not in flags})
         case "session/load":
@@ -75,6 +82,12 @@ for line in sys.stdin:
                         send(id=msg["id"], result=dict(stopReason="end_turn"))
                         continue
             Path(name).write_text(text)
+            if "wait" in flags:
+                pending = msg["id"]
+                update("agent_message_chunk", "private-fragment")
+                if "gate" in flags:
+                    Path("ready-" + name).write_text("ready")
+                continue
             if "hold" in flags and text.startswith("task-"):
                 update("agent_message_chunk", "partial-private")
                 Path("ready").write_text("ready")

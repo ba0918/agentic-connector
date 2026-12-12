@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from acp import Agent, Rejected
 from records import Records, fingerprint, resume_error
+from progress import Progress
 from storage import directory
 
 
@@ -37,8 +38,28 @@ async def exchange(agent, entry, job, row, old, history, save):
 
 
 async def run(agent, entry, job, row, old, history, save):
+    loop = asyncio.get_running_loop()
+    state = Progress(loop.time(), agent.profile["idle"], agent.profile["total"])
+    timer = asyncio.timeout_at(state.limit()[0])
+
+    def observe(kind, event):
+        handle = state.permission if kind == "permission" else state.update
+        change = handle(loop.time(), event)
+        if change:
+            timer.reschedule(state.limit()[0])
+            row["progress"] = dict(change, time=time.time())
+            if row["status"] == "running":
+                save(row)
+
+    agent.observe = observe
     try:
-        result = await exchange(agent, entry, job, row, old, history, save)
+        async with timer:
+            result = await exchange(agent, entry, job, row, old, history, save)
+    except (TimeoutError, asyncio.CancelledError) as exc:
+        reason = state.limit()[1] if isinstance(exc, TimeoutError) else "disconnected"
+        stopped = await agent.cancel()
+        row.update(reason=reason, stopped=stopped)
+        result = dict(status="cancelled" if stopped else "unknown")
     except Rejected:
         result = dict(status="agent_error")
     except Exception:

@@ -7,6 +7,7 @@ class Rejected(Exception):
 
 
 CONFLICTING_MODELS = object()
+STOP_REASONS = ("cancelled", "end_turn", "max_tokens", "max_turn_requests", "refusal")
 
 
 def matches_session(params, session):
@@ -39,6 +40,7 @@ class Agent:
         self.model = self.option = None
         self.observe = None
         self.prompt_sent = False
+        self.stopped = False
         self.prompt_deadline = None
 
     async def start(self, cwd):
@@ -97,13 +99,14 @@ class Agent:
 
     async def cancel(self):
         self.observe = None
+        if self.stopped:
+            return True
         if self.prompt_sent:
             try:
                 async with asyncio.timeout(1):
                     await self.send(method="session/cancel", params=dict(sessionId=self.session))
                     result = await self.receive()
-                    return result.get("stopReason") in (
-                        "cancelled", "end_turn", "max_tokens", "max_turn_requests", "refusal")
+                    return result.get("stopReason") in STOP_REASONS
             except Exception:
                 pass
         return False
@@ -170,6 +173,9 @@ class Agent:
         result = await self.rpc("session/prompt", sessionId=self.session,
                                 prompt=[dict(type="text", text=text)])
         reason = result["stopReason"]
+        self.stopped = reason in STOP_REASONS
+        if asyncio.get_running_loop().time() >= self.prompt_deadline:
+            raise TimeoutError
         if reason == "cancelled":
             return dict(status="cancelled")
         if reason != "end_turn":

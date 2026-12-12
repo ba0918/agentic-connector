@@ -37,6 +37,34 @@ class Limits(unittest.TestCase):
 
 
 class Interrupt(Sandbox):
+    def test_late_end_confirms_stop_but_not_success(self):
+        from acp import Agent
+        from delegate import run
+
+        class TimedAgent(Agent):
+            async def receive(self):
+                result = await super().receive()
+                if "stopReason" in result:
+                    now[0] = 112
+                return result
+
+        async def submit(idle, total):
+            asyncio.get_running_loop().time = lambda: now[0]
+            item = registration("a", PEER, "a", "empty")
+            profile = item["profiles"]["read"]
+            profile.update(idle=idle, total=total)
+            return await run(TimedAgent(profile), item, job("a"), dict(cwd=str(self.work)),
+                             {}, False, lambda row: saved.append(row.copy()))
+
+        for reason, idle, total in [("idle", 11, 20), ("total", 20, 11)]:
+            with self.subTest(reason=reason):
+                now, saved = [100], []
+                row = asyncio.run(submit(idle, total))
+                for result in (row, saved[-1]):
+                    self.assertEqual(result["status"], "cancelled")
+                    self.assertEqual(result["reason"], reason)
+                    self.assertTrue(result["stopped"])
+
     def test_deadline_during_session_save_prevents_delivery(self):
         from delegate import worker
         from records import Records

@@ -58,6 +58,8 @@ def install(base, project, command, update):
         for root in roots:
             for filename in ("opencode.json", "opencode.jsonc"):
                 path = root / filename
+                if project and not path.resolve().is_relative_to(base):
+                    return "conflict"
                 if not path.exists():
                     continue
                 text = path.read_text()

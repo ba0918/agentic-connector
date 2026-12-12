@@ -24,6 +24,8 @@ def setup(args):
             os.getenv("XDG_CONFIG_HOME", Path.home() / ".config")) / "opencode"
         return install(base, project, command, args.update)
     with locked(path):
+        if project and not path.resolve().is_relative_to(project):
+            return "conflict"
         try:
             data = json.loads(path.read_bytes(), object_pairs_hook=unique_object) if path.exists() else {}
         except DuplicateKey:

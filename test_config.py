@@ -105,6 +105,27 @@ class Setup(Sandbox):
                 self.assertEqual(path.read_text(), original)
                 self.assertEqual(status, "conflict")
 
+    def test_external_project_config_links_are_preserved(self):
+        target = self.root / "external.json"
+        for product, filename, key in [("claude", ".mcp.json", "mcpServers"),
+                                       ("opencode", "opencode.json", "mcp"),
+                                       ("opencode", ".opencode/opencode.jsonc", "mcp")]:
+            path = self.work / filename
+            path.parent.mkdir(exist_ok=True)
+            for flags in ([], ["--update"]):
+                with self.subTest(filename=filename, flags=flags):
+                    servers = {"agentic-connector": {}} if flags else {}
+                    original = json.dumps({"private": True, key: servers})
+                    target.write_text(original)
+                    path.unlink(missing_ok=True)
+                    path.symlink_to(target)
+                    status = self.run_cli("setup", product, "project", "--project", str(self.work), *flags)
+                    self.assertTrue(path.is_symlink())
+                    self.assertEqual(status, "conflict")
+                    self.assertEqual(path.readlink(), target)
+                    self.assertEqual(target.read_text(), original)
+                    path.unlink()
+
     def test_duplicate_jsonc_keys_block_update(self):
         path = self.work / "opencode.jsonc"
         original = '''{"mcp":{"servers":{

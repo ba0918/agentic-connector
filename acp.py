@@ -10,6 +10,7 @@ def permission(params, session, policy):
     options = params.get("options", [])
     allow = (policy == "allow" and session and params.get("sessionId") == session
              and isinstance(params.get("toolCall"), dict)
+             and isinstance(params["toolCall"].get("toolCallId"), str)
              and params["toolCall"].get("toolCallId"))
     if isinstance(options, list) and all(isinstance(o, dict) for o in options):
         ids = [o.get("optionId") for o in options]

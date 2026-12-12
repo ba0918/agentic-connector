@@ -1,11 +1,9 @@
 import hashlib
 import json
-import os
 import re
 import time
-from pathlib import Path
 
-from storage import locked, replace
+from storage import locked, replace, xdg_home
 
 
 def fingerprint(profile, entry):
@@ -32,7 +30,7 @@ def resume_error(old, job, cwd, entry, profile):
 
 class Records:
     def __init__(self, root=None):
-        data = Path(os.getenv("XDG_DATA_HOME", Path.home() / ".local/share"))
+        data = xdg_home("XDG_DATA_HOME", ".local/share")
         self.root = root or data / "agentic-connector"
 
     def path(self, key):

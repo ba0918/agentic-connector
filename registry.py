@@ -1,10 +1,8 @@
 import json
 import math
-import os
 import tomllib
-from pathlib import Path
 
-from storage import locked, replace, setting
+from storage import locked, replace, setting, xdg_home
 
 
 def obj(required="", **fields):
@@ -59,7 +57,7 @@ def literal(value):
 class Registry:
     def __init__(self, project):
         self.project = project
-        base = Path(os.getenv("XDG_CONFIG_HOME", Path.home() / ".config"))
+        base = xdg_home("XDG_CONFIG_HOME", ".config")
         self.path = base / "agentic-connector" / "agents.toml"
 
     def read(self):

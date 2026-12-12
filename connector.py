@@ -5,7 +5,7 @@ import os
 import sys
 from pathlib import Path
 
-from storage import DuplicateKey, directory, locked, replace, setting, unique_object
+from storage import DuplicateKey, directory, locked, replace, setting, unique_object, xdg_home
 
 
 def setup(args):
@@ -20,8 +20,7 @@ def setup(args):
         entry = {"type": "stdio", "command": command[0], "args": command[1:]}
     else:
         from opencode_config import install
-        base = Path(project) if project else Path(
-            os.getenv("XDG_CONFIG_HOME", Path.home() / ".config")) / "opencode"
+        base = Path(project) if project else xdg_home("XDG_CONFIG_HOME", ".config") / "opencode"
         return install(base, project, command, args.update)
     with locked(path):
         if project and not path.resolve().is_relative_to(project):

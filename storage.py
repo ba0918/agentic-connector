@@ -16,6 +16,11 @@ def unique_object(pairs):
     return obj
 
 
+def xdg_home(variable, default):
+    path = Path(os.getenv(variable, ""))
+    return path if path.is_absolute() else Path.home() / default
+
+
 def directory(value):
     path = Path(value).resolve(strict=True)
     if not path.is_dir():

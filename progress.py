@@ -28,7 +28,7 @@ class Progress:
                 if event.get("content", {}).get("text"):
                     return self.advance(now, "message", "received")
             case "tool_call" | "tool_call_update":
-                status = event.get("status", "pending")
+                status = event.get("status", "pending" if event["sessionUpdate"] == "tool_call" else None)
                 if status in ("pending", "in_progress", "completed", "failed"):
                     return self.advance(now, "tool", status, (event["toolCallId"], status))
             case "plan":

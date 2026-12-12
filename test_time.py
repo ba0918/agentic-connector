@@ -9,6 +9,13 @@ from test_delegate import job, PEER
 
 
 class Limits(unittest.TestCase):
+    def test_title_update_is_not_a_tool_transition(self):
+        from progress import Progress
+        state = Progress(0, 5, 20)
+        state.update(1, dict(sessionUpdate="tool_call", toolCallId="1", status="in_progress"))
+        state.update(5, dict(sessionUpdate="tool_call_update", toolCallId="1", title="new"))
+        self.assertEqual(state.limit(), (6, "idle"))
+
     def test_repeats_do_not_extend_idle_or_total(self):
         from progress import Progress
         state = Progress(10, 5, 12)

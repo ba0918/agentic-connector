@@ -55,6 +55,14 @@ class Recovery(Sandbox):
         self.assertEqual((self.work / "model").read_text(), "next")
         self.assertEqual((self.work / "session-a").read_text(), "follow")
 
+    def test_unscoped_initialization_events_do_not_change_progress_or_history(self):
+        self.add("a", "unscoped")
+        row, = self.submit(job("a"))
+        history = self.user("history", cwd=self.cwd, id=row["id"])
+        saved, = self.user("consultations", cwd=self.cwd)
+        self.assertEqual(saved["progress"], row["progress"])
+        self.assertEqual([m["text"] for m in history["messages"]], ["task-a", "a"])
+
     def test_permission_during_load_extends_idle_through_prompt(self):
         from delegate import worker
         from records import Records

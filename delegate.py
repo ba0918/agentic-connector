@@ -47,16 +47,13 @@ async def run(agent, entry, job, row, old, history, save):
     agent.prompt_deadline = timer.when()
 
     def observe(kind, event):
-        restoring = "session" not in row
-        if restoring and (kind != "permission" or not old):
-            return
         handle = state.permission if kind == "permission" else state.update
         change = handle(loop.time(), event)
         if change:
             timer.reschedule(state.limit()[0])
             agent.prompt_deadline = timer.when()
             row["progress"] = dict(change, time=time.time())
-            save(old | {"progress": row["progress"]} if restoring else row)
+            save(row if agent.prompt_sent else old | {"progress": row["progress"]})
 
     agent.observe = observe
     try:

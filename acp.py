@@ -6,9 +6,13 @@ class Rejected(Exception):
     pass
 
 
+def matches_session(params, session):
+    return isinstance(session, str) and bool(session) and params.get("sessionId") == session
+
+
 def permission(params, session, policy):
     options = params.get("options", [])
-    allow = (policy == "allow" and session and params.get("sessionId") == session
+    allow = (policy == "allow" and matches_session(params, session)
              and isinstance(params.get("toolCall"), dict)
              and isinstance(params["toolCall"].get("toolCallId"), str)
              and params["toolCall"].get("toolCallId"))
@@ -105,14 +109,14 @@ class Agent:
         params = packet.get("params", {})
         if packet["method"] == "session/request_permission":
             choice = permission(params, self.session, self.profile["permission"])
-            if self.observe and params.get("sessionId") == self.session:
+            if self.observe and matches_session(params, self.session):
                 self.observe("permission", packet["id"])
             await self.send(id=packet["id"], result={"outcome": choice})
         elif "id" in packet:
             await self.send(id=packet["id"], error=dict(code=-32601, message="Unsupported"))
-        elif packet["method"] == "session/update" and params.get("sessionId") == self.session:
+        elif packet["method"] == "session/update" and matches_session(params, self.session):
             update = params["update"]
-            if self.observe:
+            if self.observe and self.prompt_sent:
                 self.observe("update", update)
             kind = update["sessionUpdate"]
             if kind in ("agent_message_chunk", "user_message_chunk"):

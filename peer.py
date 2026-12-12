@@ -48,6 +48,13 @@ for line in sys.stdin:
             send(id=pending, result=dict(stopReason="cancelled"))
             continue
         case "initialize":
+            if "unscoped" in flags:
+                send(id=0, method="session/request_permission", params=dict(
+                    toolCall=dict(toolCallId="0", title="read", kind="read"),
+                    options=[dict(optionId="no", kind="reject_once", name="Reject")]))
+                assert json.loads(input())["result"]["outcome"]["optionId"] == "no"
+                send(method="session/update", params=dict(update=dict(
+                    sessionUpdate="agent_message_chunk", content=dict(type="text", text="stray"))))
             if "initializing" in flags:
                 Path("initializing").write_text("ready")
                 continue

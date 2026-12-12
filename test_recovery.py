@@ -1,5 +1,6 @@
 import os
 import signal
+from unittest.mock import patch
 
 from test_config import Sandbox, registration
 from test_delegate import job, PEER
@@ -132,7 +133,8 @@ class Recovery(Sandbox):
         self.add("lost", "drop")
         self.submit(job("ok"), job("lost"))
         from records import Records
-        store = Records(self.root / ".local/share/agentic-connector")
+        with patch.dict(os.environ, self.env, clear=True):
+            store = Records()
         end = max(r["time"] for r in self.user("consultations", cwd=self.cwd)) + 90 * 86400
         self.assertEqual(len(store.list(self.cwd, end - 60)), 2)
         self.assertEqual([r["name"] for r in store.list(self.cwd, end)], ["lost"])

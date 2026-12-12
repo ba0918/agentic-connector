@@ -98,6 +98,8 @@ for line in sys.stdin:
             if "missing" not in flags:
                 result["models"] = dict(currentModelId="other" if "wrong" in flags else "m",
                                         availableModels=[])
+            if "model-report" in flags:
+                result.update(json.loads(flags[flags.index("model-report") + 1]))
         case "session/prompt":
             assert params["sessionId"] == session
             text = params["prompt"][0]["text"]

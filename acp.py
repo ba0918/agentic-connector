@@ -133,13 +133,24 @@ class Agent:
                 self.apply_model(update)
 
     def apply_model(self, info):
+        options = info.get("configOptions") or []
         reports = []
-        for option in info.get("configOptions") or []:
+        for option in options:
             if option.get("category") == "model" or option.get("id") == "model":
                 self.option = option["id"]
                 if option.get("currentValue"):
                     reports.append(option["currentValue"])
         current = (info.get("models") or {}).get("currentModelId")
+        def values(key):
+            return [o.get("currentValue") for o in options if o.get("id") == key]
+
+        # Antigravity CLI 1.5.29 reports this selection in both forms.
+        if (current == "gemini-4-neon-high"
+                and "gemini-4-neon" in values("model")
+                and all(m == "gemini-4-neon" for m in reports)
+                and values("thought_level") == ["high"]):
+            self.model = (reports[0], current)
+            return
         if current:
             reports.append(current)
         if reports:

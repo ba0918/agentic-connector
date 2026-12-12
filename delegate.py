@@ -11,7 +11,8 @@ from storage import directory
 def check_model(model, entry):
     if not model:
         return "unverified"
-    return "matched" if model == entry["model"] else "mismatch"
+    choices = model if isinstance(model, tuple) else (model,)
+    return "matched" if entry["model"] in choices else "mismatch"
 
 
 async def exchange(agent, entry, job, row, old, history, save):

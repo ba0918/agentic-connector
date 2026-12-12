@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 
@@ -66,6 +67,36 @@ class Delegation(Sandbox):
                          ["answered", "model_unverified", "model_mismatch", "answered"])
         for n in ("no", "wrong"):
             self.assertFalse((self.work / n).exists())
+
+    def test_antigravity_split_and_combined_model_reports(self):
+        base, combined = "gemini-4-neon", "gemini-4-neon-high"
+        model = dict(id="model", category="model", currentValue=base)
+        high = dict(id="thought_level", currentValue="high")
+        cases = {
+            "split": (base, [model, high], combined),
+            "combined": (combined, [high, model], combined),
+            "missing": (base, [model], combined),
+            "low": (base, [model, dict(high, currentValue="low")], combined),
+            "suffix": (base, [model, high], base + "-other"),
+            "alias": ("neon", [model, high], combined),
+            "other": ("other", [dict(model, currentValue="other"), high], "other-high"),
+            "conflict": (base, [model, high, dict(model, id="second", currentValue="x")], combined),
+            "levels": (base, [model, dict(high, currentValue="low"), high], combined),
+        }
+        for name, (registered, options, current) in cases.items():
+            report = dict(configOptions=options, models=dict(currentModelId=current, availableModels=[]))
+            item = registration(name, PEER, name, "model-report", json.dumps(report))
+            item.update(agent="antigravity", model=registered, allow_unverified=True)
+            self.user("register", **item)
+        for row in self.batch(*cases):
+            name = row["name"]
+            with self.subTest(name=name):
+                if name in ("split", "combined"):
+                    self.assertEqual((row["status"], row["model_check"]), ("answered", "matched"))
+                    self.assertEqual((self.work / name).read_text(), "task-" + name)
+                else:
+                    self.assertEqual(row["status"], "model_mismatch")
+                    self.assertFalse((self.work / name).exists())
 
     def test_invalid_tool_ids_never_authorize(self):
         from acp import permission

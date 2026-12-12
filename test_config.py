@@ -82,6 +82,16 @@ class Registry(Sandbox):
 
 
 class Setup(Sandbox):
+    def test_claude_duplicate_keys_preserve_both_scopes(self):
+        original = '{"mcpServers":{"existing":{}},"mcpServers":{}}'
+        for path, args in [(self.root / ".claude.json", ["user"]),
+                           (self.work / ".mcp.json", ["project", "--project", str(self.work)])]:
+            for flags in ([], ["--update"]):
+                with self.subTest(args=args, flags=flags):
+                    path.write_text(original)
+                    self.assertEqual(self.run_cli("setup", "claude", *args, *flags), "conflict")
+                    self.assertEqual(path.read_text(), original)
+
     def test_project_setup_refuses_external_config_directory(self):
         path = self.root / ".config/opencode/opencode.json"
         path.parent.mkdir(parents=True)

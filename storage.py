@@ -5,6 +5,17 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 
+class DuplicateKey(ValueError):
+    pass
+
+
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise DuplicateKey
+    return obj
+
+
 def directory(value):
     path = Path(value).resolve(strict=True)
     if not path.is_dir():

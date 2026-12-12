@@ -5,7 +5,7 @@ import os
 import sys
 from pathlib import Path
 
-from storage import directory, locked, replace, setting
+from storage import DuplicateKey, directory, locked, replace, setting, unique_object
 
 
 def setup(args):
@@ -24,7 +24,10 @@ def setup(args):
             os.getenv("XDG_CONFIG_HOME", Path.home() / ".config")) / "opencode"
         return install(base, project, command, args.update)
     with locked(path):
-        data = json.loads(path.read_bytes()) if path.exists() else {}
+        try:
+            data = json.loads(path.read_bytes(), object_pairs_hook=unique_object) if path.exists() else {}
+        except DuplicateKey:
+            return "conflict"
         status = setting(data.setdefault(key, {}), "agentic-connector", entry, args.update)
         if status in ("added", "updated"):
             replace(path, json.dumps(data, ensure_ascii=False, indent=2))

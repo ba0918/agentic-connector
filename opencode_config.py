@@ -1,7 +1,7 @@
 import json
 import re
 
-from storage import locked, replace
+from storage import DuplicateKey, locked, replace, unique_object
 
 
 NAME = "agentic-connector"
@@ -17,17 +17,6 @@ def clean(text):
     # Keep offsets stable so updates can leave unrelated comments intact.
     text = TOKEN.sub(lambda m: m[0] if m[0].startswith('"') else " " * len(m[0]), text)
     return TRAILING.sub(lambda m: " " if m[0] == "," else m[0], text)
-
-
-class DuplicateKey(ValueError):
-    pass
-
-
-def unique_object(pairs):
-    obj = dict(pairs)
-    if len(obj) != len(pairs):
-        raise DuplicateKey
-    return obj
 
 
 def edit(text, source, keys, value):

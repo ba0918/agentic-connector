@@ -41,6 +41,11 @@ class Sandbox(unittest.TestCase):
         def call(tool, **args):
             result = rpc("tools/call", name=tool, arguments=args)
             return json.loads(result["content"][0]["text"])
+        def start(tool, **args):
+            print(json.dumps(dict(jsonrpc="2.0", id=2, method="tools/call",
+                                  params=dict(name=tool, arguments=args))),
+                  file=proc.stdin, flush=True)
+        call.start = start
         call.process = proc
         return call
 

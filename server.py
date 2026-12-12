@@ -2,16 +2,24 @@ import asyncio
 import json
 import sys
 
-from registry import Registry, REGISTER, TEXT, obj, valid
+from registry import Registry, REGISTER, TEXT, BOOL, obj, valid
 from delegate import delegate
+from records import Records
+from storage import directory
 
-JOB = obj("name profile prompt", name=TEXT, profile=TEXT, prompt=TEXT)
+JOB = obj("prompt", name=TEXT, profile=TEXT, prompt=TEXT, id=TEXT, model=TEXT,
+          continue_unknown=BOOL)
 
 TOOLS = {
     "register": ("Register an ACP agent for user or connected project. Set update=true "
                  "to replace conflicts. allow_unverified permits missing model reports only.", REGISTER),
     "agents": ("List effective agents and their launch profiles.", obj()),
-    "delegate": ("Run jobs concurrently in an existing absolute cwd. Returns results in input order.",
+    "consultations": ("List consultations for cwd with Unix timestamps.", obj("cwd", cwd=TEXT)),
+    "history": ("Load messages from the original agent without sending a prompt.",
+                obj("cwd id", cwd=TEXT, id=TEXT, profile=TEXT)),
+    "delegate": ("Run jobs concurrently in an existing absolute cwd. New: name, profile, prompt. "
+                 "Resume: id, prompt; explicitly specify profile and/or model to accept changes, "
+                 "continue_unknown=true only after checking the workspace. Results in input order.",
                  obj("cwd subject jobs", cwd=TEXT, subject=TEXT,
                      jobs=dict(type="array", minItems=1, items=JOB))),
 }
@@ -24,6 +32,11 @@ async def call(registry, name, arguments):
         return registry.register(**arguments)
     if name == "delegate":
         return await delegate(registry.agents(), **arguments)
+    if name == "consultations":
+        return Records().list(directory(arguments["cwd"]))
+    if name == "history":
+        args = arguments.copy()
+        return (await delegate(registry.agents(), args.pop("cwd"), "", [args], history=True))[0]
     return list(registry.agents().values())
 
 

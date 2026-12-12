@@ -1,6 +1,9 @@
 import asyncio
+import time
+from uuid import uuid4
 
 from acp import Agent, Rejected
+from records import Records, fingerprint, resume_error
 from storage import directory
 
 
@@ -10,39 +13,88 @@ def check_model(model, entry):
     return "matched" if model == entry["model"] else "mismatch"
 
 
-async def run(entry, profile, cwd, job, row):
-    agent = Agent(profile)
+async def exchange(agent, entry, job, row, old, history, save):
+    await agent.start(row["cwd"])
+    if old and not agent.capabilities.get("loadSession"):
+        return dict(status="load_unsupported")
     try:
-        await agent.start(cwd)
-        await agent.open(cwd)
-        check = row["model_check"] = check_model(agent.model, entry)
-        if check == "mismatch" or (check == "unverified" and not entry.get("allow_unverified")):
-            return dict(status="model_" + check)
-        return await agent.prompt(job["prompt"])
+        await agent.open(row["cwd"], old.get("session"))
     except Rejected:
-        return dict(status="agent_error")
+        return dict(status="load_failed" if old else "session_failed")
+    if history:
+        return dict(status="loaded", messages=agent.messages, work_status=old["status"])
+    if old and old["model"] != entry["model"]:
+        try:
+            await agent.switch(entry["model"])
+        except Rejected:
+            return dict(status="model_switch_failed")
+    check = row["model_check"] = check_model(agent.model, entry)
+    if check == "mismatch" or (check == "unverified" and not entry.get("allow_unverified")):
+        return dict(status="model_" + check)
+    row.update(session=agent.session, status="running", time=time.time())
+    save(row)
+    return await agent.prompt(job["prompt"])
+
+
+async def run(agent, entry, job, row, old, history, save):
+    try:
+        result = await exchange(agent, entry, job, row, old, history, save)
+    except Rejected:
+        result = dict(status="agent_error")
     except Exception:
-        return dict(status="unknown" if agent.process else "launch_failed")
+        result = dict(status="unknown" if agent.process else "launch_failed")
+    try:
+        if not history and (not old or row["status"] == "running"):
+            row.update(status=result["status"], time=time.time())
+            save(row)
+        return row | result
     finally:
         await agent.close()
 
 
-async def worker(agents, cwd, job):
-    row = {"name": job["name"]}
-    entry = agents.get(job["name"])
-    if not entry or job["profile"] not in entry["profiles"]:
-        return row | {"status": "not_registered"}
-    profile = entry["profiles"][job["profile"]]
+async def worker(store, agents, request, job, history):
+    key = job.get("id") or uuid4().hex
+    row = dict(request, id=key, name=job.get("name"), status="starting")
     try:
-        result = await run(entry, profile, cwd, job, row)
-        return row | result
+        with store.claim(key):
+            old = store.read(key) if "id" in job else {}
+            if old:
+                if old["status"] == "running":
+                    old["status"] = "unknown"
+                row["name"] = old["name"]
+                if job.get("name", old["name"]) != old["name"]:
+                    return row | dict(status="name_changed")
+            elif "model" in job or "continue_unknown" in job:
+                return row | dict(status="invalid_arguments")
+            entry = agents.get(row["name"])
+            selected = job.get("profile", old.get("profile"))
+            if not entry or selected not in entry["profiles"]:
+                return row | dict(status="not_registered")
+            profile = entry["profiles"][selected]
+            if old:
+                checks = job
+                if history:
+                    checks = dict(job, continue_unknown=True, model=entry["model"])
+                error = resume_error(old, checks, row["cwd"], entry, profile)
+                if error:
+                    return row | dict(status=error, progress=old.get("progress"))
+            row.update(agent=entry["agent"], history=profile["history"], model=entry["model"],
+                       fingerprint=fingerprint(profile, entry), profile=selected)
+            return await run(Agent(profile), entry, job, row, old, history, store.write)
+    except BlockingIOError:
+        return row | dict(status="busy")
+    except (FileNotFoundError, ValueError):
+        return row | dict(status="not_found")
     except Exception:
-        return row | {"status": "unknown"}
+        return row | dict(status="storage_error")
 
 
-async def delegate(agents, cwd, subject, jobs):
+async def delegate(agents, cwd, subject, jobs, history=False):
     try:
         cwd = directory(cwd)
     except OSError:
-        return {"error": "invalid_workdir"}
-    return await asyncio.gather(*(worker(agents, cwd, job) for job in jobs))
+        return [{"status": "invalid_workdir"} for _ in jobs]
+    request = dict(cwd=cwd, batch=uuid4().hex, subject=subject)
+    store = Records()
+    store.list(cwd)
+    return await asyncio.gather(*(worker(store, agents, request, job, history) for job in jobs))

@@ -1,0 +1,113 @@
+import os
+import signal
+
+from test_config import Sandbox, registration
+from test_delegate import job, PEER
+
+
+class Recovery(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.user = self.connect()
+        self.cwd = str(self.work)
+
+    def add(self, name, *flags):
+        item = registration(name, PEER, name, *flags)
+        self.user("register", **item)
+        return item
+
+    def submit(self, *jobs):
+        return self.user("delegate", cwd=self.cwd, jobs=jobs, subject="topic")
+
+    def resume(self, key, **kw):
+        return self.submit(dict(id=key, prompt="follow", **kw))[0]
+
+    def test_scope_history_and_explicit_changes(self):
+        item = self.add("a")
+        key = self.submit(job("a"))[0]["id"]
+        self.user = self.connect(self.root)
+        self.assertEqual(self.user("consultations", cwd=str(self.root)), [])
+        self.assertEqual(self.user("consultations", cwd=self.cwd)[0]["subject"], "topic")
+        self.assertEqual(self.user("history", cwd=self.cwd, id=key)["messages"][0]["text"], "task-a")
+        self.assertEqual(self.user("delegate", cwd=str(self.root), jobs=[dict(id=key, prompt="x")],
+                                   subject="x")[0]["status"], "wrong_workdir")
+        for field in ("agent", "history"):
+            target = item if field == "agent" else item["profiles"]["read"]
+            original = target[field]
+            target[field] = "changed"
+            self.user("register", update=True, **item)
+            self.assertEqual(self.resume(key, profile="read")["status"], field + "_changed")
+            target[field] = original
+        item["profiles"]["read"]["permission"] = "allow"
+        self.user("register", update=True, **item)
+        self.assertEqual(self.resume(key)["status"], "profile_changed")
+        self.assertEqual(self.resume(key, profile="read")["answer"], "a")
+        item["model"] = "next"
+        self.user("register", update=True, **item)
+        self.assertEqual(self.resume(key)["status"], "model_changed")
+        item["profiles"]["read"]["permission"] = "deny"
+        self.user("register", update=True, **item)
+        self.assertEqual(self.resume(key, model="next")["status"], "profile_changed")
+        self.assertEqual(self.resume(key, profile="read")["status"], "model_changed")
+        self.assertEqual(self.resume(key, profile="read", model="next")["answer"], "a")
+        self.assertEqual((self.work / "model").read_text(), "next")
+        self.assertEqual((self.work / "session-a").read_text(), "follow")
+
+    def test_load_errors_do_not_create_new_sessions(self):
+        item = self.add("a", "fixed")
+        self.add("b", "unsupported")
+        a, b = self.submit(job("a"), job("b"))
+        item["model"] = "new"
+        self.user("register", update=True, **item)
+        self.assertEqual(self.resume(a["id"], model="new")["status"], "model_switch_failed")
+        self.assertEqual(self.resume(b["id"])["status"], "load_unsupported")
+        self.assertEqual((self.work / "session-a").read_text(), "task-a")
+        (self.work / "session-a").unlink()
+        self.assertEqual(self.resume(a["id"], model="new")["status"], "load_failed")
+        self.assertFalse((self.work / "session-a").exists())
+
+    def test_crash_preserves_only_metadata_and_never_resends(self):
+        self.add("fast", "signal")
+        self.add("slow", "hold")
+        for gate in ("ready", "done"):
+            os.mkfifo(self.work / gate)
+        main = self.connect()
+        main.start("delegate", cwd=self.cwd, jobs=[job("fast"), job("slow")], subject="mixed")
+        signal.alarm(8)
+        self.addCleanup(signal.alarm, 0)
+        for gate in ("ready", "done"):
+            (self.work / gate).read_text()
+        def rows():
+            return {r["name"]: r for r in self.user("consultations", cwd=self.cwd)}
+        slow = rows()["slow"]["id"]
+        self.assertEqual(self.resume(slow, continue_unknown=True)["status"], "busy")
+        main.process.kill()
+        main.process.wait()
+        self.user = self.connect()
+        records = rows()
+        self.assertEqual(records["fast"]["status"], "answered")
+        self.assertEqual(records["slow"]["status"], "unknown")
+        self.assertEqual(records["slow"]["batch"], records["fast"]["batch"])
+        self.assertEqual(self.resume(slow)["status"], "unknown")
+        self.assertEqual(self.user("history", cwd=self.cwd, id=slow)["messages"][0]["text"], "task-slow")
+        for path in (self.root / ".local").rglob("*"):
+            if path.is_file():
+                for text in (b"partial-private", b"task-slow", b"task-fast"):
+                    self.assertNotIn(text, path.read_bytes())
+        self.assertEqual(self.resume(slow, continue_unknown=True)["answer"], "slow")
+        self.assertEqual(self.run_cli("delete", slow), "deleted")
+        self.assertNotIn("slow", rows())
+        self.assertEqual((self.work / "session-slow").read_text(), "follow")
+        self.assertEqual((self.work / "slow").read_text(), "follow")
+
+    def test_only_confirmed_records_expire(self):
+        self.add("ok")
+        self.add("lost", "drop")
+        self.submit(job("ok"), job("lost"))
+        from records import Records
+        store = Records(self.root / ".local/share/agentic-connector")
+        end = max(r["time"] for r in self.user("consultations", cwd=self.cwd)) + 90 * 86400
+        self.assertEqual(len(store.list(self.cwd, end - 60)), 2)
+        self.assertEqual([r["name"] for r in store.list(self.cwd, end)], ["lost"])
+        self.assertTrue((self.work / "session-ok").exists())
+        self.assertTrue((self.work / "ok").exists())

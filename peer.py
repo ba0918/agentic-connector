@@ -1,11 +1,17 @@
 """Local ACP fixture: stdout is reserved for JSON-RPC."""
 import json
 import sys
+import signal
 from pathlib import Path
 
 name, *flags = sys.argv[1:]
 session = "session-" + name
 archive = Path(session)
+if "signal" in flags:
+    def finished(*_):
+        Path("done").write_text("done")
+        sys.exit()
+    signal.signal(signal.SIGTERM, finished)
 
 
 def send(**data):
@@ -35,7 +41,20 @@ for line in sys.stdin:
     params = msg["params"]
     match msg["method"]:
         case "initialize":
-            result = dict(protocolVersion=1, agentCapabilities={"loadSession": True})
+            result = dict(protocolVersion=1, agentCapabilities={"loadSession": "unsupported" not in flags})
+        case "session/load":
+            if params["sessionId"] != session or not archive.exists():
+                send(id=msg["id"], error=dict(code=-32602, message="gone"))
+                continue
+            update("user_message_chunk", archive.read_text())
+            update("agent_message_chunk", name)
+            result = dict(models=dict(currentModelId="m", availableModels=[]))
+        case "session/set_model":
+            if "fixed" in flags:
+                send(id=msg["id"], error=dict(code=-32601, message="unsupported"))
+                continue
+            Path("model").write_text(params["modelId"])
+            result = {}
         case "session/new":
             assert params["cwd"] == str(Path.cwd())
             result = dict(sessionId=session)
@@ -56,6 +75,10 @@ for line in sys.stdin:
                         send(id=msg["id"], result=dict(stopReason="end_turn"))
                         continue
             Path(name).write_text(text)
+            if "hold" in flags and text.startswith("task-"):
+                update("agent_message_chunk", "partial-private")
+                Path("ready").write_text("ready")
+                continue
             if "drop" in flags:
                 break
             if "empty" not in flags:

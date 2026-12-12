@@ -97,12 +97,28 @@ class Agent:
             elif kind == "config_option_update":
                 self.model, self.option = model_report(update)
 
-    async def open(self, cwd):
-        info = await self.rpc("session/new", cwd=cwd, mcpServers=[])
-        self.session = info["sessionId"]
+    async def open(self, cwd, session=None):
+        if session:
+            self.session = session
+            info = await self.rpc("session/load", cwd=cwd, sessionId=session, mcpServers=[])
+            if info.get("sessionId", session) != session:
+                raise Rejected
+        else:
+            info = await self.rpc("session/new", cwd=cwd, mcpServers=[])
+            self.session = info["sessionId"]
         if not isinstance(self.session, str) or not self.session:
             raise Rejected
-        self.model, self.option = model_report(info)
+        if info.get("models") or info.get("configOptions"):
+            self.model, self.option = model_report(info)
+
+    async def switch(self, model):
+        if self.option:
+            info = await self.rpc("session/set_config_option", sessionId=self.session,
+                                  configId=self.option, value=model)
+            self.model, self.option = model_report(info)
+        else:
+            await self.rpc("session/set_model", sessionId=self.session, modelId=model)
+            self.model = model
 
     async def prompt(self, text):
         self.messages.clear()

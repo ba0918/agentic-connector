@@ -30,6 +30,30 @@ class Limits(unittest.TestCase):
 
 
 class Interrupt(Sandbox):
+    def test_deadline_during_session_save_prevents_delivery(self):
+        from delegate import worker
+        from records import Records
+
+        class Store(Records):
+            def write(self, record):
+                super().write(record)
+                if record.get("session"):
+                    now[0] = 110
+
+        async def submit(name, idle, total):
+            asyncio.get_running_loop().time = lambda: now[0]
+            item = registration(name, PEER, name)
+            item["profiles"]["read"].update(idle=idle, total=total)
+            request = dict(cwd=str(self.work), subject="time", batch="batch")
+            return await worker(Store(self.root / "records"), {name: item}, request, job(name), False)
+
+        for reason, idle, total in [("idle", 10, 20), ("total", 20, 10)]:
+            with self.subTest(reason=reason):
+                now = [100]
+                row = asyncio.run(submit(reason, idle, total))
+                self.assertEqual(row.get("reason"), reason)
+                self.assertFalse((self.work / reason).exists())
+
     def test_disconnect_requests_all_and_distinguishes_confirmation(self):
         client = self.connect()
         signal.alarm(8)

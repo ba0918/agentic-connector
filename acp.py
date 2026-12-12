@@ -32,6 +32,7 @@ class Agent:
         self.model = self.option = None
         self.observe = None
         self.prompt_sent = False
+        self.prompt_deadline = None
 
     async def start(self, cwd):
         self.process = await asyncio.create_subprocess_exec(
@@ -58,8 +59,12 @@ class Agent:
                     self.process.kill()
 
     async def send(self, **packet):
-        self.process.stdin.write((json.dumps(dict(jsonrpc="2.0", **packet)) + "\n").encode())
-        if packet.get("method") == "session/prompt":
+        payload = (json.dumps(dict(jsonrpc="2.0", **packet)) + "\n").encode()
+        prompt = packet.get("method") == "session/prompt"
+        if prompt and asyncio.get_running_loop().time() >= self.prompt_deadline:
+            raise TimeoutError
+        self.process.stdin.write(payload)
+        if prompt:
             self.prompt_sent = True
         await self.process.stdin.drain()
 

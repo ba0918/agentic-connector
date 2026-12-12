@@ -44,6 +44,7 @@ async def run(agent, entry, job, row, old, history, save):
     loop = asyncio.get_running_loop()
     state = Progress(loop.time(), agent.profile["idle"], agent.profile["total"])
     timer = asyncio.timeout_at(state.limit()[0])
+    agent.prompt_deadline = timer.when()
 
     def observe(kind, event):
         if "session" not in row:

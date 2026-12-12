@@ -48,6 +48,9 @@ for line in sys.stdin:
             send(id=pending, result=dict(stopReason="cancelled"))
             continue
         case "initialize":
+            if "initializing" in flags:
+                Path("initializing").write_text("ready")
+                continue
             result = dict(protocolVersion=1, agentCapabilities={"loadSession": "unsupported" not in flags})
         case "session/load":
             if params["sessionId"] != session or not archive.exists():

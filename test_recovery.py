@@ -85,13 +85,15 @@ class Recovery(Sandbox):
     def test_crash_preserves_only_metadata_and_never_resends(self):
         self.add("fast", "signal")
         self.add("slow", "hold")
-        for gate in ("ready", "done"):
+        self.add("pending", "initializing")
+        for gate in ("ready", "done", "initializing"):
             os.mkfifo(self.work / gate)
         main = self.connect()
-        main.start("delegate", cwd=self.cwd, jobs=[job("fast"), job("slow")], subject="mixed")
+        main.start("delegate", cwd=self.cwd, jobs=[job("fast"), job("slow"), job("pending")],
+                   subject="mixed")
         signal.alarm(8)
         self.addCleanup(signal.alarm, 0)
-        for gate in ("ready", "done"):
+        for gate in ("ready", "done", "initializing"):
             (self.work / gate).read_text()
         def rows():
             return {r["name"]: r for r in self.user("consultations", cwd=self.cwd)}
@@ -104,6 +106,8 @@ class Recovery(Sandbox):
         self.assertEqual(records["fast"]["status"], "answered")
         self.assertEqual(records["slow"]["status"], "unknown")
         self.assertEqual(records["slow"]["batch"], records["fast"]["batch"])
+        self.assertEqual(records["pending"]["status"], "unknown")
+        self.assertEqual(records["pending"]["batch"], records["fast"]["batch"])
         self.assertEqual(self.resume(slow)["status"], "unknown")
         self.assertEqual(self.user("history", cwd=self.cwd, id=slow)["messages"][0]["text"], "task-slow")
         for path in (self.root / ".local").rglob("*"):

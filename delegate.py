@@ -15,6 +15,9 @@ def check_model(model, entry):
 
 
 async def exchange(agent, entry, job, row, old, history, save):
+    if not old:
+        row.update(status="running", time=time.time())
+        save(row)
     await agent.start(row["cwd"])
     if old and not agent.capabilities.get("loadSession"):
         return dict(status="load_unsupported")

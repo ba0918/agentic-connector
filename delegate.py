@@ -43,6 +43,16 @@ async def exchange(agent, entry, job, row, old, history, save):
     return await agent.prompt(job["prompt"])
 
 
+async def finish(cleanup):
+    task = asyncio.create_task(cleanup)
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            continue
+    return task.result()
+
+
 async def run(agent, entry, job, row, old, history, save):
     loop = asyncio.get_running_loop()
     state = Progress(loop.time(), agent.profile["idle"], agent.profile["total"])
@@ -67,7 +77,7 @@ async def run(agent, entry, job, row, old, history, save):
             result = await exchange(agent, entry, job, row, old, history, save)
     except (TimeoutError, asyncio.CancelledError) as exc:
         reason = state.limit()[1] if isinstance(exc, TimeoutError) else "disconnected"
-        stopped = await agent.cancel()
+        stopped = await finish(agent.cancel())
         row.update(reason=reason, stopped=stopped)
         result = dict(status="cancelled" if stopped else "unknown")
     except Rejected:
@@ -85,7 +95,7 @@ async def run(agent, entry, job, row, old, history, save):
                 save(row)
         return row | result
     finally:
-        await agent.close()
+        await finish(agent.close())
 
 
 async def worker(store, agents, request, job, history):

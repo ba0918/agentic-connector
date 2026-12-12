@@ -61,6 +61,35 @@ class Interrupt(Sandbox):
                 self.assertEqual(row.get("reason"), reason)
                 self.assertFalse((self.work / reason).exists())
 
+    def test_repeat_disconnect_during_cancel_saves_unknown_and_closes(self):
+        from acp import Agent
+        from delegate import run
+
+        async def submit():
+            item = registration("a", PEER, "a", "wait", "ignore")
+            agent = Agent(item["profiles"]["read"])
+            loop = asyncio.get_running_loop()
+            saved = []
+
+            def save(row):
+                saved.append(row.copy())
+                if row.get("progress") and row["status"] == "running":
+                    loop.call_soon(task.cancel)
+                    loop.call_soon(loop.call_soon, task.cancel)
+
+            task = asyncio.create_task(run(agent, item, job("a"), dict(cwd=str(self.work)),
+                                           {}, False, save))
+            try:
+                await asyncio.gather(task, return_exceptions=True)
+                self.assertTrue(agent.process.stdin.is_closing())
+                self.assertEqual(saved[-1]["status"], "unknown")
+                self.assertFalse(saved[-1]["stopped"])
+                self.assertEqual(saved[-1]["reason"], "disconnected")
+            finally:
+                await agent.close()
+
+        asyncio.run(submit())
+
     def test_disconnect_requests_all_and_distinguishes_confirmation(self):
         client = self.connect()
         signal.alarm(8)

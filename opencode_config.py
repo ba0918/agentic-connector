@@ -45,8 +45,14 @@ def edit(text, source, keys, value):
 
 def install(base, project, command, update):
     entry = {"type": "local", "command": command}
-    roots = [base, base / ".opencode"] if project else [base]
     with locked(base / "opencode.json"):
+        roots = [base]
+        if project:
+            hidden = (base / ".opencode").resolve()
+            if not hidden.is_relative_to(base):
+                return "conflict"
+            if hidden != base:
+                roots.append(hidden)
         configs = {}
         matches = []
         for root in roots:

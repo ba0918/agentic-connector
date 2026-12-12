@@ -82,6 +82,19 @@ class Registry(Sandbox):
 
 
 class Setup(Sandbox):
+    def test_project_setup_refuses_external_config_directory(self):
+        path = self.root / ".config/opencode/opencode.json"
+        path.parent.mkdir(parents=True)
+        (self.work / ".opencode").symlink_to(path.parent)
+        args = ["setup", "opencode", "project", "--project", str(self.work)]
+        existing = '{"mcp":{"servers":{"agentic-connector":{}}}}'
+        for original, flags in [("{}", []), (existing, ["--update"])]:
+            with self.subTest(flags=flags):
+                path.write_text(original)
+                status = self.run_cli(*args, *flags)
+                self.assertEqual(path.read_text(), original)
+                self.assertEqual(status, "conflict")
+
     def test_add_to_user_jsonc_preserves_other_servers(self):
         path = self.root / ".config/opencode/opencode.jsonc"
         path.parent.mkdir(parents=True)

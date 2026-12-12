@@ -18,11 +18,25 @@ python3 connector.py setup gemini user    # Antigravity CLI（agy）
 
 [委譲スキル](.agents/skills/agentic-connector/SKILL.md)には、メインが独立したレビューや並列調査を外部エージェントに任せるか判断するための指針がある。スキルの導入と MCP の接続設定は別々に行う。
 
-この非公開リポジトリを Git で読み取れる環境で、導入先のプロジェクトに移動して実行する。
+この非公開リポジトリを Git で読み取れる環境で、APM または `npx skills` を使って導入する。
+
+### APM
+
+ユーザー共通で使う場合は `-g` を付ける。特定のプロジェクトだけで使う場合は、導入先のルートで `-g` を外して実行する。
+
+```bash
+apm install -g ba0918/agentic-connector --target agent-skills
+```
+
+### npx skills
+
+導入先のプロジェクトで実行する。
 
 ```bash
 npx skills add ba0918/agentic-connector --skill agentic-connector
 ```
+
+### スキルを読み込む条件
 
 利用者が委譲先を指定しないときもスキルを参照させるには、導入先の `AGENTS.md` に次の一文を追加する。
 

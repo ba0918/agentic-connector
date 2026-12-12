@@ -46,13 +46,14 @@ async def run(agent, entry, job, row, old, history, save):
     timer = asyncio.timeout_at(state.limit()[0])
 
     def observe(kind, event):
+        if "session" not in row:
+            return
         handle = state.permission if kind == "permission" else state.update
         change = handle(loop.time(), event)
         if change:
             timer.reschedule(state.limit()[0])
             row["progress"] = dict(change, time=time.time())
-            if row["status"] == "running":
-                save(row)
+            save(row)
 
     agent.observe = observe
     try:

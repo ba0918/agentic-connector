@@ -53,6 +53,13 @@ class Recovery(Sandbox):
         self.assertEqual((self.work / "model").read_text(), "next")
         self.assertEqual((self.work / "session-a").read_text(), "follow")
 
+    def test_replay_is_not_progress_on_a_new_turn(self):
+        self.add("a", "empty")
+        key = self.submit(job("a"))[0]["id"]
+        row = self.resume(key)
+        self.assertEqual(row["status"], "no_answer")
+        self.assertNotIn("progress", row)
+
     def test_load_errors_do_not_create_new_sessions(self):
         item = self.add("a", "fixed")
         self.add("b", "unsupported")

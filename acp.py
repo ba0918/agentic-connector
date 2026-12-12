@@ -1,0 +1,115 @@
+import asyncio
+import json
+
+
+class Rejected(Exception):
+    pass
+
+
+def permission(params, session, policy):
+    options = params.get("options", [])
+    allow = (policy == "allow" and session and params.get("sessionId") == session
+             and isinstance(params.get("toolCall"), dict)
+             and params["toolCall"].get("toolCallId"))
+    if isinstance(options, list) and all(isinstance(o, dict) for o in options):
+        ids = [o.get("optionId") for o in options]
+        for kind in (["allow_once", "reject_once"] if allow else ["reject_once"]):
+            for option, key in zip(options, ids):
+                if (option.get("kind") == kind and isinstance(key, str)
+                        and key and ids.count(key) == 1):
+                    return dict(outcome="selected", optionId=key)
+    return {"outcome": "cancelled"}
+
+
+def model_report(info):
+    for option in info.get("configOptions") or []:
+        if option.get("category") == "model" or option.get("id") == "model":
+            return option.get("currentValue"), option["id"]
+    return (info.get("models") or {}).get("currentModelId"), None
+
+
+class Agent:
+    def __init__(self, profile):
+        self.profile = profile
+        self.seq = 0
+        self.session = None
+        self.messages = []
+        self.process = None
+        self.model = self.option = None
+
+    async def start(self, cwd):
+        self.process = await asyncio.create_subprocess_exec(
+            self.profile["command"], *self.profile["args"], cwd=cwd,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL, limit=16 << 20)
+        info = await self.rpc("initialize", protocolVersion=1, clientCapabilities={})
+        if info.get("protocolVersion") != 1:
+            raise Rejected
+        self.capabilities = info.get("agentCapabilities", {})
+
+    async def close(self):
+        if self.process:
+            self.process.stdin.close()
+            if self.process.returncode is None:
+                try:
+                    self.process.terminate()
+                except ProcessLookupError:
+                    pass
+            try:
+                await asyncio.wait_for(self.process.wait(), 0.5)
+            except TimeoutError:
+                if self.process.returncode is None:
+                    self.process.kill()
+
+    async def send(self, **packet):
+        self.process.stdin.write((json.dumps(dict(jsonrpc="2.0", **packet)) + "\n").encode())
+        await self.process.stdin.drain()
+
+    async def rpc(self, method, **params):
+        self.seq += 1
+        await self.send(id=self.seq, method=method, params=params)
+        while True:
+            line = await self.process.stdout.readline()
+            if not line:
+                raise EOFError
+            packet = json.loads(line)
+            if "method" in packet:
+                await self.incoming(packet)
+            elif packet.get("id") == self.seq:
+                if "error" in packet:
+                    raise Rejected
+                return packet["result"]
+
+    async def incoming(self, packet):
+        params = packet.get("params", {})
+        if packet["method"] == "session/request_permission":
+            choice = permission(params, self.session, self.profile["permission"])
+            await self.send(id=packet["id"], result={"outcome": choice})
+        elif "id" in packet:
+            await self.send(id=packet["id"], error=dict(code=-32601, message="Unsupported"))
+        elif packet["method"] == "session/update" and params.get("sessionId") == self.session:
+            update = params["update"]
+            kind = update["sessionUpdate"]
+            if kind in ("agent_message_chunk", "user_message_chunk"):
+                content = update["content"]
+                if content["type"] == "text":
+                    self.messages.append(dict(role=kind.split("_")[0], text=content["text"]))
+            elif kind == "config_option_update":
+                self.model, self.option = model_report(update)
+
+    async def open(self, cwd):
+        info = await self.rpc("session/new", cwd=cwd, mcpServers=[])
+        self.session = info["sessionId"]
+        if not isinstance(self.session, str) or not self.session:
+            raise Rejected
+        self.model, self.option = model_report(info)
+
+    async def prompt(self, text):
+        self.messages.clear()
+        result = await self.rpc("session/prompt", sessionId=self.session,
+                                prompt=[dict(type="text", text=text)])
+        reason = result["stopReason"]
+        if reason != "end_turn":
+            return {"status": "cancelled" if reason == "cancelled" else "incomplete"}
+        answer = "".join(m["text"] for m in self.messages if m["role"] == "agent")
+        return dict(status="answered", answer=answer) if answer else dict(status="no_answer")

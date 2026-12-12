@@ -40,7 +40,12 @@ def main():
     install.add_argument("scope", choices=["user", "project"])
     install.add_argument("--project")
     install.add_argument("--update", action="store_true")
+    commands.add_parser("serve", help="Serve MCP over stdio").add_argument("--project")
     args = parser.parse_args()
+    if args.action == "serve":
+        import asyncio
+        from server import serve
+        return asyncio.run(serve(directory(args.project) if args.project else None))
     if (args.scope == "project") != bool(args.project):
         parser.error("--project DIR is required only for project scope")
     print(setup(args))

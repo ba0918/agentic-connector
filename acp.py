@@ -6,6 +6,9 @@ class Rejected(Exception):
     pass
 
 
+CONFLICTING_MODELS = object()
+
+
 def matches_session(params, session):
     return isinstance(session, str) and bool(session) and params.get("sessionId") == session
 
@@ -127,15 +130,18 @@ class Agent:
                 self.apply_model(update)
 
     def apply_model(self, info):
+        reports = []
         for option in info.get("configOptions") or []:
             if option.get("category") == "model" or option.get("id") == "model":
                 self.option = option["id"]
                 if option.get("currentValue"):
-                    self.model = option["currentValue"]
-                    return
+                    reports.append(option["currentValue"])
         current = (info.get("models") or {}).get("currentModelId")
         if current:
-            self.model = current
+            reports.append(current)
+        if reports:
+            self.model = (reports[0] if all(m == reports[0] for m in reports)
+                          else CONFLICTING_MODELS)
 
     async def open(self, cwd, session=None):
         if session:

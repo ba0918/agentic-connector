@@ -92,6 +92,8 @@ for line in sys.stdin:
         case "session/new":
             assert params["cwd"] == str(Path.cwd())
             result = dict(sessionId=session)
+            if "contradict" in flags:
+                result["configOptions"] = [dict(id="model", category="model", currentValue="m")]
             if "missing" not in flags:
                 result["models"] = dict(currentModelId="other" if "wrong" in flags else "m",
                                         availableModels=[])

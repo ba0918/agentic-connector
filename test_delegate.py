@@ -50,6 +50,11 @@ class Delegation(Sandbox):
         self.assertEqual({r["name"]: r["reason"] for r in saved}, {r: r for r in reasons})
 
     def test_unverified_exception_never_overrides_mismatch(self):
+        self.add("conflict", "wrong", "contradict", trust=True)
+        row, = self.batch("conflict")
+        self.assertEqual(row["status"], "model_mismatch")
+        self.assertFalse((self.work / "conflict").exists())
+
         self.add("yes", "missing", trust=True)
         self.add("no", "missing")
         self.add("wrong", "wrong", trust=True)

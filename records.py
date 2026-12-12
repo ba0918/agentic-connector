@@ -11,6 +11,16 @@ def fingerprint(profile, entry):
     return hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
 
 
+def latest(row):
+    return row.get("attempt", row)
+
+
+def unresolved(row):
+    for work in (latest(row), row):
+        if work["status"] == "unknown":
+            return work
+
+
 def resume_error(old, job, cwd, entry, profile):
     if old["cwd"] != cwd:
         return "wrong_workdir"
@@ -24,7 +34,7 @@ def resume_error(old, job, cwd, entry, profile):
         return "profile_changed"
     if job.get("model", old["model"]) != entry["model"]:
         return "model_changed"
-    if old["status"] in ("running", "unknown") and not job.get("continue_unknown"):
+    if unresolved(old) and not job.get("continue_unknown"):
         return "unknown"
 
 
@@ -43,6 +53,17 @@ class Records:
 
     def read(self, key):
         return json.loads(self.path(key).read_bytes())
+
+    def recover_locked(self, key):
+        row = self.read(key)
+        changed = False
+        for work in (row, latest(row)):
+            if work["status"] in ("starting", "running"):
+                work["status"] = "unknown"
+                changed = True
+        if changed:
+            self.write(row)
+        return row
 
     def write(self, record):
         replace(self.path(record["id"]), json.dumps(record))
@@ -64,11 +85,8 @@ class Records:
             try:
                 try:
                     with self.claim(path.stem):
-                        row = self.read(path.stem)
-                        if row["status"] == "running":
-                            row["status"] = "unknown"
-                            self.write(row)
-                        if row["status"] != "unknown" and row["time"] <= cutoff:
+                        row = self.recover_locked(path.stem)
+                        if not unresolved(row) and latest(row)["time"] <= cutoff:
                             path.unlink()
                             continue
                 except BlockingIOError:
@@ -77,4 +95,4 @@ class Records:
                     result.append(row)
             except FileNotFoundError:
                 continue
-        return sorted(result, key=lambda r: r["time"], reverse=True)
+        return sorted(result, key=lambda r: latest(r)["time"], reverse=True)

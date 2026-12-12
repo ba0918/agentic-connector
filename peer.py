@@ -60,16 +60,17 @@ for line in sys.stdin:
                 continue
             result = dict(protocolVersion=1, agentCapabilities={"loadSession": "unsupported" not in flags})
         case "session/load":
-            if "stall-load" in flags:
-                signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            if "ask-load" in flags:
+                Path("loading").touch()
+                authorize()
+            if "stall-load" in flags or "pause-load" in flags:
+                if "stall-load" in flags:
+                    signal.signal(signal.SIGTERM, signal.SIG_IGN)
                 Path("loading").write_text("ready")
                 continue
             if params["sessionId"] != session or not archive.exists():
                 send(id=msg["id"], error=dict(code=-32602, message="gone"))
                 continue
-            if "ask-load" in flags:
-                Path("loading").touch()
-                authorize()
             update("user_message_chunk", archive.read_text())
             update("agent_message_chunk", name)
             result = dict(models=dict(currentModelId="m", availableModels=[]))

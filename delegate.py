@@ -3,7 +3,7 @@ import time
 from uuid import uuid4
 
 from acp import Agent, Rejected
-from records import Records, fingerprint, resume_error
+from records import Records, fingerprint, resume_error, unresolved
 from progress import Progress
 from storage import directory
 
@@ -18,6 +18,8 @@ async def exchange(agent, entry, job, row, old, history, save):
     if not old:
         row.update(status="running", time=time.time())
         save(row)
+    elif not history:
+        save(old | {"attempt": dict(row, time=time.time())})
     await agent.start(row["cwd"])
     if old and not agent.capabilities.get("loadSession"):
         return dict(status="load_unsupported")
@@ -103,10 +105,8 @@ async def worker(store, agents, request, job, history):
     row = dict(request, id=key, name=job.get("name"), status="starting")
     try:
         with store.claim(key):
-            old = store.read(key) if "id" in job else {}
+            old = store.recover_locked(key) if "id" in job else {}
             if old:
-                if old["status"] == "running":
-                    old["status"] = "unknown"
                 row["name"] = old["name"]
                 if job.get("name", old["name"]) != old["name"]:
                     return row | dict(status="name_changed")
@@ -123,7 +123,8 @@ async def worker(store, agents, request, job, history):
                     checks = dict(job, continue_unknown=True, model=entry["model"])
                 error = resume_error(old, checks, row["cwd"], entry, profile)
                 if error:
-                    return row | dict(status=error, progress=old.get("progress"))
+                    work = unresolved(old) or old
+                    return row | dict(status=error, progress=work.get("progress"))
             row.update(agent=entry["agent"], history=profile["history"], model=entry["model"],
                        fingerprint=fingerprint(profile, entry), profile=selected)
             return await run(Agent(profile), entry, job, row, old, history, store.write)

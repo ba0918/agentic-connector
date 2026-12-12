@@ -220,6 +220,67 @@ class Recovery(Sandbox):
         self.assertFalse((self.work / "cancel-a").exists())
         self.assertEqual(self.user("consultations", cwd=self.cwd)[0]["status"], "unknown")
 
+    def aged_consultation(self, *flags):
+        from records import Records
+        self.add("a", *flags)
+        original, = self.submit(job("a"))
+        with patch.dict(os.environ, self.env, clear=True):
+            store = Records()
+        saved = store.read(original["id"])
+        saved["time"] -= 89 * 86400
+        saved["progress"]["time"] -= 89 * 86400
+        store.write(saved)
+        return store, saved
+
+    def pause_resume(self, key):
+        os.mkfifo(self.work / "loading")
+        main = self.connect()
+        signal.alarm(8)
+        self.addCleanup(signal.alarm, 0)
+        main.start("delegate", cwd=self.cwd, jobs=[dict(id=key, prompt="follow")], subject="retry")
+        (self.work / "loading").read_text()
+        return main.process
+
+    def test_interrupted_resume_attempt(self):
+        store, original = self.aged_consultation("ask-load", "pause-load")
+        key = original["id"]
+        process = self.pause_resume(key)
+        active, = store.list(self.cwd, original["time"] + 91 * 86400)
+        process.kill()
+        process.wait()
+        self.assertEqual(active["attempt"]["status"], "starting")
+        recovered, = self.connect()("consultations", cwd=self.cwd)
+        self.assertEqual(recovered["attempt"]["status"], "unknown")
+        self.assertEqual(recovered["status"], "answered")
+        self.assertEqual(recovered["session"], original["session"])
+        (self.work / "loading").unlink()
+        retry = self.resume(key)
+        self.assertEqual(retry["status"], "unknown")
+        self.assertEqual(retry["progress"], recovered["attempt"]["progress"])
+        self.assertEqual(store.list(self.cwd, original["time"] + 200 * 86400), [recovered])
+
+    def test_disconnected_resume_attempt_before_progress(self):
+        store, original = self.aged_consultation("pause-load")
+        process = self.pause_resume(original["id"])
+        active, = self.user("consultations", cwd=self.cwd)
+        process.stdin.close()
+        process.wait(5)
+        saved, = self.user("consultations", cwd=self.cwd)
+        self.assertFalse(saved["attempt"]["stopped"])
+        self.assertEqual(saved["attempt"]["status"], "unknown")
+        self.assertEqual(store.list(self.cwd, original["time"] + 200 * 86400), [saved])
+        self.assertEqual(active["attempt"]["status"], "starting")
+
+    def test_failed_resume_attempt_extends_retention(self):
+        store, original = self.aged_consultation()
+        (self.work / "session-a").unlink()
+        failed = self.resume(original["id"])
+        self.assertEqual(failed["status"], "load_failed")
+        end = failed["time"] + 90 * 86400
+        self.assertEqual(len(store.list(self.cwd, original["time"] + 91 * 86400)), 1)
+        self.assertEqual(len(store.list(self.cwd, end - 1)), 1)
+        self.assertEqual(store.list(self.cwd, end), [])
+
     def test_only_confirmed_records_expire(self):
         self.add("ok")
         self.add("lost", "drop")

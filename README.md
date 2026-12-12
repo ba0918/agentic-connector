@@ -22,11 +22,13 @@ python3 connector.py setup gemini user    # Antigravity CLI（agy）
 
 ### APM
 
-ユーザー共通で使う場合は `-g` を付ける。特定のプロジェクトだけで使う場合は、導入先のルートで `-g` を外して実行する。
+導入先の `apm.yml` に `targets` を設定済みなら、その設定を使う。ユーザー共通で使う場合は `-g` を付ける。特定のプロジェクトだけで使う場合は、導入先のルートで `-g` を外して実行する。
 
 ```bash
-apm install -g ba0918/agentic-connector --target agent-skills
+apm install -g ba0918/agentic-connector
 ```
+
+初回に配置先を指定する場合、Claude Code 用は `--target claude`、共通の `.agents/skills/` 用は `--target agent-skills` を追加する。両方に配置する場合は `--target claude,agent-skills` を使う。
 
 ### npx skills
 

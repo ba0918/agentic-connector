@@ -1,0 +1,229 @@
+[
+  {
+    "name": "register",
+    "description": "Register an ACP agent for user or connected project. Set update=true to replace conflicts. allow_unverified permits missing model reports only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "agent": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 1,
+          "enum": [
+            "user",
+            "project"
+          ]
+        },
+        "update": {
+          "type": "boolean"
+        },
+        "allow_unverified": {
+          "type": "boolean"
+        },
+        "profiles": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "command": {
+                "type": "string",
+                "minLength": 1
+              },
+              "quota": {
+                "type": "string",
+                "minLength": 1,
+                "enum": [
+                  "codex",
+                  "agy",
+                  "go",
+                  "claude"
+                ],
+                "description": "Local CLI sharing this profile's quota"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "history": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Same ID only for identical agent, account and history store"
+              },
+              "permission": {
+                "type": "string",
+                "minLength": 1,
+                "enum": [
+                  "allow",
+                  "deny"
+                ]
+              },
+              "idle": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": "Seconds"
+              },
+              "total": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": "Seconds"
+              }
+            },
+            "required": [
+              "command",
+              "args",
+              "history",
+              "permission",
+              "idle",
+              "total"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "name",
+        "scope",
+        "agent",
+        "model",
+        "profiles"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "agents",
+    "description": "List effective agents and their launch profiles.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "quota",
+    "description": "Check remaining quota by period and shared profiles before choosing reviewers.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "consultations",
+    "description": "List consultations for cwd with Unix timestamps.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "cwd": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "cwd"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "history",
+    "description": "Load messages from the original agent without sending a prompt.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "cwd": {
+          "type": "string",
+          "minLength": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "profile": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "cwd",
+        "id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "delegate",
+    "description": "Run jobs concurrently in an existing absolute cwd. New: name, profile, prompt. Resume: id, prompt; explicitly specify profile and/or model to accept changes, continue_unknown=true only after checking the workspace. Results in input order.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "cwd": {
+          "type": "string",
+          "minLength": 1
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1
+        },
+        "jobs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "profile": {
+                "type": "string",
+                "minLength": 1
+              },
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "model": {
+                "type": "string",
+                "minLength": 1
+              },
+              "continue_unknown": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "prompt"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "cwd",
+        "subject",
+        "jobs"
+      ],
+      "additionalProperties": false
+    }
+  }
+]

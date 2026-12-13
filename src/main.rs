@@ -1,3 +1,5 @@
+mod registry;
+mod server;
 mod setup;
 mod storage;
 
@@ -26,6 +28,11 @@ enum Scope {
     disable_help_subcommand = true
 )]
 enum Cli {
+    /// Serve MCP over stdio
+    Serve {
+        #[arg(long)]
+        project: Option<PathBuf>,
+    },
     /// Configure MCP (gemini: Antigravity CLI, user scope only)
     Setup {
         product: Product,
@@ -49,8 +56,12 @@ fn directory(path: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn main() -> Result<()> {
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
     match Cli::parse() {
+        Cli::Serve { project } => {
+            server::serve(&registry::Registry::new(project.as_deref())?).await?
+        }
         Cli::Setup {
             product,
             scope,

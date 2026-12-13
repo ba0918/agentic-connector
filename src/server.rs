@@ -118,10 +118,10 @@ async fn respond(reg: &Registry, request: &Value, cancel: &watch::Receiver<bool>
     response["result"] = result;
     response
 }
-pub async fn serve(reg: &Registry) -> Result<()> {
-    // Tokio waits for blocking stdio workers at shutdown. Either pipe may stay blocked
-    // after the other disconnects, so keep both outside the runtime and its shutdown.
-    let (input_tx, mut lines) = mpsc::channel(8);
+// Tokio waits for blocking stdio workers at shutdown. Either pipe may stay blocked
+// after the other disconnects, so keep both outside the runtime and its shutdown.
+fn stdin_lines() -> io::Result<mpsc::Receiver<Vec<u8>>> {
+    let (input_tx, lines) = mpsc::channel(8);
     thread::Builder::new().spawn(move || {
         let mut stdin = io::stdin().lock();
         loop {
@@ -144,8 +144,11 @@ pub async fn serve(reg: &Registry) -> Result<()> {
             }
         }
     })?;
+    Ok(lines)
+}
+
+fn stdout_queue() -> io::Result<mpsc::Sender<Reply>> {
     let mut stdout = File::from(io::stdout().as_fd().try_clone_to_owned()?);
-    let budget = Arc::new(Semaphore::new(REPLY_BUDGET));
     let (output, mut replies) = mpsc::channel::<Reply>(MAX_PENDING);
     thread::Builder::new().spawn(move || {
         while let Some(reply) = replies.blocking_recv() {
@@ -154,28 +157,39 @@ pub async fn serve(reg: &Registry) -> Result<()> {
             }
         }
     })?;
+    Ok(output)
+}
+
+pub async fn serve(reg: &Registry) -> Result<()> {
+    let mut lines = stdin_lines()?;
+    let output = stdout_queue()?;
+    let budget = Arc::new(Semaphore::new(REPLY_BUDGET));
     let mut tasks = FuturesUnordered::new();
     let mut active = HashMap::<String, watch::Sender<bool>>::new();
     loop {
         tokio::select! {
-            _=output.closed()=>break,
-            input=lines.recv()=>{
-                let Some(line)=input else{break};
-                let Ok(req)=serde_json::from_slice::<Value>(&line) else{continue};
-                if let Some(id)=req.get("id"){
-                    if tasks.len() >= MAX_PENDING { break; }
-                    let key=id.to_string();
-                    let (tx,rx)=watch::channel(false);
-                    active.insert(key.clone(),tx);
-                    tasks.push(async move{
-                        let result=respond(reg,&req,&rx).await;
-                        (key,result,rx)
-                    });
-                }else if req["method"]=="notifications/cancelled" && let Some(tx)=active.get(&req["params"]["requestId"].to_string()){
-                    let _=tx.send(true);
-                }
+            _ = output.closed() => break,
+            input = lines.recv() => {
+                let Some(line) = input else { break };
+                let Ok(req) = serde_json::from_slice::<Value>(&line) else { continue };
+                let Some(id) = req.get("id") else {
+                    if req["method"] == "notifications/cancelled"
+                        && let Some(tx) = active.get(&req["params"]["requestId"].to_string())
+                    {
+                        let _ = tx.send(true);
+                    }
+                    continue;
+                };
+                if tasks.len() >= MAX_PENDING { break; }
+                let key = id.to_string();
+                let (tx, rx) = watch::channel(false);
+                active.insert(key.clone(), tx);
+                tasks.push(async move {
+                    let result = respond(reg, &req, &rx).await;
+                    (key, result, rx)
+                });
             }
-            Some((key,result,rx))=tasks.next(),if !tasks.is_empty()=>{
+            Some((key, result, rx)) = tasks.next(), if !tasks.is_empty() => {
                 active.remove(&key);
                 if *rx.borrow() { continue; }
                 // Waiting here would stall cancellation; waiting inside each task

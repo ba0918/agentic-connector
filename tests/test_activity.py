@@ -29,6 +29,10 @@ class Activity(Sandbox):
         follow = [dict(id=r["id"], prompt="peer-" + r["name"]) for r in rows]
         self.assertEqual([r["round"] for r in self.batch(follow, discussion=key)], [2, 2])
         args = dict(cwd=self.cwd, id=key)
+        listing = self.run_cli("list")
+        self.assertIn(key, listing)
+        self.assertNotIn("peer-a", listing)
+        self.assertIn("pending", self.run_cli("show", key))
         self.other("history", cwd=self.cwd, id=rows[0]["id"])
         before = self.other("activity", **args)
         self.assertEqual(before["conclusion"], "pending")
@@ -42,6 +46,9 @@ class Activity(Sandbox):
         self.assertIn("error", self.batch([job("b")], discussion=key))
         self.assertIn("error", self.main("conclude", **args, text="again"))
         self.assertEqual(self.other("activity", **args)["items"][-1]["text"], "final")
+        shown = self.run_cli("show", key)
+        self.assertLess(shown.index("task-a"), shown.index("peer-a"))
+        self.assertLess(shown.index("peer-b"), shown.index("final"))
 
     def test_location_survives_removal_and_text_pages_join_exactly(self):
         text = "猫🐈" * 25000
@@ -93,6 +100,7 @@ class Activity(Sandbox):
             self.assertNotIn("partial-private", json.dumps(page))
             self.assertIn(state, [i["status"] for i in page["items"]])
             self.assertIn("fast", [i.get("text") for i in page["items"]])
+            self.assertIn("partial-private", self.run_cli("show", key))
             if state == "receiving":
                 self.main.process.kill()
                 self.main.process.wait()

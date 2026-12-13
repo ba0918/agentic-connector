@@ -1,4 +1,5 @@
 mod store;
+pub mod terminal;
 use crate::{
     Value, json,
     records::{self, now},

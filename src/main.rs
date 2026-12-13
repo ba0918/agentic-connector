@@ -41,6 +41,12 @@ enum Scope {
     disable_help_subcommand = true
 )]
 enum Cli {
+    /// List activities grouped by working directory
+    List,
+    /// Print messages in start order
+    Show { id: String },
+    /// Follow activities in an interactive terminal
+    Watch { id: Option<String> },
     /// Show local activity count and user-wide byte usage and limits
     Storage,
     /// Preview removal of inactive activities, or remove them with --apply
@@ -91,10 +97,16 @@ fn directory(path: &Path) -> Result<PathBuf> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    if !matches!(cli, Cli::Storage | Cli::Prune { .. }) {
+    if matches!(
+        cli,
+        Cli::Serve { .. } | Cli::Setup { .. } | Cli::Delete { .. } | Cli::Quota { .. }
+    ) {
         let _ = activity::Store::open();
     }
     match cli {
+        Cli::List => activity::terminal::list()?,
+        Cli::Show { id } => activity::terminal::show(&id)?,
+        Cli::Watch { id } => activity::terminal::watch(id)?,
         Cli::Storage => println!("{}", activity::Store::open()?.usage()),
         Cli::Prune { id, cwd, apply } => println!(
             "{}",

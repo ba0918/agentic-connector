@@ -131,6 +131,8 @@ npx skills add ba0918/agentic-connector --skill agentic-connector agentic-discus
 
 ## 開発時のチェック
 
+Python の結合テストにはユーザー名前空間が使える `bwrap`（Bubblewrap）が必要。`HOME` と OS アカウントの閲覧記録の索引を隔離し、隔離できなければテストを中止する。
+
 Rust、Python 3.11 以降、[mise](https://mise.jdx.dev/) を用意し、リポジトリのルートで実行する。
 
 ```bash

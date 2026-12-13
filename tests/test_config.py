@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,16 +18,27 @@ class Sandbox(unittest.TestCase):
         self.cli = [str(Path(os.getenv("CONNECTOR", "target/debug/agentic-connector")).resolve())]
         self.work = self.root / "work"
         self.work.mkdir()
+        # HOME does not isolate the account-wide archive index. No fallback
+        # to running the connector on the host if namespace setup fails.
+        passwd = self.root / "passwd"
+        passwd.write_text(f"test:x:{os.geteuid()}:{os.getegid()}::{self.root}/account:/bin/sh\n")
+        nss = self.root / "nsswitch.conf"
+        nss.write_text("passwd: files\n")
+        self.sandbox = [shutil.which("bwrap") or "bwrap", "--die-with-parent",
+                        "--ro-bind", "/", "/", "--bind", temp.name, temp.name,
+                        "--ro-bind", str(passwd), "/etc/passwd",
+                        "--ro-bind", str(nss), "/etc/nsswitch.conf",
+                        "--tmpfs", "/run", "--dev", "/dev", "--proc", "/proc", "--"]
 
     def run_cli(self, *args):
-        return subprocess.check_output(self.cli + list(args), env=self.env,
+        return subprocess.check_output(self.sandbox + self.cli + list(args), env=self.env,
                                        cwd=self.work, text=True).strip()
 
     def connect(self, project=None, command=None):
         cmd = command or self.cli + ["serve"]
         if project:
             cmd += ["--project", str(project)]
-        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        proc = subprocess.Popen(self.sandbox + cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 cwd=self.work, env=self.env, text=True)
         self.addCleanup(proc.stdout.close)
         self.addCleanup(proc.wait, 5)
@@ -153,7 +165,7 @@ class Setup(Sandbox):
         self.assertFalse((self.root / ".dsh").exists())
 
     def test_dsh_rejects_project_scope_before_writing(self):
-        result = subprocess.run(self.cli + ["setup", "dsh", "project", "--project", str(self.work)],
+        result = subprocess.run(self.sandbox + self.cli + ["setup", "dsh", "project", "--project", str(self.work)],
                                 cwd=self.work, env=self.env, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("user scope only", result.stderr)
@@ -185,7 +197,7 @@ class Setup(Sandbox):
         self.assertFalse(json.loads(path.read_text())["mcpServers"]["agentic-connector"]["disabled"])
 
     def test_gemini_project_setup_does_not_write_user_config(self):
-        result = subprocess.run(self.cli + ["setup", "gemini", "project", "--project", str(self.work)],
+        result = subprocess.run(self.sandbox + self.cli + ["setup", "gemini", "project", "--project", str(self.work)],
                                 cwd=self.work, env=self.env, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("user scope only", result.stderr)

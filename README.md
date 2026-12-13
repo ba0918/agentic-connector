@@ -111,6 +111,8 @@ See [AGENTS.md](AGENTS.md) and the [specifications](docs/README.md) and [glossar
 
 ## Development checks
 
+Python integration tests require `bwrap` (Bubblewrap) with working user namespaces. They isolate the OS account's archive index as well as `HOME` and abort if isolation fails.
+
 With Rust, Python 3.11+ and [mise](https://mise.jdx.dev/) available, run from the repository root:
 
 ```bash

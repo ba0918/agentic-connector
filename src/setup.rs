@@ -44,13 +44,20 @@ fn outside(path: &Path, project: Option<&Path>) -> bool {
     })
 }
 
-pub fn install(product: Product, project: Option<&Path>, update: bool) -> Result<&'static str> {
+struct Installation {
+    paths: Vec<PathBuf>,
+    entry: Value,
+    keys: &'static [&'static [&'static str]],
+    jsonc: bool,
+}
+
+fn installation(product: Product, project: Option<&Path>) -> Result<Option<Installation>> {
     let exe = env::current_exe()?;
     let mut args = vec![json!("serve")];
     if let Some(dir) = project {
         args.extend([json!("--project"), json!(dir)])
     }
-    let (mut paths, entry) = match product {
+    let (paths, entry) = match product {
         Product::Claude => {
             let path = match project {
                 Some(base) => base.join(".mcp.json"),
@@ -76,10 +83,13 @@ pub fn install(product: Product, project: Option<&Path>, update: bool) -> Result
             let mut roots = vec![base.clone()];
             let hidden = base.join(".opencode");
             if outside(&hidden, project) {
-                return Ok("conflict");
+                return Ok(None);
             }
-            if project.is_some() && hidden.exists() && hidden.canonicalize()? != base {
-                roots.push(hidden.canonicalize()?)
+            if project.is_some() && hidden.exists() {
+                let hidden = hidden.canonicalize()?;
+                if hidden != base {
+                    roots.push(hidden)
+                }
             }
             let paths = roots
                 .iter()
@@ -88,69 +98,99 @@ pub fn install(product: Product, project: Option<&Path>, update: bool) -> Result
             (paths, json!({"command":args,"type":"local"}))
         }
     };
-    let _lock = storage::lock(&paths[0])?;
-    let open = matches!(product, Product::Opencode);
-    let keys: &[&[&str]] = if open { &[NESTED, DIRECT] } else { &[SERVERS] };
-    let mut configs = Vec::new();
-    let mut found = false;
-    for path in &paths {
-        if outside(path, project) {
-            return Ok("conflict");
-        }
-        if !path.try_exists()? {
-            continue;
-        }
-        let text = fs::read_to_string(path)?;
-        let Some(data) = unique(&parse(&text, open)?) else {
-            return Ok("conflict");
-        };
-        let mut changes = vec![];
-        for &key in keys {
-            if let Some(old) = key.iter().try_fold(&data, |v, k| v.get(*k)) {
-                found = true;
-                if old != &entry {
-                    if !update {
-                        return Ok("conflict");
+    let jsonc = matches!(product, Product::Opencode);
+    Ok(Some(Installation {
+        paths,
+        entry,
+        jsonc,
+        keys: if jsonc { &[NESTED, DIRECT] } else { &[SERVERS] },
+    }))
+}
+
+struct Plan {
+    configs: Vec<Config>,
+    status: &'static str,
+}
+
+impl Installation {
+    fn plan(&self, project: Option<&Path>, update: bool) -> Result<Option<Plan>> {
+        let mut configs = Vec::new();
+        let mut found = false;
+        for path in &self.paths {
+            if outside(path, project) {
+                return Ok(None);
+            }
+            if !path.try_exists()? {
+                continue;
+            }
+            let text = fs::read_to_string(path)?;
+            let Some(data) = unique(&parse(&text, self.jsonc)?) else {
+                return Ok(None);
+            };
+            let mut changes = vec![];
+            for &key in self.keys {
+                if let Some(old) = key.iter().try_fold(&data, |v, k| v.get(*k)) {
+                    found = true;
+                    if old != &self.entry {
+                        if !update {
+                            return Ok(None);
+                        }
+                        changes.push(key)
                     }
-                    changes.push(key)
                 }
             }
-        }
-        configs.push(Config {
-            path: path.clone(),
-            text,
-            changes,
-        });
-    }
-    if !found {
-        if configs.is_empty() {
             configs.push(Config {
-                path: paths.remove(0),
-                text: "{}".into(),
-                changes: vec![],
-            })
+                path: path.clone(),
+                text,
+                changes,
+            });
         }
-        configs
-            .last_mut()
-            .context("Missing config")?
-            .changes
-            .push(keys[0]);
+        if !found {
+            if configs.is_empty() {
+                configs.push(Config {
+                    path: self.paths[0].clone(),
+                    text: "{}".into(),
+                    changes: vec![],
+                })
+            }
+            configs
+                .last_mut()
+                .context("Missing config")?
+                .changes
+                .push(self.keys[0]);
+        }
+        configs.retain(|config| !config.changes.is_empty());
+        let status = if !found {
+            "added"
+        } else if configs.is_empty() {
+            "unchanged"
+        } else {
+            "updated"
+        };
+        Ok(Some(Plan { configs, status }))
     }
-    let mut changed = false;
-    for config in configs.iter_mut().filter(|c| !c.changes.is_empty()) {
+}
+
+pub fn install(product: Product, project: Option<&Path>, update: bool) -> Result<&'static str> {
+    let Some(installation) = installation(product, project)? else {
+        return Ok("conflict");
+    };
+    let _lock = storage::lock(&installation.paths[0])?;
+    let Some(Plan {
+        mut configs,
+        status,
+    }) = installation.plan(project, update)?
+    else {
+        return Ok("conflict");
+    };
+    // Validate every edit before replacing the first configuration file.
+    for config in &mut configs {
         for key in &config.changes {
-            edit(&mut config.text, key, &entry)?
+            edit(&mut config.text, key, &installation.entry)?
         }
-        changed = true;
     }
-    for config in configs.iter().filter(|c| !c.changes.is_empty()) {
+    for config in &configs {
         storage::replace(&config.path, &config.text)?;
     }
-    Ok(if !found {
-        "added"
-    } else if changed {
-        "updated"
-    } else {
-        "unchanged"
-    })
+    Ok(status)
 }

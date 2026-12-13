@@ -59,9 +59,15 @@ impl<'a> Turn<'a> {
         if let Some(old) = self.old
             && !sent
         {
-            let mut original = old.clone();
-            original["attempt"] = self.row.clone();
-            records::save(self.path, &original)
+            // A failed retry must not displace the last unresolved work, even
+            // when the running record was saved just before a failed write.
+            if unresolved(old).is_some() {
+                records::save(self.path, old)
+            } else {
+                let mut original = old.clone();
+                original["attempt"] = self.row.clone();
+                records::save(self.path, &original)
+            }
         } else {
             records::save(self.path, self.row)
         }

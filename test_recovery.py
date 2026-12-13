@@ -241,6 +241,12 @@ class Recovery(Sandbox):
         retry = self.resume(key)
         self.assertEqual(retry["status"], "unknown")
         self.assertEqual(retry["progress"], recovered["attempt"]["progress"])
+        self.user("register", update=True, **registration("a", PEER, "a"))
+        (self.work / "session-a").unlink()
+        self.assertEqual(self.resume(key, profile="read", continue_unknown=True)["status"], "load_failed")
+        retry = self.resume(key, profile="read")
+        self.assertEqual(retry["status"], "unknown")
+        self.assertEqual(retry["progress"], recovered["attempt"]["progress"])
         aged = self.age(key, 200, attempt=True)
         self.assertEqual(self.user("consultations", cwd=self.cwd), [aged])
 

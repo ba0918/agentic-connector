@@ -4,8 +4,7 @@ import time
 import tomllib
 from pathlib import Path
 
-from .test_config import Sandbox
-from .test_delegate import PEER
+from .support import PEER, Sandbox
 
 
 class Migration(Sandbox):

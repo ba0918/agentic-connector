@@ -1,79 +1,9 @@
 import json
-import os
-import shutil
 import subprocess
-import sys
-import tempfile
 import tomllib
-import unittest
 from pathlib import Path
 
-
-class Sandbox(unittest.TestCase):
-    def setUp(self):
-        temp = tempfile.TemporaryDirectory(dir=Path.cwd())
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
-        self.env = {"HOME": temp.name, "PATH": "/usr/bin:/bin"}
-        self.cli = [str(Path(os.getenv("CONNECTOR", "target/debug/agentic-connector")).resolve())]
-        self.work = self.root / "work"
-        self.work.mkdir()
-        # HOME does not isolate the account-wide archive index. No fallback
-        # to running the connector on the host if namespace setup fails.
-        passwd = self.root / "passwd"
-        passwd.write_text(f"test:x:{os.geteuid()}:{os.getegid()}::{self.root}/account:/bin/sh\n")
-        nss = self.root / "nsswitch.conf"
-        nss.write_text("passwd: files\n")
-        self.sandbox = [shutil.which("bwrap") or "bwrap", "--die-with-parent",
-                        "--ro-bind", "/", "/", "--bind", temp.name, temp.name,
-                        "--ro-bind", str(passwd), "/etc/passwd",
-                        "--ro-bind", str(nss), "/etc/nsswitch.conf",
-                        "--tmpfs", "/run", "--dev", "/dev", "--proc", "/proc", "--"]
-
-    def run_cli(self, *args):
-        return subprocess.check_output(self.sandbox + self.cli + list(args), env=self.env,
-                                       cwd=self.work, text=True).strip()
-
-    def connect(self, project=None, command=None):
-        cmd = command or self.cli + ["serve"]
-        if project:
-            cmd += ["--project", str(project)]
-        proc = subprocess.Popen(self.sandbox + cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                cwd=self.work, env=self.env, text=True)
-        self.addCleanup(proc.stdout.close)
-        self.addCleanup(proc.wait, 5)
-        self.addCleanup(proc.stdin.close)
-        def rpc(method, **params):
-            print(json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)),
-                  file=proc.stdin, flush=True)
-            line = proc.stdout.readline()
-            self.assertTrue(line, "missing MCP response")
-            return json.loads(line)["result"]
-        initialized = rpc("initialize", protocolVersion="2025-06-18")
-        self.assertIn("tools", initialized["capabilities"])
-        self.assertIn("register", [t["name"] for t in rpc("tools/list")["tools"]])
-
-        def call(tool, **args):
-            result = rpc("tools/call", name=tool, arguments=args)
-            return json.loads(result["content"][0]["text"])
-        def start(tool, **args):
-            print(json.dumps(dict(jsonrpc="2.0", id=2, method="tools/call",
-                                  params=dict(name=tool, arguments=args))),
-                  file=proc.stdin, flush=True)
-        call.start = start
-        call.process = proc
-        call.server_info = initialized["serverInfo"]
-        return call
-
-
-def profile(*args):
-    return dict(command=sys.executable, args=list(args), permission="deny",
-                history="local", idle=10, total=20)
-
-
-def registration(name="a", *args):
-    return dict(name=name, agent="example", model="m", scope="user",
-                profiles={"read": profile(*args)})
+from .support import Sandbox, profile, registration
 
 
 class Version(Sandbox):

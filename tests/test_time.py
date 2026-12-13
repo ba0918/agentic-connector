@@ -2,11 +2,9 @@
 import json
 import fcntl
 import os
-import signal
 import select
 
-from .test_config import Sandbox, registration
-from .test_delegate import job, PEER
+from .support import PEER, Sandbox, job, registration
 
 
 class Interrupt(Sandbox):
@@ -81,8 +79,6 @@ class Interrupt(Sandbox):
 
     def waiting(self, agents):
         client = self.connect()
-        signal.alarm(8)
-        self.addCleanup(signal.alarm, 0)
         for name, flag in agents.items():
             client("register", **registration(name, PEER, name, "wait", "gate", flag))
             os.mkfifo(self.work / ("ready-" + name))

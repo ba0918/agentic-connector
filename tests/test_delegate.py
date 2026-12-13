@@ -1,14 +1,7 @@
 import json
 import os
-from pathlib import Path
 
-from .test_config import Sandbox, registration
-
-PEER = str(Path(__file__).resolve().with_name("peer.py"))
-
-
-def job(name, **kw):
-    return dict(name=name, profile="read", prompt="task-" + name, **kw)
+from .support import PEER, Sandbox, job, registration
 
 
 class Delegation(Sandbox):

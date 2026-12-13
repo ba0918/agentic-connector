@@ -1,10 +1,8 @@
 import json
 import fcntl
 import os
-import signal
 
-from .test_config import Sandbox, registration
-from .test_delegate import job, PEER
+from .support import PEER, Sandbox, job, registration
 
 
 class Recovery(Sandbox):
@@ -214,14 +212,12 @@ class Recovery(Sandbox):
         self.add("fast", "signal")
         self.add("slow", "hold")
         self.add("pending", "initializing")
-        for gate in ("ready", "done", "initializing"):
+        for gate in ("done", "ready", "initializing"):
             os.mkfifo(self.work / gate)
         main = self.connect()
         main.start("delegate", cwd=self.cwd, jobs=[job("fast"), job("slow"), job("pending")],
                    subject="mixed")
-        signal.alarm(8)
-        self.addCleanup(signal.alarm, 0)
-        for gate in ("ready", "done", "initializing"):
+        for gate in ("done", "ready", "initializing"):
             (self.work / gate).read_text()
         def rows():
             return {r["name"]: r for r in self.user("consultations", cwd=self.cwd)}
@@ -253,8 +249,6 @@ class Recovery(Sandbox):
         row, = self.submit(job("a"))
         self.assertEqual(row["status"], "unknown")
         os.mkfifo(self.work / "loading")
-        signal.alarm(8)
-        self.addCleanup(signal.alarm, 0)
         main = self.connect()
         main.start("history", cwd=self.cwd, id=row["id"])
         (self.work / "loading").read_text()
@@ -281,8 +275,6 @@ class Recovery(Sandbox):
     def pause_resume(self, key):
         os.mkfifo(self.work / "loading")
         main = self.connect()
-        signal.alarm(8)
-        self.addCleanup(signal.alarm, 0)
         main.start("delegate", cwd=self.cwd, jobs=[dict(id=key, prompt="follow")], subject="retry")
         (self.work / "loading").read_text()
         return main.process

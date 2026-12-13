@@ -25,6 +25,12 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+      - name: Install bubblewrap for isolated connector tests
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o bubblewrap.deb https://archive.ubuntu.com/ubuntu/pool/main/b/bubblewrap/bubblewrap_0.9.0-1ubuntu0.3_amd64.deb
+          echo '2461f1beee9cb04c8942739fe1a2b37e7b7c2a3d518f0779dc75f9245baa3094  bubblewrap.deb' | sha256sum --check
+          sudo dpkg -i bubblewrap.deb
       - name: Install locked check tools
         uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:

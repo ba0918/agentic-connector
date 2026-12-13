@@ -13,8 +13,7 @@ class Sandbox(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.env = {"HOME": temp.name, "PATH": "/usr/bin:/bin"}
-        self.cli = ([str(Path(os.environ["CONNECTOR"]).resolve())] if "CONNECTOR" in os.environ
-                    else [sys.executable, "-B", str(Path("connector.py").resolve())])
+        self.cli = [str(Path(os.getenv("CONNECTOR", "target/debug/agentic-connector")).resolve())]
         self.work = self.root / "work"
         self.work.mkdir()
 
@@ -107,7 +106,7 @@ class Setup(Sandbox):
         servers = json.loads(path.read_text())["mcpServers"]
         self.assertEqual(servers["existing"], other)
         self.assertEqual(servers["agentic-connector"], {
-            "command": self.cli[0], "args": [*self.cli[2:], "serve"], "disabled": False})
+            "command": self.cli[0], "args": ["serve"], "disabled": False})
         self.assertEqual(self.run_cli(*args), "unchanged")
         servers["agentic-connector"]["disabled"] = True
         path.write_text(json.dumps({"mcpServers": servers}))

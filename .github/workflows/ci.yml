@@ -35,10 +35,9 @@ jobs:
         run: cargo test --workspace --locked
       - name: Build the connector
         run: cargo build --workspace --locked
-      - name: Exercise isolated MCP connections and ACP agents
+      - name: Compare Python fixtures and exercise isolated MCP and ACP sessions
         env:
           CONNECTOR: target/debug/agentic-connector
-          LEGACY: connector.py
         run: python3 -B -m unittest
   msrv:
     name: Minimum Rust version

@@ -1,0 +1,16 @@
+{
+  "cwd": "@PROJECT@/work",
+  "batch": "e0b66e53adfe42e4a7de14017243749d",
+  "subject": "lost",
+  "id": "be6fc0cc66d048efbca3e35af0f20898",
+  "name": "local",
+  "status": "running",
+  "agent": "example",
+  "history": "local",
+  "model": "m",
+  "fingerprint": "f59111822a142233b72128be132e057951682069e08f93ba4e8c71c5dc425c9b",
+  "profile": "read",
+  "time": 1797158002.0627105,
+  "model_check": "matched",
+  "session": "session-local"
+}

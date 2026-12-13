@@ -1,0 +1,2 @@
+"user" = {"共通" = {"name" = "共通", "agent" = "example", "model" = "m", "scope" = "user", "profiles" = {"read" = {"command" = "python3", "args" = ["peer.py", "日本語", "😃"], "permission" = "deny", "history" = "local", "idle" = 10.0, "total" = 1000000.0}}}}
+"@PROJECT@" = {"local" = {"name" = "local", "agent" = "example", "model" = "m", "scope" = "project", "profiles" = {"read" = {"command" = "python3", "args" = ["peer.py", "local", "hold"], "permission" = "deny", "history" = "local", "idle" = 10, "total" = 20}}}}

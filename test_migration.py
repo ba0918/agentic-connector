@@ -1,23 +1,20 @@
-"""Run against the previous Python checkout and the installed Rust executable."""
+"""Compare the Rust binary with Python outputs captured from 8a0c051."""
 import json
-import os
-import signal
-import sys
-import unittest
+import time
+import tomllib
 from pathlib import Path
 
-from test_config import Sandbox, registration
-from test_delegate import PEER, job
+from test_config import Sandbox
+from test_delegate import PEER
 
 
-@unittest.skipUnless(os.getenv("CONNECTOR") and os.getenv("LEGACY"), "needs both implementations")
 class Migration(Sandbox):
-    def setUp(self):
-        super().setUp()
-        self.binary = self.cli
-        self.legacy = [sys.executable, "-B", str(Path(os.environ["LEGACY"]).resolve())]
+    def fixture(self, name):
+        text = (Path("fixtures/python") / name).read_text()
+        return text.replace("@PROJECT@", json.dumps(str(self.root), ensure_ascii=False)[1:-1])
 
     def test_switch_each_connection(self):
+        settings = json.loads(self.fixture("connections.json"))
         for product, scope, file in [
             ("claude", "user", ".claude.json"),
             ("claude", "project", "work/.mcp.json"),
@@ -28,13 +25,10 @@ class Migration(Sandbox):
             with self.subTest(product=product, scope=scope):
                 path = self.root / file
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text('{"other": 42}')
+                path.write_text(json.dumps(settings[file]))
                 flags = ["--project", str(self.work)] if scope == "project" else []
                 args = ["setup", product, scope, *flags]
-                self.cli = self.legacy
-                self.assertEqual(self.run_cli(*args), "added")
                 old = path.read_bytes()
-                self.cli = self.binary
                 self.assertEqual(self.run_cli(*args), "conflict")
                 self.assertEqual(old, path.read_bytes())
                 self.assertEqual(self.run_cli(*args, "--update"), "updated")
@@ -46,42 +40,45 @@ class Migration(Sandbox):
                 else:
                     item = data["mcpServers"]["agentic-connector"]
                     command = [item["command"], *item["args"]]
-                self.assertEqual(command, [*self.binary, "serve", *flags])
+                self.assertEqual(command, [*self.cli, "serve", *flags])
                 self.assertEqual(self.connect(command=command)("agents"), [])
 
     def test_resume_without_migration(self):
-        self.cli = self.legacy
-        user = self.connect()
-        project = self.connect(self.root)
-        common = registration("共通", PEER, "日本語", "😃")
-        common["profiles"]["read"].update(idle=1e-5 * 1e6, total=1e6)
-        local = dict(registration("local", PEER, "local", "hold"), scope="project")
-        user("register", **common)
-        project("register", **local)
+        registry = self.root / ".config/agentic-connector/agents.toml"
+        registry.parent.mkdir(parents=True)
+        registry.write_text(self.fixture("agents.toml"))
+        entries = tomllib.loads(registry.read_text())
+        records = self.root / ".local/share/agentic-connector"
+        records.mkdir(parents=True)
+        (self.work / "peer.py").symlink_to(PEER)
         cwd = str(self.work)
-        done, = project("delegate", cwd=cwd, subject="test", jobs=[job("共通")])
-        os.mkfifo(self.work / "ready")
-        signal.alarm(10)
-        self.addCleanup(signal.alarm, 0)
-        project.start("delegate", cwd=cwd, subject="lost", jobs=[job("local")])
-        (self.work / "ready").read_text()
-        project.process.kill()
-        project.process.wait()
+        done = json.loads(self.fixture("answered.json"))
+        lost = json.loads(self.fixture("running.json"))
+        for record in (done, lost):
+            # Rebase the timestamps so the completed record never ages out of the test.
+            record["time"] = time.time()
+            path = records / (record["id"] + ".json")
+            path.write_text(json.dumps(record))
+            (self.work / record["session"]).write_text("task-" + record["name"])
 
         def snapshot():
             return {p: p.read_bytes() for p in self.root.rglob("*") if p.suffix in (".json", ".toml")}
         before = snapshot()
-        self.cli = self.binary
         client = self.connect(self.root)
-        self.assertCountEqual(client("agents"), [common, local])
+        self.assertCountEqual(client("agents"), [entries["user"]["共通"], entries[str(self.root)]["local"]])
         self.assertEqual(before, snapshot())
         self.assertEqual(client("consultations", cwd=str(self.root)), [])
         rows = {r["name"]: r for r in client("consultations", cwd=cwd)}
-        self.assertEqual(rows["local"]["status"], "unknown")
-        self.assertEqual((self.work / "local").read_text(), "task-local")
+        self.assertEqual(rows["共通"], done)
+        self.assertEqual(rows["local"], dict(lost, status="unknown"))
+        self.assertFalse((self.work / "local").exists())
         key = done["id"]
         self.assertEqual(client("history", cwd=cwd, id=key)["messages"][0]["text"], "task-共通")
         row, = client("delegate", cwd=cwd, subject="next", jobs=[dict(id=key, prompt="続き")])
-        self.assertEqual(row["answer"], "日本語")
-        self.assertEqual(row["session"], done["session"])
+        expected = json.loads(self.fixture("follow.json"))
+        for result in (row, expected):
+            result.pop("batch")
+            result.pop("time")
+            result["progress"].pop("time")
+        self.assertEqual(row, expected)
         self.assertEqual((self.work / done["session"]).read_text(), "続き")

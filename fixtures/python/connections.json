@@ -1,0 +1,75 @@
+{
+  ".claude.json": {
+    "other": 42,
+    "mcpServers": {
+      "agentic-connector": {
+        "type": "stdio",
+        "command": "/legacy/python3",
+        "args": [
+          "/legacy/connector.py",
+          "serve"
+        ]
+      }
+    }
+  },
+  "work/.mcp.json": {
+    "other": 42,
+    "mcpServers": {
+      "agentic-connector": {
+        "type": "stdio",
+        "command": "/legacy/python3",
+        "args": [
+          "/legacy/connector.py",
+          "serve",
+          "--project",
+          "@PROJECT@/work"
+        ]
+      }
+    }
+  },
+  ".config/opencode/opencode.json": {
+    "other": 42,
+    "mcp": {
+      "servers": {
+        "agentic-connector": {
+          "type": "local",
+          "command": [
+            "/legacy/python3",
+            "/legacy/connector.py",
+            "serve"
+          ]
+        }
+      }
+    }
+  },
+  "work/opencode.json": {
+    "other": 42,
+    "mcp": {
+      "servers": {
+        "agentic-connector": {
+          "type": "local",
+          "command": [
+            "/legacy/python3",
+            "/legacy/connector.py",
+            "serve",
+            "--project",
+            "@PROJECT@/work"
+          ]
+        }
+      }
+    }
+  },
+  ".gemini/config/mcp_config.json": {
+    "other": 42,
+    "mcpServers": {
+      "agentic-connector": {
+        "command": "/legacy/python3",
+        "args": [
+          "/legacy/connector.py",
+          "serve"
+        ],
+        "disabled": false
+      }
+    }
+  }
+}

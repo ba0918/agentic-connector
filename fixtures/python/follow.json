@@ -1,0 +1,22 @@
+{
+  "cwd": "@PROJECT@/work",
+  "batch": "063517617ceb4109818d1356f5c207ef",
+  "subject": "next",
+  "id": "eef4ec9514164ec6865cba4c82030bc8",
+  "name": "共通",
+  "status": "answered",
+  "agent": "example",
+  "history": "local",
+  "model": "m",
+  "fingerprint": "b2506404f25b594a800af5ae89fcaade50376a470d84b4b2d98b2155ac12631f",
+  "profile": "read",
+  "model_check": "matched",
+  "session": "session-日本語",
+  "time": 1797158002.0994644,
+  "progress": {
+    "kind": "message",
+    "status": "received",
+    "time": 1797158002.0968995
+  },
+  "answer": "日本語"
+}

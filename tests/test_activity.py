@@ -47,6 +47,18 @@ class Activity(Sandbox):
         self.run_cli("storage")
         self.assertCountEqual(list(self.store.rglob("*")), before)
 
+    def test_unreadable_replacement_does_not_disable_another_store(self):
+        self.batch([job("a")])
+        self.store.rename(self.root / "retired")
+        self.store.mkdir(mode=0)
+        self.addCleanup(self.store.chmod, 0o700)
+        self.env["XDG_DATA_HOME"] = str(self.root / "other")
+        client = self.connect()
+        row, = client("delegate", cwd=self.cwd, subject="other", jobs=[job("b")])
+        self.assertIn("activity_id", row)
+        self.assertEqual(self.store.stat().st_mode & 0o777, 0)
+        self.assertEqual(client("activities", cwd=self.cwd)["items"][0]["id"], row["activity_id"])
+
     def test_rounds_and_conclusion_are_explicit(self):
         ordinary, = self.batch([job("a")])
         rows = self.batch([job("a"), job("b")], discussion="new")

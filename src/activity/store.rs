@@ -172,7 +172,15 @@ impl Store {
             } else if path == hub {
                 pinned(&store._lock)
             } else {
-                let file = match open_directory(&path) {
+                // O_PATH pins metadata without requesting read access to a
+                // replacement directory owned by another account.
+                let file = match File::options()
+                    .read(true)
+                    .custom_flags(
+                        nix::libc::O_DIRECTORY | nix::libc::O_NOFOLLOW | nix::libc::O_PATH,
+                    )
+                    .open(&path)
+                {
                     Ok(file) => file,
                     Err(e)
                         if matches!(
@@ -198,7 +206,7 @@ impl Store {
                 // A permission change is not a replacement. Repair this
                 // verified inode or abort before writing a smaller index.
                 if info.mode() & 0o077 != 0 {
-                    file.set_permissions(Permissions::from_mode(0o700))?;
+                    fs::set_permissions(&base, Permissions::from_mode(0o700))?;
                 }
                 paths.insert(path.clone(), Some(actual));
                 store._roots.push(file);

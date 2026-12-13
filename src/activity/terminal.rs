@@ -1,4 +1,4 @@
-use super::{Store, body_path, load, messages, store::Entry, summary};
+use super::{Store, body_path, messages, store, store::Entry, summary};
 use crate::{Value, json};
 use anyhow::{Context, Result};
 use crossterm::{
@@ -62,10 +62,11 @@ fn header(row: &Value) -> String {
 }
 
 fn listing() -> Result<Vec<Value>> {
-    let store = Store::open()?.into_view();
+    let store = Store::open()?.into_view()?;
     let mut rows = vec![];
     for entry in store.local() {
-        rows.push(summary(entry, &load(&entry.dir)?)?);
+        let (entry, meta) = store.snapshot(entry)?;
+        rows.push(summary(&entry, &meta)?);
     }
     rows.sort_by(|a, b| field(a, "cwd").cmp(field(b, "cwd")));
     Ok(rows)
@@ -92,8 +93,8 @@ struct View {
 }
 
 impl View {
-    fn read(entry: &Entry) -> Result<Self> {
-        let meta = load(&entry.dir)?;
+    fn read(store: &store::View, entry: &Entry) -> Result<Self> {
+        let (ref entry, meta) = store.snapshot(entry)?;
         let row = summary(entry, &meta)?;
         let mut items = messages(entry, &meta)?;
         for item in &mut items {
@@ -168,8 +169,8 @@ fn message(item: &Value) -> String {
 
 pub fn show(id: &str) -> Result<()> {
     let mut view = {
-        let store = Store::open()?.into_view();
-        View::read(store.find(id).context("Activity not found")?)?
+        let store = Store::open()?.into_view()?;
+        View::read(&store, store.find(id).context("Activity not found")?)?
     };
     view.order_by("time");
     println!("{}\n{}", clean(field(&view.row, "cwd")), header(&view.row));
@@ -303,8 +304,11 @@ pub fn watch(mut id: Option<String>) -> Result<()> {
         let height = usize::from(rows);
         if let Some(key_id) = &id {
             let mut view = {
-                let store = Store::open()?.into_view();
-                store.find(key_id).map(View::read).transpose()?
+                let store = Store::open()?.into_view()?;
+                store
+                    .find(key_id)
+                    .map(|e| View::read(&store, e))
+                    .transpose()?
             };
             let mut screen = vec![];
             if let Some(view) = &mut view {

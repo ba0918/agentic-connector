@@ -317,30 +317,30 @@ pub fn call(tool: &str, args: &Value) -> Result<Value> {
         persist(&mut store, &dir, &meta)?;
         return Ok(json!({"status":"recorded"}));
     }
-    let store = store.into_view();
+    let store = store.into_view()?;
     let mut result = json!({});
     if tool == "activity" {
         let Some(entry) = store.find(id) else {
             return Ok(json!({"error":"not_found"}));
         };
-        let meta = load(&entry.dir)?;
+        let (entry, meta) = store.snapshot(entry)?;
         if meta["cwd"] != cwd {
             return Ok(json!({"error":"not_found"}));
         }
         result["conclusion"] = meta["conclusion"].clone();
-        return message_page(entry, &meta, args, result);
+        return message_page(&entry, &meta, args, result);
     }
     // Last-update order is for the terminal. A conclusion or a new chunk
     // must never move a location or ID across the MCP continuation key.
     let cursor = args["cursor"].as_str().unwrap_or_default();
     let mut items = BTreeMap::new();
     for entry in store.local() {
-        let meta = load(&entry.dir)?;
+        let (entry, meta) = store.snapshot(entry)?;
         let location = meta["cwd"].as_str().context("Missing location")?;
         if cwd.is_empty() && location > cursor {
             items.insert(location.to_owned(), json!(location));
         } else if location == cwd && entry.id() > cursor {
-            items.insert(entry.id().to_owned(), summary(entry, &meta)?);
+            items.insert(entry.id().to_owned(), summary(&entry, &meta)?);
         }
     }
     let mut page = vec![];

@@ -4,7 +4,7 @@ use nix::unistd::{Uid, User};
 use std::{
     collections::BTreeMap,
     fs::{self, DirBuilder, File, Permissions},
-    io::Write,
+    io::{Read, Write},
     os::{
         fd::AsRawFd,
         unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -143,12 +143,16 @@ pub struct Entry {
 }
 
 impl Entry {
-    fn inspect(dir: PathBuf) -> Result<Self> {
-        let running = match File::open(&dir)?.try_lock() {
+    fn running(dir: &Path) -> Result<bool> {
+        Ok(match File::open(dir)?.try_lock() {
             Ok(()) => false,
             Err(fs::TryLockError::WouldBlock) => true,
             Err(fs::TryLockError::Error(e)) => return Err(e.into()),
-        };
+        })
+    }
+
+    fn inspect(dir: PathBuf) -> Result<Self> {
+        let running = Self::running(&dir)?;
         let mut size = 0;
         let mut updated = 0f64;
         for file in fs::read_dir(&dir)? {
@@ -198,11 +202,32 @@ pub struct Store {
 // The /proc paths still need their directory descriptors, but readers
 // never need the quota lock to read immutable metadata or append-only text.
 pub(super) struct View {
+    coordinator: File,
     _roots: Vec<File>,
     entries: Vec<Entry>,
 }
 
 impl View {
+    pub fn snapshot(&self, entry: &Entry) -> Result<(Entry, Value)> {
+        // Resume takes this same lock before leasing the directory and
+        // replacing metadata. Pin one version, then parse it without the lock.
+        let lock = File::open(pinned(&self.coordinator))?;
+        acquire(&lock, Duration::from_millis(100))?;
+        let mut file = File::open(entry.dir.join("meta"))?;
+        let running = Entry::running(&entry.dir)?;
+        drop(lock);
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok((
+            Entry {
+                dir: entry.dir.clone(),
+                running,
+                ..*entry
+            },
+            serde_json::from_slice(&bytes)?,
+        ))
+    }
+
     pub fn local(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter().rev()
     }
@@ -213,13 +238,14 @@ impl View {
 }
 
 impl Store {
-    pub(super) fn into_view(mut self) -> View {
-        drop(self._lock);
+    pub(super) fn into_view(mut self) -> Result<View> {
+        self._lock.unlock()?;
         self.entries.retain(|e| e.dir.parent() == Some(&self.root));
-        View {
+        Ok(View {
+            coordinator: self._lock,
             _roots: self._roots,
             entries: self.entries,
-        }
+        })
     }
 
     pub fn open() -> Result<Self> {
@@ -569,6 +595,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resume_between_listing_and_reading_does_not_report_a_gap() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("discussion");
+        fs::create_dir(&dir).unwrap();
+        let metadata = dir.join("meta");
+        atomic(&metadata, br#"{"round":1,"jobs":[]}"#).unwrap();
+        let entry = Entry::inspect(dir.clone()).unwrap();
+        let lock = File::open(root.path()).unwrap();
+        lock.lock().unwrap();
+        let view = Store {
+            _lock: lock,
+            _roots: vec![],
+            index: Index::new(),
+            indexed: BTreeMap::new(),
+            temporary: 0,
+            root: root.path().to_owned(),
+            entries: vec![entry],
+            used: 0,
+        }
+        .into_view()
+        .unwrap();
+        let lease = File::open(&dir).unwrap();
+        lease.lock().unwrap();
+        atomic(
+            &metadata,
+            br#"{"round":2,"jobs":[{"round":2,"status":"starting"}]}"#,
+        )
+        .unwrap();
+        let entry = view.local().next().unwrap();
+        let (entry, meta) = view.snapshot(entry).unwrap();
+        let items = super::super::messages(&entry, &meta).unwrap();
+        assert_eq!(items[0]["status"], "starting");
+    }
+
+    #[test]
     fn keeping_a_view_open_does_not_hold_the_writers_lock() {
         let root = tempfile::tempdir().unwrap();
         let lock = File::open(root.path()).unwrap();
@@ -584,7 +645,7 @@ mod tests {
             entries: vec![],
             used: 0,
         };
-        let view = store.into_view();
+        let view = store.into_view().unwrap();
         let writer = File::open(root.path()).unwrap();
         assert!(writer.try_lock().is_ok());
         drop(view);

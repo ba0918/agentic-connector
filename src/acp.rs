@@ -202,7 +202,7 @@ impl Agent {
         }
         let packet = std::str::from_utf8(&self.partial)
             .ok()
-            .and_then(crate::setup::strict_json)
+            .and_then(crate::json_input::strict_json)
             .ok_or(Failure::Lost);
         self.partial.clear();
         packet

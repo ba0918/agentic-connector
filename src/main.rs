@@ -1,5 +1,6 @@
 mod acp;
 mod delegate;
+mod json_input;
 mod progress;
 mod quota;
 mod records;

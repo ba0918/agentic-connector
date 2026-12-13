@@ -179,35 +179,41 @@ impl Drop for Screen {
     }
 }
 
-fn wrap(text: &str, width: usize) -> Vec<String> {
-    let mut lines = vec![];
-    for line in text.split('\n') {
-        let mut start = 0;
-        let mut cols = 0;
-        for (i, ch) in line.char_indices() {
-            let w = ch.width().unwrap_or(0);
-            if cols + w > width {
-                lines.push(line[start..i].to_owned());
-                start = i;
-                cols = 0;
-            }
-            cols += w;
+fn line_starts(text: &str, width: usize) -> Vec<usize> {
+    let mut starts = vec![0];
+    let mut cols = 0;
+    for (i, ch) in text.char_indices() {
+        if ch == '\n' {
+            starts.push(i + 1);
+            cols = 0;
+            continue;
         }
-        lines.push(line[start..].to_owned());
+        let w = ch.width().unwrap_or(0);
+        if cols + w > width {
+            starts.push(i);
+            cols = 0;
+        }
+        cols += w;
     }
-    lines
+    starts
+}
+
+fn line<'a>(text: &'a str, starts: &[usize], i: usize) -> &'a str {
+    text[starts[i]..starts.get(i + 1).copied().unwrap_or(text.len())].trim_end_matches('\n')
 }
 
 #[derive(Default)]
 struct Reader {
-    frozen: Option<Vec<String>>,
+    frozen: Option<usize>,
+    text: String,
+    starts: Vec<usize>,
     offset: usize,
     latest: f64,
     unread: usize,
 }
 
 impl Reader {
-    fn lines(&mut self, view: &View, width: usize) -> Vec<String> {
+    fn layout(&mut self, view: &View, width: usize) {
         for item in &view.items {
             let updated = item["updated"].as_f64().unwrap_or_default();
             if updated > self.latest {
@@ -217,35 +223,45 @@ impl Reader {
                 self.latest = updated;
             }
         }
-        if let Some(lines) = &self.frozen {
-            return lines.clone();
+        if self.frozen.is_none() {
+            self.text = view
+                .items
+                .iter()
+                .map(message)
+                .collect::<Vec<_>>()
+                .join("\n");
         }
-        view.items
-            .iter()
-            .flat_map(|item| wrap(&message(item), width))
-            .collect()
+        self.starts = line_starts(&self.text, width);
+        if let Some(byte) = self.frozen {
+            self.offset = self
+                .starts
+                .partition_point(|i| *i <= byte)
+                .saturating_sub(1);
+        }
     }
 
-    fn scroll(&mut self, lines: Vec<String>, delta: isize, height: usize) {
-        let end = lines.len().saturating_sub(height);
+    fn lines(&self) -> impl Iterator<Item = &str> {
+        (0..self.starts.len()).map(|i| line(&self.text, &self.starts, i))
+    }
+
+    fn scroll(&mut self, delta: isize, height: usize) {
+        let end = self.starts.len().saturating_sub(height.max(1));
         let start = if self.frozen.is_none() {
             end
         } else {
             self.offset
         };
         self.offset = start.saturating_add_signed(delta).min(end);
-        self.frozen = Some(lines);
+        self.frozen = self.starts.get(self.offset).copied();
     }
 }
 
 fn draw(lines: &[String], width: usize, height: usize) -> Result<()> {
     let mut out = io::stdout().lock();
     queue!(out, MoveTo(0, 0), Clear(ClearType::All))?;
-    for (i, line) in lines.iter().take(height).enumerate() {
+    for (i, text) in lines.iter().take(height).enumerate() {
         queue!(out, MoveTo(0, i as u16))?;
-        if let Some(first) = wrap(line, width).first() {
-            write!(out, "{first}")?
-        }
+        write!(out, "{}", line(text, &line_starts(text, width), 0))?;
     }
     out.flush()?;
     Ok(())
@@ -280,10 +296,9 @@ pub fn watch(mut id: Option<String>) -> Result<()> {
                 store.find(key_id).map(View::read).transpose()?
             };
             let mut screen = vec![];
-            let mut lines = vec![];
             if let Some(view) = &mut view {
                 view.order_by("updated");
-                lines = reader.lines(view, width);
+                reader.layout(view, width);
                 let state = if reader.frozen.is_some() {
                     format!("paused | {} new", reader.unread)
                 } else {
@@ -300,11 +315,19 @@ pub fn watch(mut id: Option<String>) -> Result<()> {
             }
             let available = height.saturating_sub(screen.len());
             let start = if reader.frozen.is_none() {
-                lines.len().saturating_sub(available)
+                reader.starts.len().saturating_sub(available)
             } else {
                 reader.offset
             };
-            screen.extend(lines.iter().skip(start).take(available).cloned());
+            if view.is_some() {
+                screen.extend(
+                    reader
+                        .lines()
+                        .skip(start)
+                        .take(available)
+                        .map(str::to_owned),
+                );
+            }
             draw(&screen, width, height)?;
             match key()? {
                 KeyCode::Char('q') => return Ok(()),
@@ -313,11 +336,11 @@ pub fn watch(mut id: Option<String>) -> Result<()> {
                     reader = Reader::default()
                 }
                 KeyCode::Char('f') => reader = Reader::default(),
-                KeyCode::Up => reader.scroll(lines, -1, available),
-                KeyCode::Down => reader.scroll(lines, 1, available),
-                KeyCode::PageUp => reader.scroll(lines, -(available as isize), available),
-                KeyCode::PageDown => reader.scroll(lines, available as isize, available),
-                KeyCode::Home => reader.scroll(lines, isize::MIN, available),
+                KeyCode::Up => reader.scroll(-1, available),
+                KeyCode::Down => reader.scroll(1, available),
+                KeyCode::PageUp => reader.scroll(-(available as isize), available),
+                KeyCode::PageDown => reader.scroll(available as isize, available),
+                KeyCode::Home => reader.scroll(isize::MIN, available),
                 _ => (),
             }
         } else {
@@ -347,5 +370,31 @@ pub fn watch(mut id: Option<String>) -> Result<()> {
                 _ => (),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrowing_a_paused_screen_keeps_the_anchor_and_all_text() {
+        let mut reader = Reader::default();
+        let view = View {
+            row: Value::Null,
+            conclusion: String::new(),
+            items: vec![json!({"text":"before\n先頭abcdefgh末尾\nlast","updated":1})],
+        };
+        reader.layout(&view, 40);
+        reader.scroll(-1, 1);
+        reader.layout(&view, 5);
+        let narrow = reader.lines().collect::<Vec<_>>();
+        assert!(narrow[reader.offset].starts_with("先頭"));
+        assert!(
+            narrow
+                .iter()
+                .all(|s| unicode_width::UnicodeWidthStr::width(*s) <= 5)
+        );
+        assert_eq!(narrow[reader.offset..].concat(), "先頭abcdefgh末尾last");
     }
 }

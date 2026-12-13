@@ -150,6 +150,9 @@ for line in sys.stdin:
                 update("agent_message_chunk", "partial-private")
                 Path("ready").write_text("ready")
                 continue
+            if "pause-answer" in flags:
+                update("agent_message_chunk", "prefix-")
+                Path("finish").read_text()
             if "drop" in flags:
                 break
             if "oversize" in flags:

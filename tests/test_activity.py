@@ -164,6 +164,19 @@ class Activity(Sandbox):
         self.assertNotIn("activity_id", row)
         self.assertNotIn("round", row)
 
+    def finish_with_archive_offline(self, gate):
+        backup = self.root / "unmounted"
+        self.store.rename(backup)
+        self.store.touch()
+        try:
+            (self.work / gate).write_text("go")
+            result = json.loads(self.main.process.stdout.readline())["result"]
+            row, = json.loads(result["content"][0]["text"])
+            return row
+        finally:
+            self.store.unlink()
+            backup.rename(self.store)
+
     def test_failed_archive_after_delivery_marks_both_messages_uncertain(self):
         signal.alarm(10)
         self.addCleanup(signal.alarm, 0)
@@ -172,16 +185,7 @@ class Activity(Sandbox):
         self.main("register", **registration("count", PEER, "count", "count", "before-prompt"))
         self.main.start("delegate", cwd=self.cwd, subject="topic", jobs=[job("count")])
         (self.work / "prepared").read_text()
-        backup = self.root / "unmounted"
-        self.store.rename(backup)
-        self.store.touch()
-        try:
-            (self.work / "deliver").write_text("go")
-            result = json.loads(self.main.process.stdout.readline())["result"]
-            row, = json.loads(result["content"][0]["text"])
-        finally:
-            self.store.unlink()
-            backup.rename(self.store)
+        row = self.finish_with_archive_offline("deliver")
         self.assertEqual(row["answer"], "count")
         self.assertEqual((self.work / "deliveries").read_text(), "1")
         page = self.other("activity", cwd=self.cwd, id=row["activity_id"])
@@ -193,6 +197,29 @@ class Activity(Sandbox):
         skipped = self.other("activity", cwd=self.cwd, id=unsent["activity_id"])
         self.assertEqual(len(skipped["items"]), 1)
         self.assertNotEqual(page["items"][0]["status"], skipped["items"][0]["status"])
+
+    def test_archive_gap_after_prefix_is_distinct_from_peer_interruption(self):
+        signal.alarm(10)
+        self.addCleanup(signal.alarm, 0)
+        self.main("register", **registration("short", PEER, "short", "max_tokens"))
+        short, = self.batch([job("short")])
+        interrupted = self.other("activity", cwd=self.cwd, id=short["activity_id"])["items"][-1]
+        os.mkfifo(self.work / "finish")
+        self.main("register", **registration("tail", PEER, "tail", "pause-answer"))
+        self.main.start("delegate", cwd=self.cwd, subject="stream", jobs=[job("tail")])
+        while True:
+            rows = self.other("activities", cwd=self.cwd)["items"]
+            key = next((r["id"] for r in rows if r["subject"] == "stream"), None)
+            if key and "prefix-" in self.run_cli("show", key):
+                break
+        row = self.finish_with_archive_offline("finish")
+        self.assertEqual(row["answer"], "prefix-tail")
+        answer = self.other("activity", cwd=self.cwd, id=key)["items"][-1]
+        self.assertNotIn("text", answer)
+        self.assertNotEqual(answer["status"], interrupted["status"])
+        shown = self.run_cli("show", key)
+        self.assertIn("prefix-", shown)
+        self.assertIn(answer["status"], shown)
 
     def test_live_and_crashed_fragments_are_terminal_only(self):
         signal.alarm(10)

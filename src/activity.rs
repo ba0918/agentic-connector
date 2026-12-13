@@ -400,10 +400,10 @@ fn messages(entry: &store::Entry, meta: &Value) -> Result<Vec<Value>> {
             continue;
         }
         let mut status = job["status"].as_str().context("Invalid status")?;
-        if uncertain {
+        // A released lease without a final update proves a recording gap,
+        // not that the peer stopped before finishing its answer.
+        if uncertain || (!current && status == "receiving") {
             status = "missing";
-        } else if !current && status == "receiving" {
-            status = "interrupted"
         }
         let answer = json!({"index":index*2+1,"kind":"answer","round":job["round"],
             "time":job.get("start").unwrap_or(time),"updated":job["updated"],"from":job["name"],"to":"main","status":status});

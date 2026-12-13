@@ -10,11 +10,27 @@ use std::{
         unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 pub const LIMIT: u64 = 256 << 20;
 pub const TEMP: u64 = 64 << 20;
 pub const DAYS: u64 = 30;
+
+fn acquire(file: &File, budget: Duration) -> Result<()> {
+    let start = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+            Err(fs::TryLockError::WouldBlock) => {
+                let left = budget.saturating_sub(start.elapsed());
+                ensure!(!left.is_zero(), "Archive busy");
+                std::thread::sleep(left.min(Duration::from_millis(2)));
+            }
+        }
+    }
+}
 
 fn open_directory(path: &Path) -> std::io::Result<File> {
     File::options()
@@ -118,7 +134,7 @@ impl Store {
         // HOME and XDG_DATA_HOME may both vary between clients.
         let user = User::from_uid(Uid::effective())?.context("No account directory")?;
         let (hub, lock) = private(&user.dir.join(".local/share").join(NAME).join("activity"))?;
-        lock.lock()?;
+        acquire(&lock, Duration::from_millis(100))?;
         let (root, current) = private(
             &storage::xdg("XDG_DATA_HOME", ".local/share")?
                 .join(NAME)
@@ -331,6 +347,17 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suspended_observer_cannot_hold_up_delegation_past_the_lock_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let observer = File::open(dir.path()).unwrap();
+        observer.lock().unwrap();
+        let writer = File::open(dir.path()).unwrap();
+        assert!(acquire(&writer, std::time::Duration::ZERO).is_err());
+        drop(observer);
+        assert!(acquire(&writer, std::time::Duration::ZERO).is_ok());
+    }
 
     #[test]
     fn expiry_includes_the_boundary_but_skips_live_work() {

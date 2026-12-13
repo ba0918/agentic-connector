@@ -14,6 +14,23 @@ python3 connector.py setup gemini user    # Antigravity CLI（agy）
 
 メインを再起動し、「agentic-connector の `agents` で委譲先を一覧にして」と頼む。一覧が空なら、利用する ACP 対応 CLI を用意し、メインに `register` で委譲先と起動設定を登録してもらう。詳しくは[接続と登録](docs/spec/registration.md)を参照。
 
+## レビュー前に利用枠を確認する
+
+更新時は、旧版が新しい登録を読み込めないため、先にすべての接続を新版に切り替える。メインに `register` で起動設定ごとに任意の `quota` を指定してもらう。例えば `profiles.review.quota` を `codex` にすると、`review` の担当がローカルの Codex と利用枠を共有していることを示す。
+
+| `quota` | 照会に使う CLI |
+| --- | --- |
+| `codex` | Codex (`codex app-server`) |
+| `agy` | Antigravity CLI (`agy usage` の Gemini 枠) |
+| `go` | OpenCode Go (`opencode api get`) |
+| `claude` | CodexBar (`codexbar usage --provider claude --source cli`、導入は任意) |
+
+同じアカウント・利用枠と確認できる場合だけ指定し、アカウントを変更したら登録も更新する。未指定の担当は `unassigned` にまとまり、残量は不明になる。
+
+メインはレビュー依頼の前に MCP の `quota` を呼び、各取得元の `profiles` と期間別の残量（`remaining_percent`）、リセット日時（`resets_at`、取得できた場合は UTC）を確認する。手元では `python3 connector.py quota` で共通登録、`python3 connector.py quota --project DIR` でプロジェクトの有効な登録を確認できる。
+
+いずれかの期間が制限中または残量ゼロなら `exhausted`、それ以外で最小残量が10%以下なら `low`、10%超なら `available`。メインが参加者を決め、欠席にした場合は「週間枠が残り0%」などの理由を伝える。`unknown` だけでは欠席にしない。残量ゼロでもコネクタは直接の依頼を拒否しない。
+
 ## 別のプロジェクトで委譲スキルを使う
 
 [委譲スキル](.agents/skills/agentic-connector/SKILL.md)には、メインが独立したレビューや並列調査を外部エージェントに任せるか判断するための指針がある。スキルの導入と MCP の接続設定は別々に行う。

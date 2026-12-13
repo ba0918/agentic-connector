@@ -25,6 +25,14 @@ than silently substituting another.
 
 ## How to delegate
 
+Before requesting a review, call `quota`. Match each name and profile to its
+source and consider all periods together, including shared weekly limits.
+`exhausted` means a limit applies or a period has zero remaining; `low` means
+at most 10% remains in some period. Choose participants and explain any
+absence, for example "weekly quota exhausted". Never exclude someone solely
+because quota is `unknown` (including `unassigned`). Quota is advisory:
+the connector accepts direct requests even at zero.
+
 1. Use `agents` to discover effective names and profiles. Choose the least
    privilege needed. Do not change registrations to make a job fit.
 2. Give each agent a self-contained question, scope, constraints, and expected

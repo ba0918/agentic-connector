@@ -64,19 +64,21 @@ def periods(source, data):
             windows[key] = window(item["percent"], item.get("resetsAt"), milliseconds=True)
         return windows, limited
     if source == "codex":
+        duration_key = "windowDurationMins"
         usage = data["rateLimitsByLimitId"]["codex"]
         allowed = data.get("ordinaryUsageAllowed", usage.get("ordinaryUsageAllowed", True))
         if type(allowed) is not bool:
             raise ValueError
         limited = not allowed
     else:
+        duration_key = "windowMinutes"
         account, = data
         usage = account["usage"]
     for key, label in (("primary", "5h"), ("secondary", "weekly")):
         item = usage[key]
-        if source == "codex" and key == "secondary" and item is None:
+        if key == "secondary" and item is None:
             continue
-        minutes = item.get("windowDurationMins")
+        minutes = item.get(duration_key)
         if minutes is not None:
             if type(minutes) is not int or minutes <= 0:
                 raise ValueError

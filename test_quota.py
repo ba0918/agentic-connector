@@ -22,7 +22,8 @@ def samples(used, remaining):
                                    monthly=dict(percent=0, limited=False),
                                    weekly=dict(percent=used, limited=False, resetsAt=3600000))}},
         "claude": [{"account": "private", "usage": dict(
-            primary=short, secondary=dict(week, resetsAt="1970-01-01T01:00:00Z"))}],
+            primary=dict(usedPercent=30, windowMinutes=300),
+            secondary=dict(usedPercent=used, windowMinutes=10080, resetsAt="1970-01-01T01:00:00Z"))}],
     }
 
 

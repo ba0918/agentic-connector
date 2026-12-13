@@ -1,4 +1,7 @@
-use crate::{Value, delegate::Turn, json};
+use crate::{
+    Value, json,
+    turn::{Failure, Turn},
+};
 use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
@@ -10,15 +13,6 @@ use tokio::{
     time::{timeout, timeout_at},
 };
 
-pub enum Failure {
-    Rejected,
-    Unsupported,
-    Session,
-    Lost,
-    Expired(&'static str),
-    MessageLimit,
-    Storage,
-}
 type Result<T> = std::result::Result<T, Failure>;
 
 fn matches_session(params: &Value, session: Option<&str>) -> bool {

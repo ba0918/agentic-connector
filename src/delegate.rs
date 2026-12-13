@@ -1,109 +1,17 @@
 use crate::{
     Value,
-    acp::{Agent, Failure},
+    acp::Agent,
     json,
-    progress::Progress,
-    records::{self, fingerprint, now, unresolved},
+    records::{self, fingerprint, unresolved},
     registry::Agents,
     storage,
+    turn::{Failure, Turn},
 };
 use futures_util::future::join_all;
-use std::{io, path::Path, time::Duration};
-use tokio::{sync::watch, time::Instant};
+use std::{io, path::Path};
+use tokio::sync::watch;
 use uuid::Uuid;
 
-pub struct Turn<'a> {
-    pub row: &'a mut Value,
-    pub old: Option<&'a Value>,
-    pub history: bool,
-    path: &'a Path,
-    start: Instant,
-    state: Progress,
-}
-impl<'a> Turn<'a> {
-    pub fn new(
-        row: &'a mut Value,
-        old: Option<&'a Value>,
-        history: bool,
-        path: &'a Path,
-        profile: &Value,
-    ) -> Self {
-        let seconds = |key: &str| profile[key].as_f64().unwrap_or_default();
-        Self {
-            row,
-            path,
-            old,
-            history,
-            start: Instant::now(),
-            state: Progress::new(seconds("idle"), seconds("total")),
-        }
-    }
-    fn elapsed(&self) -> f64 {
-        self.start.elapsed().as_secs_f64()
-    }
-    pub fn deadline(&self) -> Result<(Instant, &'static str), Failure> {
-        let (limit, reason) = self.state.limit();
-        if self.elapsed() >= limit {
-            return Err(Failure::Expired(reason));
-        }
-        Ok((
-            self.start + Duration::from_secs_f64(limit.min(1e12)),
-            reason,
-        ))
-    }
-    pub fn persist(&mut self, sent: bool) -> Result<(), Failure> {
-        if self.history {
-            return Ok(());
-        }
-        self.row["time"] = json!(now());
-        if let Some(old) = self.old
-            && !sent
-        {
-            // A failed retry must not displace the last unresolved work, even
-            // when the running record was saved just before a failed write.
-            if unresolved(old).is_some() {
-                records::save(self.path, old)
-            } else {
-                let mut original = old.clone();
-                original["attempt"] = self.row.clone();
-                records::save(self.path, &original)
-            }
-        } else {
-            records::save(self.path, self.row)
-        }
-        .map_err(|_| Failure::Storage)
-    }
-    fn advance(&mut self, change: Option<Value>, sent: bool) -> Result<(), Failure> {
-        if let Some(mut event) = change {
-            event["time"] = json!(now());
-            self.row["progress"] = event;
-            self.persist(sent)?;
-        }
-        Ok(())
-    }
-    pub fn observe_permission(&mut self, id: &Value, sent: bool) -> Result<(), Failure> {
-        let change = self.state.permission(self.elapsed(), id);
-        self.advance(change, sent)
-    }
-    pub fn observe_update(&mut self, event: &Value) -> Result<(), Failure> {
-        let change = self.state.update(self.elapsed(), event);
-        self.advance(change, true)
-    }
-    fn finish(&mut self, sent: bool, result: &Value) -> Result<(), Failure> {
-        for key in ["status", "reason", "stopped"] {
-            if let Some(value) = result.get(key) {
-                self.row[key] = value.clone()
-            }
-        }
-        self.persist(sent)?;
-        for key in ["answer", "messages", "work_status"] {
-            if let Some(value) = result.get(key) {
-                self.row[key] = value.clone()
-            }
-        }
-        Ok(())
-    }
-}
 fn interruption(reason: &str, stopped: bool) -> Value {
     json!({"reason":reason,"stopped":stopped,"status":if stopped{"cancelled"}else{"unknown"}})
 }
@@ -295,7 +203,7 @@ pub async fn delegate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{future::poll_fn, pin::pin, task::Poll};
+    use std::{future::poll_fn, pin::pin, task::Poll, time::Duration};
     use tokio::time::advance;
 
     #[tokio::test(start_paused = true)]
@@ -313,14 +221,13 @@ mod tests {
             let path = cwd.join(format!("{name}.json"));
             let receiver = rx.clone();
             async move {
-                let mut turn = Turn {
-                    row: &mut row,
-                    old: None,
-                    history: false,
-                    path: &path,
-                    start: Instant::now(),
-                    state: Progress::new(idle, total),
-                };
+                let mut turn = Turn::new(
+                    &mut row,
+                    None,
+                    false,
+                    &path,
+                    &json!({"idle":idle,"total":total}),
+                );
                 let result = run(
                     &mut turn,
                     &json!({"model":"m"}),
@@ -393,14 +300,13 @@ mod tests {
         let path = dir.path().join("saved.json");
         let old = json!({"session":"original","status":"answered"});
         let mut row = json!({"status":"starting"});
-        let mut turn = Turn {
-            row: &mut row,
-            old: Some(&old),
-            history: false,
-            path: &path,
-            start: Instant::now(),
-            state: Progress::new(10., 14.),
-        };
+        let mut turn = Turn::new(
+            &mut row,
+            Some(&old),
+            false,
+            &path,
+            &json!({"idle":10.,"total":14.}),
+        );
         advance(Duration::from_secs(5)).await;
         assert!(turn.observe_permission(&json!("request"), false).is_ok());
         let original = records::read(&path).unwrap();
@@ -418,14 +324,13 @@ mod tests {
         let old = json!({"session":"original","status":"unknown"});
         records::save(&path, &old).unwrap();
         let mut row = json!({"status":"starting","cwd":dir.path()});
-        let mut turn = Turn {
-            row: &mut row,
-            old: Some(&old),
-            history: true,
-            path: &path,
-            start: Instant::now(),
-            state: Progress::new(10., 20.),
-        };
+        let mut turn = Turn::new(
+            &mut row,
+            Some(&old),
+            true,
+            &path,
+            &json!({"idle":10.,"total":20.}),
+        );
         let profile = json!({"command":"python3","args":["-B",Path::new("peer.py").canonicalize().unwrap(),"a","stall-load"]});
         let (_tx, rx) = watch::channel(false);
         advance(Duration::from_secs(10)).await;

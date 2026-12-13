@@ -33,6 +33,18 @@ class Interrupt(Sandbox):
         row, = self.connect()("consultations", cwd=str(self.work))
         self.assertEqual(row["status"], "cancelled")
 
+    def test_pipelined_pings_survive_temporary_backpressure(self):
+        process = self.connect().process
+        ids = ["x" * (256 * 1024), *range(100)]
+        for key in ids:
+            print(json.dumps(dict(jsonrpc="2.0", method="ping", id=key)),
+                  file=process.stdin, flush=True)
+        self.assertTrue(select.select([process.stdout], [], [], 5)[0])
+        print(json.dumps(dict(jsonrpc="2.0", method="ping", id=100, params=ids[0])),
+              file=process.stdin, flush=True)
+        self.assertCountEqual([json.loads(process.stdout.readline())["id"] for _ in range(102)],
+                              [*ids, 100])
+
     def waiting(self, agents):
         client = self.connect()
         signal.alarm(8)

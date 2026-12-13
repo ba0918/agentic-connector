@@ -132,19 +132,24 @@ pub async fn serve(reg: &Registry) -> Result<()> {
                 let Ok(req)=serde_json::from_slice::<Value>(&line) else{continue};
                 if let Some(id)=req.get("id"){
                     let key=id.to_string();
-                    let (tx,rx)=watch::channel(false);
+                    let (tx,mut rx)=watch::channel(false);
                     active.insert(key.clone(),tx);
+                    let writer = &output;
                     tasks.push(async move{
                         let result=respond(reg,&req,&rx).await;
-                        (key,result,rx)
+                        tokio::select! {
+                            biased;
+                            _=rx.wait_for(|v|*v)=>(),
+                            _=writer.send(result)=>(),
+                        }
+                        key
                     });
                 }else if req["method"]=="notifications/cancelled" && let Some(tx)=active.get(&req["params"]["requestId"].to_string()){
                     let _=tx.send(true);
                 }
             }
-            Some((key,result,rx))=tasks.next(),if !tasks.is_empty()=>{
+            Some(key)=tasks.next(),if !tasks.is_empty()=>{
                 active.remove(&key);
-                if !*rx.borrow() && output.try_send(result).is_err(){break}
             }
         }
     }

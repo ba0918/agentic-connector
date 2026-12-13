@@ -85,6 +85,47 @@ class Activity(Sandbox):
             page = self.other("activity", cwd=self.cwd, id=key, cursor=page["next_cursor"])
         self.assertEqual("".join(parts), text + "a")
 
+    def test_concluding_a_discussion_does_not_move_it_past_a_list_cursor(self):
+        keys = set()
+        for name in ("a", "b", "a"):
+            row, = self.main("delegate", cwd=self.cwd, subject=name * 40000,
+                             jobs=[job(name)], discussion="new")
+            keys.add(row["activity_id"])
+        page = self.other("activities", cwd=self.cwd)
+        seen = [r["id"] for r in page["items"]]
+        for key in keys.difference(seen):
+            self.main("conclude", cwd=self.cwd, id=key, text="done")
+        while page["next_cursor"] is not None:
+            page = self.other("activities", cwd=self.cwd, cursor=page["next_cursor"])
+            seen.extend(r["id"] for r in page["items"])
+        self.assertCountEqual(seen, keys)
+
+    def test_message_cursor_stays_with_long_prompt_when_other_peer_starts(self):
+        signal.alarm(10)
+        self.addCleanup(signal.alarm, 0)
+        for gate in ("prepared", "deliver"):
+            os.mkfifo(self.work / gate)
+        self.main("register", **registration("slow", PEER, "slow", "before-prompt"))
+        text = "長い依頼" * 8000
+        self.main.start("delegate", cwd=self.cwd, subject="topic",
+                        jobs=[job("slow"), dict(job("b"), prompt=text)])
+        (self.work / "prepared").read_text()
+        key = self.other("activities", cwd=self.cwd)["items"][0]["id"]
+        args = dict(cwd=self.cwd, id=key)
+        while True:
+            page = self.other("activity", **args)
+            if page["next_cursor"]:
+                break
+        (self.work / "deliver").write_text("go")
+        self.main.process.stdout.readline()
+        parts = []
+        while True:
+            parts.extend(i["text"] for i in page["items"] if i["to"] == "b" and "text" in i)
+            if page["next_cursor"] is None:
+                break
+            page = self.other("activity", **args, cursor=page["next_cursor"])
+        self.assertEqual("".join(parts), text)
+
     def test_unavailable_archive_does_not_repeat_or_lose_delivery(self):
         self.store.parent.mkdir(exist_ok=True, parents=True)
         self.store.rmdir()

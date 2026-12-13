@@ -307,7 +307,6 @@ pub fn call(tool: &str, args: &Value) -> Result<Value> {
         return Ok(json!({"status":"recorded"}));
     }
     let mut result = json!({});
-    let mut items = vec![];
     if tool == "activity" {
         let Some(entry) = store.find(id) else {
             return Ok(json!({"error":"not_found"}));
@@ -318,31 +317,34 @@ pub fn call(tool: &str, args: &Value) -> Result<Value> {
         }
         result["conclusion"] = meta["conclusion"].clone();
         return message_page(entry, &meta, args, result);
-    } else {
-        for entry in store.local() {
-            let meta = load(&entry.dir)?;
-            if cwd.is_empty() {
-                if !items.contains(&meta["cwd"]) {
-                    items.push(meta["cwd"].clone())
-                }
-            } else if meta["cwd"] == cwd {
-                items.push(summary(entry, &meta)?)
-            }
+    }
+    // Last-update order is for the terminal. A conclusion or a new chunk
+    // must never move a location or ID across the MCP continuation key.
+    let cursor = args["cursor"].as_str().unwrap_or_default();
+    let mut items = BTreeMap::new();
+    for entry in store.local() {
+        let meta = load(&entry.dir)?;
+        let location = meta["cwd"].as_str().context("Missing location")?;
+        if cwd.is_empty() && location > cursor {
+            items.insert(location.to_owned(), json!(location));
+        } else if location == cwd && entry.id() > cursor {
+            items.insert(entry.id().to_owned(), summary(entry, &meta)?);
         }
     }
-    let offset = args["cursor"].as_str().unwrap_or("0").parse::<usize>()?;
     let mut page = vec![];
     let mut bytes = 0;
-    for item in items.iter().skip(offset) {
-        bytes += serde_json::to_vec(item)?.len();
+    let mut last = None;
+    result["next_cursor"] = Value::Null;
+    for (key, item) in items {
+        bytes += serde_json::to_vec(&item)?.len();
         if bytes > 64 << 10 && !page.is_empty() {
+            result["next_cursor"] = json!(last);
             break;
         }
+        last = Some(key);
         page.push(item)
     }
-    let end = offset.saturating_add(page.len());
-    result["next_cursor"] = json!((end < items.len()).then(|| end.to_string()));
-    result[if cwd.is_empty() { "locations" } else { "items" }] = json!(page);
+    result[if cwd.is_empty() { "locations" } else { "items" }] = Value::Array(page);
     Ok(result)
 }
 
@@ -407,12 +409,6 @@ fn messages(entry: &store::Entry, meta: &Value) -> Result<Vec<Value>> {
             "time":job.get("start").unwrap_or(time),"updated":job["updated"],"from":job["name"],"to":"main","status":status});
         items.push(answer);
     }
-    items.sort_by(|a, b| {
-        a["time"]
-            .as_f64()
-            .partial_cmp(&b["time"].as_f64())
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
     if meta["conclusion"] == "recorded" {
         items.push(json!({"index":meta["jobs"].as_array().context("Invalid jobs")?.len()*2,"round":meta["round"],"time":meta["time"],"updated":meta["time"],
             "kind":"conclusion","from":"main","to":"all","status":"recorded","text":meta["text"]}));
@@ -487,7 +483,14 @@ fn message_page(
     let mut page = Vec::new();
     let mut remaining = 32 << 10;
     result["next_cursor"] = Value::Null;
-    for (pos, mut item) in messages(entry, meta)?.into_iter().enumerate().skip(start) {
+    for mut item in messages(entry, meta)? {
+        let pos = item["index"].as_u64().context("Missing message index")? as usize;
+        if pos < start {
+            continue;
+        }
+        if pos != start {
+            offset = 0
+        }
         if remaining < 4 {
             result["next_cursor"] = json!(format!("{pos}:0"));
             break;

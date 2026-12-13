@@ -125,12 +125,12 @@ impl View {
         })
     }
 
-    fn follow(&mut self) {
+    fn order_by(&mut self, key: &str) {
         self.items.sort_by(|a, b| {
-            a["updated"]
+            a[key]
                 .as_f64()
                 .unwrap_or_default()
-                .total_cmp(&b["updated"].as_f64().unwrap_or_default())
+                .total_cmp(&b[key].as_f64().unwrap_or_default())
         });
     }
 }
@@ -156,10 +156,11 @@ fn message(item: &Value) -> String {
 }
 
 pub fn show(id: &str) -> Result<()> {
-    let view = {
+    let mut view = {
         let store = Store::open()?;
         View::read(store.find(id).context("Activity not found")?)?
     };
+    view.order_by("time");
     println!("{}\n{}", clean(field(&view.row, "cwd")), header(&view.row));
     for item in &view.items {
         println!("\n{}", message(item))
@@ -281,7 +282,7 @@ pub fn watch(mut id: Option<String>) -> Result<()> {
             let mut screen = vec![];
             let mut lines = vec![];
             if let Some(view) = &mut view {
-                view.follow();
+                view.order_by("updated");
                 lines = reader.lines(view, width);
                 let state = if reader.frozen.is_some() {
                     format!("paused | {} new", reader.unread)

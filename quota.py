@@ -7,6 +7,7 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from decimal import Decimal
 
+MAX_RESPONSE = 1 << 20
 COMMANDS = {
     "codex": ("codex", "app-server"),
     "agy": ("agy", "usage", "--json"),
@@ -114,13 +115,21 @@ async def codex_limits(proc):
     return await response(2)
 
 
+async def read_output(stream):
+    try:
+        await stream.readexactly(MAX_RESPONSE + 1)
+    except asyncio.IncompleteReadError as eof:
+        return eof.partial
+    raise ValueError
+
+
 async def query(source, command, timeout=15):
     pipe = asyncio.subprocess.PIPE
     discard = asyncio.subprocess.DEVNULL
     try:
         proc = await asyncio.create_subprocess_exec(
             *command, stdin=pipe if source == "codex" else discard,
-            stdout=pipe, stderr=discard, start_new_session=True, limit=1 << 20)
+            stdout=pipe, stderr=discard, start_new_session=True, limit=MAX_RESPONSE)
     except FileNotFoundError:
         return unknown("not_installed")
     except OSError:
@@ -130,8 +139,8 @@ async def query(source, command, timeout=15):
             if source == "codex":
                 data = await codex_limits(proc)
             else:
-                output, _ = await proc.communicate()
-                if proc.returncode:
+                output = await read_output(proc.stdout)
+                if await proc.wait():
                     return unknown("command_failed")
                 data = json.loads(output)
             return parse(source, data)

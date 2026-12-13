@@ -1,0 +1,5 @@
+- id: acp
+  name: '@deepseek-ai/dsh-acp'
+  config:
+    provider: openai
+    model: gpt-6.3-astra

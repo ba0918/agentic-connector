@@ -1,0 +1,5 @@
+- id: acp
+  name: '@deepseek-ai/dsh-acp'
+  config:
+    provider: opencode-go
+    model: deepseek-v4-pro

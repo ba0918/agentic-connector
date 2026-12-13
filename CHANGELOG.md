@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- New ACP sessions can switch from a different default to the registered model when the agent lists it. The connector verifies the selection before sending the prompt, including split model and thinking-level reports such as Gemini 4 Carbon Medium.
+
 ## [0.2.0] - 2026-12-14
 
 ### Changed

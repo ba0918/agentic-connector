@@ -194,11 +194,11 @@ impl Agent {
             }
             opened
         };
-        self.selection.apply(&opened);
+        self.selection.opened(&opened, &t.row["model"]);
         Ok(())
     }
     async fn switch(&mut self, t: &mut Turn<'_>, model: &Value) -> Result<()> {
-        self.selection.clear_report();
+        self.selection.begin_switch(model);
         let result = if let Some(option) = &self.selection.option {
             self.rpc(
                 t,
@@ -237,9 +237,9 @@ impl Agent {
             return Ok(loaded);
         }
         let model = &entry["model"];
-        let mut require = false;
-        if t.old.is_some_and(|old| old["model"] != *model) {
-            require = self.selection.check(model) == "mismatch";
+        let initial_mismatch = self.selection.check(model) == "mismatch";
+        let select_new = t.old.is_none() && initial_mismatch && self.selection.can_select();
+        if select_new || t.old.is_some_and(|old| old["model"] != *model) {
             match self.switch(t, model).await {
                 Err(Failure::Rejected) => return Ok(json!({"status":"model_switch_failed"})),
                 other => other?,
@@ -248,7 +248,7 @@ impl Agent {
         let check = self.selection.check(model);
         t.row["model_check"] = json!(check);
         if check == "mismatch"
-            || check == "unverified" && (require || entry["allow_unverified"] != true)
+            || check == "unverified" && (initial_mismatch || entry["allow_unverified"] != true)
         {
             return Ok(json!({"status":format!("model_{check}")}));
         }

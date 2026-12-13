@@ -109,6 +109,65 @@ class Delegation(Sandbox):
         for n in ("no", "wrong"):
             self.assertFalse((self.work / n).exists())
 
+    def test_new_session_selects_advertised_carbon_and_checks_the_level(self):
+        target = "gemini-4-carbon-medium"
+
+        def options(model, level):
+            return [dict(id="model", category="model", currentValue=model,
+                         options=[dict(value="gemini-4-neon"), dict(value="gemini-4-carbon")]),
+                    dict(id="thought_level", currentValue=level)]
+
+        initial = dict(configOptions=options("gemini-4-neon", "high"),
+                       models=dict(currentModelId="gemini-4-neon-high",
+                                   availableModels=[dict(modelId=target)]))
+        for name, reply, expected in [
+            ("selected", dict(configOptions=options("gemini-4-carbon", "medium")), "answered"),
+            ("disagree", dict(configOptions=options("gemini-4-carbon", "medium")), "model_mismatch"),
+            ("level", dict(configOptions=options("gemini-4-carbon", "high")), "model_mismatch"),
+            ("conflict", dict(configOptions=options("gemini-4-carbon", "medium"),
+                              models=dict(currentModelId="gemini-4-neon-high")), "model_mismatch"),
+            ("silent", {}, "model_unverified"),
+            ("fixed", {}, "model_switch_failed"),
+        ]:
+            with self.subTest(name=name):
+                flags = ["fixed"] if name == "fixed" else []
+                if name in ("selected", "disagree"):
+                    level = "medium" if name == "selected" else "high"
+                    flags += ["notify", json.dumps(options("gemini-4-carbon", level))]
+                item = registration(name, PEER, name, *flags, "model-report", json.dumps(initial),
+                                    "select", "model", target, json.dumps(reply))
+                self.user("register", **dict(item, model=target, allow_unverified=True))
+                row, = self.batch(name)
+                self.assertEqual(row["status"], expected)
+                self.assertEqual((self.work / name).exists(), expected == "answered")
+                if expected == "answered":
+                    self.assertEqual(row["model_check"], "matched")
+
+    def test_new_session_supports_legacy_and_grouped_model_choices(self):
+        legacy = dict(models=dict(currentModelId="default", availableModels=[dict(modelId="m")]))
+        grouped = dict(configOptions=[dict(id="provider", category="model", currentValue="default",
+                                           options=[dict(group="group", options=[dict(value="m")])])])
+        selected = dict(configOptions=[dict(id="provider", category="model", currentValue="m")])
+        self.add("legacy", "model-report", json.dumps(legacy))
+        self.add("grouped", "missing", "model-report", json.dumps(grouped),
+                 "select", "provider", "m", json.dumps(selected))
+        for row in self.batch("legacy", "grouped"):
+            self.assertEqual((row["status"], row["model_check"]), ("answered", "matched"))
+
+    def test_split_model_and_level_must_identify_an_advertised_variant(self):
+        for name, variants, expected in [
+            ("listed", [dict(modelId="custom-medium")], "answered"),
+            ("unlisted", [dict(modelId="custom-high")], "model_mismatch"),
+        ]:
+            report = dict(models=dict(currentModelId="custom-medium", availableModels=variants),
+                          configOptions=[dict(id="model", currentValue="custom"),
+                                         dict(id="thought_level", currentValue="medium")])
+            item = registration(name, PEER, name, "model-report", json.dumps(report))
+            self.user("register", **dict(item, model="custom-medium"))
+            row, = self.batch(name)
+            self.assertEqual(row["status"], expected)
+            self.assertEqual((self.work / name).exists(), expected == "answered")
+
     def test_antigravity_split_and_combined_model_reports(self):
         base, combined = "gemini-4-neon", "gemini-4-neon-high"
         model = dict(id="model", category="model", currentValue=base)

@@ -95,6 +95,18 @@ for line in sys.stdin:
                     sessionUpdate="config_option_update",
                     configOptions=[dict(id="model", category="model", currentValue="other")])))
                 result = dict(configOptions=[dict(id="mode", category="mode", currentValue="ask")])
+        case "session/set_config_option":
+            assert params["sessionId"] == session
+            assert params["configId"] == flags[flags.index("select") + 1]
+            assert params["value"] == flags[flags.index("select") + 2]
+            if "fixed" in flags:
+                send(id=msg["id"], error=dict(code=-32602, message="unsupported"))
+                continue
+            result = json.loads(flags[flags.index("select") + 3])
+            if "notify" in flags:
+                send(method="session/update", params=dict(sessionId=session, update=dict(
+                    sessionUpdate="config_option_update",
+                    configOptions=json.loads(flags[flags.index("notify") + 1]))))
         case "session/set_model":
             if "fixed" in flags:
                 send(id=msg["id"], error=dict(code=-32601, message="unsupported"))

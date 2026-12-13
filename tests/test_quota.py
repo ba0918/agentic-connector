@@ -116,6 +116,17 @@ print(json.dumps(dict(id=2,result={data!r})),flush=True)"""
         self.assertEqual(result["status"], "low")
         self.assertEqual(list(result["windows"]), ["weekly"])
 
+    def test_absent_reset_is_optional_but_malformed_reset_invalidates_usage(self):
+        data = samples(20, .8)["go"]
+        weekly = data["data"]["go"]["weekly"]
+        weekly.pop("resetsAt")
+        report = self.parse("go", data)
+        self.assertNotIn("resets_at", report["windows"]["weekly"])
+        weekly["resetsAt"] = "not a date"
+        report = self.parse("go", data)
+        self.assertEqual(report["status"], "unknown")
+        self.assertNotIn("windows", report)
+
     def test_unusable_data_is_not_available(self):
         parse = self.parse
         data = samples(20, .8)

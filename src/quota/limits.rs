@@ -1,12 +1,19 @@
 use crate::{Value, json};
 use jiff::{Timestamp, ToSpan, civil::DateTime};
 use regex_lite::Regex;
+use std::sync::LazyLock;
+
+static RESET_TIME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:([A-Z][a-z]{2}) (\d{1,2}), )?(\d{1,2})(?::(\d{2}))?(am|pm) \(([\w/+-]+)\)$")
+        .expect("Valid Claude reset time pattern")
+});
+static USAGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^: (\d{1,3}(?:\.\d+)?)% used(?: · day \d+ of \d+)?$")
+        .expect("Valid Claude usage pattern")
+});
+
 fn claude_reset(text: &str, now: Timestamp) -> Option<Timestamp> {
-    let re = Regex::new(
-        r"^(?:([A-Z][a-z]{2}) (\d{1,2}), )?(\d{1,2})(?::(\d{2}))?(am|pm) \(([\w/+-]+)\)$",
-    )
-    .ok()?;
-    let parts = re.captures(text)?;
+    let parts = RESET_TIME.captures(text)?;
     let zone = &parts[6];
     let local = now.in_tz(zone).ok()?.datetime();
     let hour: i8 = parts[3].parse().ok()?;
@@ -37,12 +44,27 @@ fn claude_reset(text: &str, now: Timestamp) -> Option<Timestamp> {
     }
     Some(reset.in_tz(zone).ok()?.timestamp())
 }
-fn reset_at(value: &Value, millis: bool) -> Option<Timestamp> {
-    if let Some(text) = value.as_str() {
-        return text.parse().ok();
+
+#[derive(Clone, Copy)]
+enum EpochUnit {
+    Seconds,
+    Milliseconds,
+}
+
+fn optional_reset(value: &Value, unit: EpochUnit) -> Option<Option<Timestamp>> {
+    // Missing dates are allowed, malformed dates invalidate the source.
+    match value {
+        Value::Null => Some(None),
+        Value::String(text) => text.parse().ok().map(Some),
+        _ => {
+            let scale = match unit {
+                EpochUnit::Seconds => 1e6,
+                EpochUnit::Milliseconds => 1e3,
+            };
+            let micros = (value.as_f64()? * scale).round() as i64;
+            Timestamp::from_microsecond(micros).ok().map(Some)
+        }
     }
-    let us = value.as_f64()? * if millis { 1e3 } else { 1e6 };
-    Timestamp::from_microsecond(us.round() as i64).ok()
 }
 
 // Python's Decimal(str(value)) uses the even shortest spelling on a tie.
@@ -109,7 +131,6 @@ impl Limits {
         {
             return None;
         }
-        let re = Regex::new(r"^: (\d{1,3}(?:\.\d+)?)% used(?: · day \d+ of \d+)?$").ok()?;
         for line in d["result"].as_str()?.lines() {
             for (label, key) in [
                 ("Current session", "5h"),
@@ -117,7 +138,7 @@ impl Limits {
             ] {
                 if let Some(value) = line.trim().strip_prefix(label) {
                     let (used, reset) = value.split_once(" · resets ").unwrap_or((value, ""));
-                    let used = re.captures(used)?[1].parse::<f64>().ok()?;
+                    let used = USAGE.captures(used)?[1].parse::<f64>().ok()?;
                     self.add(key, remaining(used)?, claude_reset(reset, now))?
                 }
             }
@@ -135,7 +156,7 @@ impl Limits {
                 self.add(
                     key,
                     fraction_percent(bucket["remaining_fraction"].as_f64()?)?,
-                    reset(&bucket["reset_time"], false)?,
+                    optional_reset(&bucket["reset_time"], EpochUnit::Seconds)?,
                 )?;
             }
         }
@@ -148,7 +169,7 @@ impl Limits {
             self.add(
                 key,
                 remaining(item["percent"].as_f64()?)?,
-                reset(&item["resetsAt"], true)?,
+                optional_reset(&item["resetsAt"], EpochUnit::Milliseconds)?,
             )?;
         }
         Some(())
@@ -179,19 +200,13 @@ impl Limits {
             self.add(
                 &label,
                 remaining(item["usedPercent"].as_f64()?)?,
-                reset(&item["resetsAt"], false)?,
+                optional_reset(&item["resetsAt"], EpochUnit::Seconds)?,
             )?;
         }
         Some(())
     }
 }
-fn reset(v: &Value, ms: bool) -> Option<Option<Timestamp>> {
-    if v.is_null() {
-        Some(None)
-    } else {
-        Some(Some(reset_at(v, ms)?))
-    }
-}
+
 pub(super) fn parse(source: &str, d: &Value, now: Timestamp) -> Option<Value> {
     let mut limits = Limits::default();
     match source {

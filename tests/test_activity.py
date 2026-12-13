@@ -94,6 +94,13 @@ class Activity(Sandbox):
         for gate in ("ready", "done"):
             (self.work / gate).read_text()
         key = self.other("activities", cwd=self.cwd)["items"][0]["id"]
+        # Peer FIFOs confirm only ACP delivery. Wait for both archive views
+        # before killing the server; the alarm above guards the entire exchange.
+        while True:
+            saved = self.other("activity", cwd=self.cwd, id=key)["items"]
+            if (any(i.get("text") == "fast" for i in saved)
+                    and "partial-private" in self.run_cli("show", key)):
+                break
         states = []
         for running in (True, False):
             preview = json.loads(self.run_cli("prune", "--id", key))

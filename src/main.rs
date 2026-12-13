@@ -1,6 +1,7 @@
 mod acp;
 mod delegate;
 mod progress;
+mod quota;
 mod records;
 mod registry;
 mod server;
@@ -32,6 +33,11 @@ enum Scope {
     disable_help_subcommand = true
 )]
 enum Cli {
+    /// Show remaining quota by source and profile
+    Quota {
+        #[arg(long)]
+        project: Option<PathBuf>,
+    },
     /// Remove connector metadata only
     Delete { id: String },
     /// Serve MCP over stdio
@@ -65,6 +71,13 @@ fn directory(path: &Path) -> Result<PathBuf> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     match Cli::parse() {
+        Cli::Quota { project } => {
+            let agents = registry::Registry::new(project.as_deref())?.agents()?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&quota::report(&agents).await)?
+            )
+        }
         Cli::Delete { id } => println!("{}", records::delete(&id)?),
         Cli::Serve { project } => {
             server::serve(&registry::Registry::new(project.as_deref())?).await?

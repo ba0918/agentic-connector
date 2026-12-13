@@ -31,9 +31,31 @@ def samples(used, remaining):
     }
 
 
-class Windows(unittest.TestCase):
+class Windows(Sandbox):
+    def parse(self, source, data, *, now=None):
+        if len(self.cli) != 1:
+            from quota import parse
+            return parse(source, data, now=now)
+        self.env["PATH"] = str(self.root)
+        path = self.root / ("opencode" if source == "go" else source)
+        body = f"print(json.dumps({data!r}))"
+        if source == "codex":
+            body = f"""input()
+print(json.dumps(dict(id=1,result={{}})),flush=True)
+input()
+input()
+print(json.dumps(dict(id=2,result={data!r})),flush=True)"""
+        path.write_text(f"#!{sys.executable}\nimport json\n" + body)
+        path.chmod(0o700)
+        try:
+            value = json.loads(self.run_cli("quota"))[source]
+            value.pop("profiles")
+            return value
+        finally:
+            path.unlink()
+
     def test_least_remaining_across_periods(self):
-        from quota import parse
+        parse = self.parse
         for used, fraction, status, left in [(100, 0, "exhausted", 0), (90, .1, "low", 10),
                                              (99.999, .00001, "low", .001),
                                              (89.9, .101, "available", 10.1)]:
@@ -48,25 +70,28 @@ class Windows(unittest.TestCase):
                         self.assertEqual(weekly["resets_at"], "1970-01-01T01:00:00Z")
 
     def test_ultra_only_counts_the_shared_week_across_new_year(self):
-        from quota import parse
+        parse = self.parse
         data = claude_report(
             "Current week (all models): 21% used · day 1 of 7 · resets Jan 2, 5pm (Asia/Tokyo)\n"
             "Current week (Fable): 100% used · resets Jan 2, 5pm (Asia/Tokyo)\n"
             "What's contributing to your usage?\n  99%  Review sessions")
         result = parse("claude", data, now=datetime(2026, 12, 27, 8, tzinfo=UTC))
-        self.assertEqual(result, {"status": "available", "windows": {
-            "weekly": {"remaining_percent": 79, "resets_at": "2027-01-02T08:00:00Z"}}})
+        self.assertEqual(result["status"], "available")
+        self.assertEqual(result["windows"]["weekly"]["remaining_percent"], 79)
+        if len(self.cli) != 1:  # Rust injects this clock in the native reset test
+            self.assertEqual(result["windows"]["weekly"]["resets_at"], "2027-01-02T08:00:00Z")
 
     def test_claude_session_can_be_exhausted_before_weekly_reset(self):
-        from quota import parse
+        parse = self.parse
         data = claude_report("Current session: 100% used · resets 12:30am (Asia/Tokyo)\n"
                              "Current week (all models): 10% used")
         result = parse("claude", data, now=datetime(2026, 12, 13, 14, tzinfo=UTC))
         self.assertEqual(result["status"], "exhausted")
-        self.assertEqual(result["windows"]["5h"]["resets_at"], "2026-12-13T15:30:00Z")
+        if len(self.cli) != 1:
+            self.assertEqual(result["windows"]["5h"]["resets_at"], "2026-12-13T15:30:00Z")
 
     def test_only_unambiguous_local_usage_is_accepted(self):
-        from quota import parse
+        parse = self.parse
         week = "Current week (all models): 20% used"
         for text in ("Current week (Fable): 10% used", week + "\n" + week,
                      "Current session: unavailable\n" + week, week.replace("used", "left")):
@@ -75,7 +100,7 @@ class Windows(unittest.TestCase):
             self.assertEqual(parse("claude", claude_report(week) | override)["status"], "unknown")
 
     def test_explicit_limit_overrides_positive_balance(self):
-        from quota import parse
+        parse = self.parse
         data = samples(20, .8)
         data["codex"]["ordinaryUsageAllowed"] = False
         data["go"]["data"]["go"]["monthly"]["limited"] = True
@@ -83,7 +108,7 @@ class Windows(unittest.TestCase):
             self.assertEqual(parse(source, data[source])["status"], "exhausted")
 
     def test_weekly_only_codex_plan(self):
-        from quota import parse
+        parse = self.parse
         data = samples(90, .1)["codex"]
         usage = data["rateLimitsByLimitId"]["codex"]
         usage["primary"], usage["secondary"] = usage["secondary"], None
@@ -92,7 +117,7 @@ class Windows(unittest.TestCase):
         self.assertEqual(list(result["windows"]), ["weekly"])
 
     def test_unusable_data_is_not_available(self):
-        from quota import parse
+        parse = self.parse
         data = samples(20, .8)
         data["agy"]["command"]["data"]["groups"][0]["buckets"].pop()
         del data["codex"]["rateLimitsByLimitId"]["codex"]["secondary"]

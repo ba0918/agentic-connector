@@ -24,6 +24,14 @@ async fn call(
     }
     match name {
         "register" => reg.register(args),
+        "quota" => {
+            let agents = reg.agents()?;
+            let mut rx = cancel.clone();
+            tokio::select! {
+                result=crate::quota::report(&agents)=>Ok(result),
+                _=rx.wait_for(|v|*v)=>Ok(Value::Null),
+            }
+        }
         "consultations" => Ok(crate::records::list(&crate::directory(
             std::path::Path::new(args["cwd"].as_str().unwrap_or_default()),
         )?)?),
@@ -36,10 +44,11 @@ async fn call(
 }
 async fn respond(reg: &Registry, request: &Value, cancel: &watch::Receiver<bool>) -> Value {
     let params = &request["params"];
-    let version = match params["protocolVersion"].as_str() {
-        Some(v @ ("2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25")) => v,
-        _ => "2025-06-18",
-    };
+    let supported = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
+    let version = params["protocolVersion"]
+        .as_str()
+        .filter(|v| supported.contains(v))
+        .unwrap_or("2025-06-18");
     let mut response = json!({"jsonrpc":"2.0","id":request["id"]});
     let result = match request["method"].as_str() {
         Some("initialize") => {

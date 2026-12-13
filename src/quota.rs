@@ -84,6 +84,25 @@ fn reset_at(value: &Value, millis: bool) -> Option<Timestamp> {
     let us = value.as_f64()? * if millis { 1e3 } else { 1e6 };
     Timestamp::from_microsecond(us.round() as i64).ok()
 }
+
+// The Python connector subtracts the shortest decimal spelling from 100
+// before converting the result back to a float.
+fn remaining(used: f64) -> Option<f64> {
+    if !(0.0..=100.).contains(&used) {
+        return None;
+    }
+    let decimal = used.to_string();
+    let Some((whole, fraction)) = decimal.split_once('.') else {
+        return Some(100. - used);
+    };
+    let Some(hundred) = 10_u128.checked_pow(fraction.len() as u32 + 2) else {
+        // Only tiny fractions of a percent need this many decimal places.
+        return Some(100.);
+    };
+    let units =
+        hundred - whole.parse::<u128>().ok()? * (hundred / 100) - fraction.parse::<u128>().ok()?;
+    format!("{units}e-{}", fraction.len()).parse().ok()
+}
 #[derive(Default)]
 struct Limits {
     windows: serde_json::Map<String, Value>,
@@ -122,7 +141,7 @@ impl Limits {
                 if let Some(value) = line.trim().strip_prefix(label) {
                     let (used, reset) = value.split_once(" · resets ").unwrap_or((value, ""));
                     let used = re.captures(used)?[1].parse::<f64>().ok()?;
-                    self.add(key, 100. - used, claude_reset(reset, now))?
+                    self.add(key, remaining(used)?, claude_reset(reset, now))?
                 }
             }
         }
@@ -138,7 +157,9 @@ impl Limits {
                 };
                 self.add(
                     key,
-                    100. * bucket["remaining_fraction"].as_f64()?,
+                    format!("{}e2", bucket["remaining_fraction"].as_f64()?)
+                        .parse()
+                        .ok()?,
                     reset(&bucket["reset_time"], false)?,
                 )?;
             }
@@ -151,7 +172,7 @@ impl Limits {
             self.limited |= item["limited"].as_bool()?;
             self.add(
                 key,
-                100. - item["percent"].as_f64()?,
+                remaining(item["percent"].as_f64()?)?,
                 reset(&item["resetsAt"], true)?,
             )?;
         }
@@ -182,7 +203,7 @@ impl Limits {
             };
             self.add(
                 &label,
-                100. - item["usedPercent"].as_f64()?,
+                remaining(item["usedPercent"].as_f64()?)?,
                 reset(&item["resetsAt"], false)?,
             )?;
         }

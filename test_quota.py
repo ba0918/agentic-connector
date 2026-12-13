@@ -59,7 +59,7 @@ print(json.dumps(dict(id=2,result={data!r})),flush=True)"""
                     self.assertEqual(result["status"], status)
                     self.assertNotIn("private", json.dumps(result))
                     weekly = result["windows"]["weekly"]
-                    self.assertAlmostEqual(weekly["remaining_percent"], left)
+                    self.assertEqual(weekly["remaining_percent"], left)
                     if source != "claude":
                         self.assertEqual(weekly["resets_at"], "1970-01-01T01:00:00Z")
 

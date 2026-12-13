@@ -81,6 +81,7 @@ class Registry(Sandbox):
         user = self.connect()
         project = self.connect(self.root)
         item = registration("a", 'a"b', "日本語")
+        item["profiles"]["read"]["quota"] = "agy"
         item["profiles"]["edit"] = profile()
         self.assertEqual(user("register", **item), "added")
         self.assertEqual(project("register", **item), "unchanged")

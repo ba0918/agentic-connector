@@ -24,6 +24,13 @@ class Recovery(Sandbox):
     def resume(self, key, **kw):
         return self.submit(dict(id=key, prompt="follow", **kw))[0]
 
+    def test_quota_only_update_keeps_session(self):
+        item = self.add("a")
+        key = self.submit(job("a"))[0]["id"]
+        item["profiles"]["read"]["quota"] = "codex"
+        self.assertEqual(self.user("register", update=True, **item), "updated")
+        self.assertEqual(self.resume(key)["answer"], "a")
+
     def test_scope_history_and_explicit_changes(self):
         item = self.add("a")
         key = self.submit(job("a"))[0]["id"]

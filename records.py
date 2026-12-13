@@ -7,7 +7,8 @@ from storage import locked, replace, xdg_home
 
 
 def fingerprint(profile, entry):
-    settings = [profile, entry.get("allow_unverified", False)]
+    launch = {k: v for k, v in profile.items() if k != "quota"}
+    settings = [launch, entry.get("allow_unverified", False)]
     return hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
 
 

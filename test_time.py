@@ -9,6 +9,17 @@ from test_delegate import job, PEER
 
 
 class Interrupt(Sandbox):
+    def test_progress_storage_failure_requests_stop(self):
+        self.env["XDG_DATA_HOME"] = str(self.work)
+        client = self.connect()
+        for flag, expected in [("ignore", "unknown"), ("respond", "cancelled")]:
+            client("register", **registration(flag, PEER, flag, "storage-outage", flag))
+            row, = client("delegate", cwd=str(self.work), jobs=[job(flag)], subject="x")
+            self.assertEqual(row["status"], expected)
+            self.assertEqual((self.work / ("cancel-" + flag)).read_text(), row["session"])
+            saved = client("consultations", cwd=str(self.work))
+            self.assertEqual(next(r for r in saved if r["id"] == row["id"])["status"], expected)
+
     def test_blocked_stdout_does_not_prevent_disconnect(self):
         process = self.waiting({"a": "respond"})
         ping = dict(jsonrpc="2.0", method="ping", id="x" * (256 * 1024))

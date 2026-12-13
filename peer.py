@@ -42,6 +42,8 @@ for line in sys.stdin:
     match msg["method"]:
         case "session/cancel":
             assert params["sessionId"] == session
+            if "storage-outage" in flags:
+                Path("offline").rename("agentic-connector")
             Path("cancel-" + name).write_text(session)
             if "ignore" in flags:
                 break
@@ -114,6 +116,11 @@ for line in sys.stdin:
                         send(id=msg["id"], result=dict(stopReason="end_turn"))
                         continue
             Path(name).write_text(text)
+            if "storage-outage" in flags:
+                Path("agentic-connector").rename("offline")
+                pending = msg["id"]
+                update("agent_message_chunk", "fragment")
+                continue
             if "wait" in flags:
                 pending = msg["id"]
                 update("agent_message_chunk", "private-fragment")

@@ -130,6 +130,7 @@ async fn run(
         Ok(value) => value,
         Err(Failure::Expired(reason)) => interruption(reason, agent.cancel().await),
         Err(Failure::Lost) => json!({"status":"unknown"}),
+        Err(Failure::Storage) if agent.sent => interruption("storage_error", agent.cancel().await),
         Err(Failure::Storage) => json!({"status":"storage_error"}),
         Err(Failure::Unsupported) => json!({"status":"load_unsupported"}),
         Err(Failure::Session) => {
@@ -139,6 +140,11 @@ async fn run(
     };
     let saved = t.finish(agent.sent, &result);
     agent.close().await;
+    if saved.is_err() && agent.sent && result["status"] == "unknown" {
+        // The durable running record will recover as unknown, too.
+        t.row["reason"] = json!("storage_error");
+        return Ok(());
+    }
     saved
 }
 fn blocked(old: &Value, row: &Value, job: &Value, history: bool) -> Option<&'static str> {

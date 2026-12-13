@@ -99,6 +99,19 @@ class Interrupt(Sandbox):
         self.assertEqual(row["reason"], "disconnected")
         self.assertEqual((self.work / "cancel-a").read_text(), row["session"])
 
+    def test_contradictory_stop_cannot_authorize_an_ordinary_resume(self):
+        process = self.waiting({"a": "contradictory-stop"})
+        process.stdin.close()
+        process.wait(5)
+        client = self.connect()
+        row, = client("consultations", cwd=str(self.work))
+        self.assertEqual(row["status"], "unknown")
+        self.assertFalse(row["stopped"])
+        resumed, = client("delegate", cwd=str(self.work), subject="resume",
+                          jobs=[dict(id=row["id"], prompt="follow")])
+        self.assertEqual(resumed["status"], "unknown")
+        self.assertEqual((self.work / "a").read_text(), "task-a")
+
     def test_disconnect_requests_all_and_distinguishes_confirmation(self):
         process = self.waiting({"a": "respond", "b": "ignore"})
         process.stdin.close()

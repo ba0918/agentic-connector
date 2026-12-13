@@ -283,7 +283,7 @@ impl Agent {
                     self.transport.write(reply).await?
                 }
             } else if p["id"] == self.seq {
-                return Ok(confirmed(&p["result"]));
+                return Ok(p.get("error").is_none() && confirmed(&p["result"]));
             }
         }
     }

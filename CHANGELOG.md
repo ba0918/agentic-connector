@@ -11,6 +11,10 @@
 
 - **Privacy:** Previously only recovery metadata was saved. All new delegations now automatically archive prompt and answer bodies. Other MCP clients sharing your OS account and archive location can read them across projects. Inactive records expire after 30 days or earlier under the shared storage limit.
 
+### Fixed
+
+- Keep a consultation unresolved when a cancellation response contains both an error and a stop reason. Resuming it requires explicit confirmation.
+
 ## [0.1.1] - 2026-12-13
 
 ### Added

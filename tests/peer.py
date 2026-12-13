@@ -52,6 +52,10 @@ for line in sys.stdin:
             Path("cancel-" + name).write_text(session)
             if "ignore" in flags:
                 break
+            if "contradictory-stop" in flags:
+                send(id=pending, error=dict(code=-32603, message="stop failed"),
+                     result=dict(stopReason="cancelled"))
+                continue
             send(id=pending, result=dict(stopReason="cancelled"))
             continue
         case "initialize":

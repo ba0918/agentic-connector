@@ -270,7 +270,7 @@ pub async fn delegate(
     }
     let batch = id();
     if let Some(path) = &cwd {
-        records::list(path)?;
+        records::recover_and_prune(path)?;
     }
     let mut results=join_all(jobs.iter().map(|job|async{
         let Some(path)=&cwd else{return json!({"status":"invalid_workdir"})};

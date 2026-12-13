@@ -106,12 +106,14 @@ fn expired(row: &Value, now: f64) -> bool {
 fn root() -> io::Result<PathBuf> {
     Ok(storage::xdg("XDG_DATA_HOME", ".local/share")?.join(NAME))
 }
-pub fn path(id: &str) -> io::Result<PathBuf> {
-    if id.len() != 32
-        || !id
+fn valid_id(id: &str) -> bool {
+    id.len() == 32
+        && id
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    {
+}
+pub fn path(id: &str) -> io::Result<PathBuf> {
+    if !valid_id(id) {
         return Err(io::ErrorKind::NotFound.into());
     }
     Ok(root()?.join(format!("{id}.json")))
@@ -184,27 +186,33 @@ fn inspect(path: &Path, cwd: &Path) -> io::Result<Option<Value>> {
     }
     Ok(Some(row))
 }
-pub fn list(cwd: &Path) -> io::Result<Value> {
-    let mut rows = vec![];
+fn visit_current(cwd: &Path, mut visit: impl FnMut(Value)) -> io::Result<()> {
     let base = root()?;
     if base.try_exists()? {
         for file in fs::read_dir(base)? {
             let p = file?.path();
             if !p.extension().is_some_and(|s| s == "json")
-                || !p
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|id| path(id).is_ok())
+                || !p.file_stem().and_then(|s| s.to_str()).is_some_and(valid_id)
             {
                 continue;
             }
             match inspect(&p, cwd) {
-                Ok(Some(row)) => rows.push(row),
+                Ok(Some(row)) => visit(row),
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
                 _ => (),
             }
         }
     }
+    Ok(())
+}
+
+pub fn recover_and_prune(cwd: &Path) -> io::Result<()> {
+    visit_current(cwd, drop)
+}
+
+pub fn list(cwd: &Path) -> io::Result<Value> {
+    let mut rows = vec![];
+    visit_current(cwd, |row| rows.push(row))?;
     let time = |r: &Value| latest(r)["time"].as_f64().unwrap_or_default();
     rows.sort_by(|a, b| time(b).total_cmp(&time(a)));
     Ok(Value::Array(rows))

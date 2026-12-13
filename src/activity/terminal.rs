@@ -5,7 +5,10 @@ use crossterm::{
     cursor::{Hide, MoveTo, Show},
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute, queue,
-    terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
+    terminal::{
+        self, BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate,
+        EnterAlternateScreen, LeaveAlternateScreen,
+    },
 };
 use std::{
     fs,
@@ -13,6 +16,8 @@ use std::{
     time::Duration,
 };
 use unicode_width::UnicodeWidthChar;
+mod format;
+use format::Text;
 
 fn clean(text: &str) -> String {
     text.chars()
@@ -217,7 +222,7 @@ fn line<'a>(text: &'a str, starts: &[usize], i: usize) -> &'a str {
 #[derive(Default)]
 struct Reader {
     frozen: Option<usize>,
-    text: String,
+    body: Text,
     starts: Vec<usize>,
     offset: usize,
     latest: f64,
@@ -236,14 +241,9 @@ impl Reader {
             }
         }
         if self.frozen.is_none() {
-            self.text = view
-                .items
-                .iter()
-                .map(message)
-                .collect::<Vec<_>>()
-                .join("\n");
+            self.body = Text::conversation(view);
         }
-        self.starts = line_starts(&self.text, width);
+        self.starts = line_starts(&self.body.text, width);
         if let Some(byte) = self.frozen {
             self.offset = self
                 .starts
@@ -252,8 +252,11 @@ impl Reader {
         }
     }
 
-    fn lines(&self) -> impl Iterator<Item = &str> {
-        (0..self.starts.len()).map(|i| line(&self.text, &self.starts, i))
+    fn lines(&self, color: bool) -> impl Iterator<Item = String> + '_ {
+        (0..self.starts.len()).map(move |i| {
+            let len = line(&self.body.text, &self.starts, i).len();
+            self.body.render(self.starts[i], len, color)
+        })
     }
 
     fn scroll(&mut self, delta: isize, height: usize) {
@@ -268,15 +271,50 @@ impl Reader {
     }
 }
 
-fn draw(lines: &[String], width: usize, height: usize) -> Result<()> {
-    let mut out = io::stdout().lock();
-    queue!(out, MoveTo(0, 0), Clear(ClearType::All))?;
-    for (i, text) in lines.iter().take(height).enumerate() {
-        queue!(out, MoveTo(0, i as u16))?;
-        write!(out, "{}", line(text, &line_starts(text, width), 0))?;
+#[derive(Default)]
+struct Display {
+    previous: Vec<String>,
+    size: (u16, u16),
+}
+
+impl Display {
+    fn draw(
+        &mut self,
+        out: &mut impl Write,
+        mut lines: Vec<String>,
+        size: (u16, u16),
+    ) -> Result<()> {
+        let height = usize::from(size.1);
+        lines.truncate(height);
+        let resized = self.size != size;
+        let count = if resized {
+            height
+        } else {
+            lines.len().max(self.previous.len())
+        };
+        let mut frame = Vec::new();
+        for i in 0..count {
+            if !resized && self.previous.get(i) == lines.get(i) {
+                continue;
+            }
+            if frame.is_empty() {
+                queue!(frame, BeginSynchronizedUpdate)?;
+            }
+            queue!(frame, MoveTo(0, i as u16))?;
+            if let Some(text) = lines.get(i) {
+                frame.extend_from_slice(text.as_bytes());
+            }
+            queue!(frame, Clear(ClearType::UntilNewLine))?;
+        }
+        if !frame.is_empty() {
+            queue!(frame, EndSynchronizedUpdate)?;
+            out.write_all(&frame)?;
+            out.flush()?;
+        }
+        self.size = size;
+        self.previous = lines;
+        Ok(())
     }
-    out.flush()?;
-    Ok(())
 }
 
 fn key() -> Result<KeyCode> {
@@ -298,8 +336,10 @@ pub fn watch(mut id: Option<String>) -> Result<()> {
     execute!(io::stdout(), EnterAlternateScreen, Hide)?;
     let mut selected = 0usize;
     let mut reader = Reader::default();
+    let mut display = Display::default();
+    let color = std::env::var_os("NO_COLOR").is_none_or(|s| s.is_empty());
     loop {
-        let (cols, rows) = terminal::size()?;
+        let size @ (cols, rows) = terminal::size()?;
         let width = usize::from(cols.saturating_sub(1)).max(2);
         let height = usize::from(rows);
         if let Some(key_id) = &id {
@@ -313,20 +353,20 @@ pub fn watch(mut id: Option<String>) -> Result<()> {
             let mut screen = vec![];
             if let Some(view) = &mut view {
                 view.order_by("updated");
-                reader.layout(view, width);
-                let state = if reader.frozen.is_some() {
-                    format!("paused | {} new", reader.unread)
-                } else {
-                    "following".into()
-                };
-                screen.push(format!(
-                    "{state} | conclusion: {} | ↑↓ PgUp/Dn f follow Esc list q quit",
-                    view.conclusion
-                ));
-                screen.push(clean(field(&view.row, "cwd")).replace('\n', " "));
-                screen.push(header(&view.row));
+                reader.layout(view, width.min(112));
+                screen.push(Text::title(&view.row, false).clipped(width, color));
+                screen.push(
+                    Text::detail(&format!("{}  ·  {}", field(&view.row, "cwd"), key_id))
+                        .clipped(width, color),
+                );
+                screen.push(
+                    Text::controls(reader.frozen.is_some(), reader.unread, &view.conclusion)
+                        .clipped(width, color),
+                );
             } else {
-                screen.push("Activity not found | Esc list q quit".into())
+                screen.push(
+                    Text::detail("Activity not found | Esc list q quit").clipped(width, color),
+                )
             }
             let available = height.saturating_sub(screen.len());
             let start = if reader.frozen.is_none() {
@@ -335,15 +375,9 @@ pub fn watch(mut id: Option<String>) -> Result<()> {
                 reader.offset
             };
             if view.is_some() {
-                screen.extend(
-                    reader
-                        .lines()
-                        .skip(start)
-                        .take(available)
-                        .map(str::to_owned),
-                );
+                screen.extend(reader.lines(color).skip(start).take(available));
             }
-            draw(&screen, width, height)?;
+            display.draw(&mut io::stdout().lock(), screen, size)?;
             match key()? {
                 KeyCode::Char('q') => return Ok(()),
                 KeyCode::Esc => {
@@ -361,22 +395,25 @@ pub fn watch(mut id: Option<String>) -> Result<()> {
         } else {
             let rows = listing()?;
             selected = selected.min(rows.len().saturating_sub(1));
-            let mut screen = vec!["Activities | ↑↓ select Enter open q quit".into()];
-            let count = (height.saturating_sub(1) / 2).max(1);
+            let mut screen = vec![
+                Text::detail("Activities  │  ↑↓ select   Enter open   q quit")
+                    .clipped(width, color),
+            ];
+            let count = (height.saturating_sub(1) / 3).max(1);
             for (i, row) in rows
                 .iter()
                 .enumerate()
                 .skip((selected + 1).saturating_sub(count))
                 .take(count)
             {
-                screen.push(clean(field(row, "cwd")).replace('\n', " "));
-                screen.push(format!(
-                    "{} {}",
-                    if i == selected { ">" } else { " " },
-                    header(row)
-                ));
+                screen.push(Text::title(row, i == selected).clipped(width, color));
+                screen.push(Text::detail(field(row, "cwd")).clipped(width, color));
+                screen.push(
+                    Text::detail(&format!("{}  ·  {}", field(row, "id"), time(&row["time"])))
+                        .clipped(width, color),
+                );
             }
-            draw(&screen, width, height)?;
+            display.draw(&mut io::stdout().lock(), screen, size)?;
             match key()? {
                 KeyCode::Char('q') => return Ok(()),
                 KeyCode::Up => selected = selected.saturating_sub(1),
@@ -393,6 +430,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn idle_frames_write_nothing_and_shorter_frames_erase_only_stale_rows() -> Result<()> {
+        let mut display = Display::default();
+        let mut out = Vec::new();
+        let rows = vec![
+            "unchanged".to_owned(),
+            "first answer".to_owned(),
+            "tail".to_owned(),
+        ];
+        display.draw(&mut out, rows.clone(), (80, 24))?;
+        out.clear();
+        display.draw(&mut out, rows, (80, 24))?;
+        assert!(out.is_empty());
+        display.draw(&mut out, vec!["unchanged".into(), "next".into()], (80, 24))?;
+        let text = String::from_utf8(out)?;
+        assert!(text.contains("next"));
+        assert!(!text.contains("unchanged") && !text.contains("\x1b[2J"));
+        assert!(text.contains("\x1b[3;1H"));
+        Ok(())
+    }
+
+    #[test]
+    fn watch_formats_emphasis_but_preserves_literal_code_and_partial_markdown() {
+        let mut reader = Reader::default();
+        let item = json!({"kind":"answer","from":"claude","to":"main","round":1,
+            "status":"receiving","text":"**結論** `**a**` と **途中\n```\n**code**\n```\n\u{001b}[2J"});
+        let view = View {
+            row: Value::Null,
+            conclusion: String::new(),
+            items: vec![item.clone()],
+        };
+        reader.layout(&view, 80);
+        assert!(reader.body.text.contains("結論 **a** と **途中"));
+        assert!(reader.body.text.contains("**code**"));
+        assert!(!reader.body.text.contains('\x1b'));
+        assert!(message(&item).contains("**結論**"));
+    }
+
+    #[test]
     fn narrowing_a_paused_screen_keeps_the_anchor_and_all_text() {
         let mut reader = Reader::default();
         let view = View {
@@ -403,12 +478,12 @@ mod tests {
         reader.layout(&view, 40);
         reader.scroll(-1, 1);
         reader.layout(&view, 5);
-        let narrow = reader.lines().collect::<Vec<_>>();
+        let narrow = reader.lines(false).collect::<Vec<_>>();
         assert!(narrow[reader.offset].starts_with("先頭"));
         assert!(
             narrow
                 .iter()
-                .all(|s| unicode_width::UnicodeWidthStr::width(*s) <= 5)
+                .all(|s| unicode_width::UnicodeWidthStr::width(s.as_str()) <= 5)
         );
         assert_eq!(narrow[reader.offset..].concat(), "先頭abcdefgh末尾last");
     }

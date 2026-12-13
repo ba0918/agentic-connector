@@ -31,7 +31,13 @@ fn expired(row: &Value, now: f64) -> bool {
             .is_some_and(|t| t <= now - RETENTION)
 }
 fn root() -> io::Result<PathBuf> {
-    Ok(storage::xdg("XDG_DATA_HOME", ".local/share")?.join(NAME))
+    let requested = storage::xdg("XDG_DATA_HOME", ".local/share")?.join(NAME);
+    let (_, mut root, tail) = storage::resolve(&requested, true)?;
+    root.extend(&tail);
+    if storage::within(&root, storage::COORDINATOR) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(root)
 }
 pub fn valid_id(id: &str) -> bool {
     id.len() == 32

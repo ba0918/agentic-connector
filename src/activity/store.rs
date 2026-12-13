@@ -1,3 +1,4 @@
+use crate::storage::{COORDINATOR, pinned, within};
 use crate::{NAME, Value, json, records, storage};
 use anyhow::{Context, Result, ensure};
 use nix::unistd::{Uid, User};
@@ -5,10 +6,7 @@ use std::{
     collections::BTreeMap,
     fs::{self, DirBuilder, File, Permissions},
     io::{Read, Write},
-    os::{
-        fd::AsRawFd,
-        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
-    },
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -16,7 +14,6 @@ use std::{
 pub const LIMIT: u64 = 256 << 20;
 pub const TEMP: u64 = 64 << 20;
 pub const DAYS: u64 = 30;
-const COORDINATOR: &str = "activity-quota";
 
 fn acquire(file: &File, budget: Duration) -> Result<()> {
     let start = Instant::now();
@@ -40,18 +37,9 @@ fn open_directory(path: &Path) -> std::io::Result<File> {
         .open(path)
 }
 
-fn pinned(file: &File) -> PathBuf {
-    PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
-}
-
 type Identity = (u64, u64);
 // Directory identity, main bytes, and scratch bytes reserved before a write.
 type Index = BTreeMap<PathBuf, (Identity, u64, u64)>;
-
-fn within(path: &Path, leaf: &str) -> bool {
-    let suffix = Path::new(NAME).join(leaf);
-    path.ancestors().any(|p| p.ends_with(&suffix))
-}
 
 fn archive_path(path: &Path) -> bool {
     path.is_absolute()
@@ -111,19 +99,36 @@ fn private(path: &Path, expected: Option<Identity>) -> Result<(PathBuf, File)> {
     let coordinator = path.ends_with(COORDINATOR);
     let excluded = if coordinator { "activity" } else { COORDINATOR };
     ensure!(!within(path, excluded), "Archive overlaps coordinator");
-    if expected.is_none() {
-        DirBuilder::new().recursive(true).mode(0o700).create(path)?;
-    }
-    let file = open_directory(path)?;
-    let info = file.metadata()?;
-    let canonical = pinned(&file).canonicalize()?;
+    let (mut file, mut base, tail) = storage::resolve(path, false)?;
+    let mut canonical = base.clone();
+    canonical.extend(&tail);
     let valid = if coordinator {
         canonical.ends_with(Path::new(NAME).join(COORDINATOR)) && !within(&canonical, "activity")
     } else {
         archive_path(&canonical)
     };
+    ensure!(valid, "Unsafe archive");
     ensure!(
-        valid
+        expected.is_none() || tail.as_os_str().is_empty(),
+        "Unavailable archive"
+    );
+    for part in &tail {
+        ensure!(
+            pinned(&file).canonicalize()? == base,
+            "Archive parent moved"
+        );
+        let next = pinned(&file).join(part);
+        match DirBuilder::new().mode(0o700).create(&next) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e.into()),
+        }
+        file = open_directory(&next)?;
+        base.push(part);
+    }
+    let info = file.metadata()?;
+    ensure!(
+        pinned(&file).canonicalize()? == canonical
             && info.is_dir()
             && info.uid() == Uid::effective().as_raw()
             && expected.is_none_or(|id| id == (info.dev(), info.ino())),

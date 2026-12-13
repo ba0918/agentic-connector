@@ -69,6 +69,21 @@ class Activity(Sandbox):
         self.env["XDG_DATA_HOME"] = str(self.root / "other")
         self.assertLess(json.loads(self.run_cli("storage"))["used"], len(text))
 
+    def test_alias_into_quota_directory_cannot_break_other_stores(self):
+        self.batch([job("a")])
+        before = json.loads(self.run_cli("storage"))
+        alias = self.root / "alias"
+        alias.symlink_to(self.root / "account/.local/state/agentic-connector/activity-quota")
+        self.env["XDG_DATA_HOME"] = str(alias / "nested")
+        client = self.connect()
+        self.assertFalse((alias / "nested").exists())
+        client.start("delegate", cwd=self.cwd, subject="other", jobs=[job("b")])
+        self.assertIn("error", json.loads(client.process.stdout.readline()))
+        self.assertFalse((alias / "nested").exists())
+        del self.env["XDG_DATA_HOME"]
+        self.assertEqual(json.loads(self.run_cli("storage")), before)
+        self.assertIn("activity_id", self.batch([job("a")])[0])
+
     def test_moving_account_default_preserves_quota_for_other_stores(self):
         self.env.update(HOME=str(self.root / "account"), XDG_CONFIG_HOME=str(self.root / ".config"))
         default = self.root / "account/.local/share/agentic-connector/activity"

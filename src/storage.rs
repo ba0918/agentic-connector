@@ -2,10 +2,56 @@ use std::{
     env,
     fs::{self, DirBuilder, File},
     io::{self, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
+
+pub const COORDINATOR: &str = "activity-quota";
+
+pub fn within(path: &Path, leaf: &str) -> bool {
+    let suffix = Path::new(crate::NAME).join(leaf);
+    path.ancestors().any(|p| p.ends_with(&suffix))
+}
+
+pub fn pinned(file: &File) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+// Only ENOENT permits creation. Keep the existing prefix open so a change
+// to an intermediate symlink cannot redirect directory creation.
+pub fn resolve(path: &Path, follow_leaf: bool) -> io::Result<(File, PathBuf, PathBuf)> {
+    for ancestor in path.ancestors() {
+        let flags = if ancestor == path && !follow_leaf {
+            nix::libc::O_NOFOLLOW
+        } else {
+            nix::libc::O_PATH
+        };
+        match File::options()
+            .read(true)
+            .custom_flags(nix::libc::O_DIRECTORY | flags)
+            .open(ancestor)
+        {
+            Ok(file) => {
+                let base = pinned(&file).canonicalize()?;
+                let tail = path.strip_prefix(ancestor).map_err(io::Error::other)?;
+                if !tail
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+                {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                return Ok((file, base, tail.to_owned()));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::ErrorKind::NotFound.into())
+}
 
 pub fn home() -> io::Result<PathBuf> {
     env::home_dir().ok_or_else(|| io::Error::other("Home directory unavailable"))

@@ -4,6 +4,8 @@
 
 普段使っているエージェントから MCP 経由で、同じ PC 上の複数の ACP 対応エージェントに作業を並列で依頼できる。以前の相談を指定して、元の会話の続きを依頼することもできる。
 
+**本文の保存に関する変更**：従来は復旧用の情報だけを保存していたが、導入後は閲覧者がいなくても、すべての委譲で依頼と回答の本文を自動保存する。停止設定はなく、過去の履歴は取り込まない。**同じOSユーザーで同じ保存先を使う別のMCP接続からも、全プロジェクトの発言と提出済みの結論を読める。**
+
 ## メインに接続する
 
 x86-64 の Linux または WSL では [mise](https://mise.jdx.dev/) でリリース版をインストールできる。非公開リポジトリの場合は、読み取り権限のあるアカウントで [mise の GitHub 認証](https://mise.jdx.dev/dev-tools/github-tokens.html)を設定する。
@@ -50,7 +52,19 @@ agentic-connector setup opencode project --project "$PWD" --update
 
 既存の設定が異なると、更新指定なしでは `conflict`、更新すると `updated`、同じ設定を再登録すると `unchanged` が表示される。各メインを再起動する。委譲先の登録と相談記録はそのまま使える。
 
-元の作業場所を `cwd` に指定して `consultations` で ID を探す。`history` で委譲先の履歴を読み、`delegate` に同じ ID と次の指示を渡す。`unknown` の場合は作業場所を確認してから続行を判断する。`agentic-connector delete ID` はコネクタの記録だけを削除する。[相談の復旧](docs/spec/recovery.md)も参照。
+元の作業場所を `cwd` に指定して `consultations` で ID を探す。`history` で委譲先の履歴を読み、`delegate` に同じ ID と次の指示を渡す。`unknown` の場合は作業場所を確認してから続行を判断する。`agentic-connector delete ID` は復旧記録だけを削除する。[相談の復旧](docs/spec/recovery.md)も参照。
+
+## 委譲と議論を別の端末で読む
+
+別の端末で `agentic-connector watch` を実行し、上下キーと Enter で開く。`agentic-connector watch 閲覧ID` でも直接開ける。追従中は更新された発言が末尾に移動する。上にスクロールすると追従を停止し、`f` で再開、Esc で一覧、`q` で終了する。`agentic-connector list` は本文を含まない一覧、`agentic-connector show 閲覧ID` は開始順の発言を出力する。
+
+議論では初回の `delegate` に `discussion: "new"` を指定し、次の回から `discussion` に共通の閲覧ID（`activity_id`）を渡す。相談を再開する `id` は参加者ごとに使う。メインは閲覧IDを `id` に指定して `conclude {cwd, id, text}` で結論を提出する。記録できなかった場合は `activity: "unavailable"` が返る。記録のために依頼を再送しない。
+
+MCP では `activities {}` で作業場所、`activities {cwd}` で閲覧IDを探し、`activity {cwd, id}` で発言を読む。ディレクトリの削除後も記録時の絶対パスを指定する。`next_cursor` が null になるまで同じ条件で `cursor` に渡し、同じ `index` の本文を連結する。生成途中や中断した回答の断片は端末だけで読める。閲覧に `history` は使わない。
+
+所有ユーザー専用の保存先は `$XDG_DATA_HOME/agentic-connector/activity/`（既定は `~/.local/share/agentic-connector/activity/`）。OSアカウントの既定の保存先に各保存先の索引を置く。`agentic-connector storage` でその場所の件数とユーザー全体の使用量（本体256 MiB、一時領域64 MiBまで）を確認できる。実行中を除き、最終更新から30日経過した記録を削除する。容量不足時は期限前でも古い順に削除する。
+
+`agentic-connector prune --id 閲覧ID` または `agentic-connector prune --cwd /記録時の絶対パス` で対象件数を確認し、`--apply` を付けて実行中を除く対象を削除する。復旧記録と委譲先の履歴は残る。
 
 ## 依頼の上限
 

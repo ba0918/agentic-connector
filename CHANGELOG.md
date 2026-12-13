@@ -4,7 +4,12 @@
 
 ### Added
 
+- Follow live replies with `watch`, print them with `list` and `show`, and manage the archive with `storage` and `prune`. MCP adds `activities`, `activity` and `conclude`.
 - Install the `agentic-discussion` skill alongside `agentic-connector` to have models critique each other's proposals and return a revised recommendation with unresolved disagreements.
+
+### Changed
+
+- **Privacy:** Previously only recovery metadata was saved. All new delegations now automatically archive prompt and answer bodies. Other MCP clients sharing your OS account and archive location can read them across projects. Inactive records expire after 30 days or earlier under the shared storage limit.
 
 ## [0.1.1] - 2026-12-13
 

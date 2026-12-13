@@ -4,6 +4,8 @@
 
 Connect your main agent to multiple local ACP agents through MCP. Send jobs in parallel, then use a consultation ID to continue the original conversation.
 
+**Storage change:** Previously the connector saved only recovery metadata. It now automatically archives every new delegation's prompts and answers, even without a viewer. There is no opt-out or import of old history. **Any MCP connection using the same OS account and archive location can read messages from all projects**, including submitted conclusions.
+
 ## Install and connect
 
 On x86-64 Linux or WSL, install the release with [mise](https://mise.jdx.dev/). For a private repository, [authenticate mise with GitHub](https://mise.jdx.dev/dev-tools/github-tokens.html) using an account with read access.
@@ -48,7 +50,17 @@ agentic-connector setup opencode project --project "$PWD" --update
 
 Different settings produce `conflict` without the flag, `updated` with it, and `unchanged` on a repeat run. Restart each main agent. Existing registrations and consultation records stay in place.
 
-Ask the main agent to call `consultations` with the original working directory as `cwd`, read the agent’s messages with `history`, then pass the ID and a new prompt to `delegate`. For `unknown` work, inspect the workspace before deciding whether to continue. `agentic-connector delete ID` removes only the connector’s metadata.
+Ask the main agent to call `consultations` with the original working directory as `cwd`, read the agent’s messages with `history`, then pass the ID and a new prompt to `delegate`. For `unknown` work, inspect the workspace before deciding whether to continue. `agentic-connector delete ID` removes only recovery metadata.
+
+## Watch or reread a delegation
+
+Run `agentic-connector watch` in another terminal. Select with ↑/↓ and Enter, or run `agentic-connector watch ID` using the batch's `activity_id`. Updates move to the bottom. Scroll up to pause, press `f` to follow, Esc for the list or `q` to quit. `agentic-connector list` omits bodies; `agentic-connector show ID` prints messages in start order.
+
+For one discussion, pass `discussion: "new"` to `delegate`, then the same `activity_id` as `discussion` for each later batch. Keep using each participant's own consultation `id` to resume. Submit the main agent's conclusion with `conclude {cwd, id, text}` using the activity ID. `activity: "unavailable"` means recording failed; never resend just to fill a gap.
+
+From MCP, call `activities {}` for locations, `activities {cwd}` for IDs and `activity {cwd, id}` for messages. Use the recorded absolute path even after removal. Pass `next_cursor` back as `cursor` with the same arguments until null, joining text with the same `index`. Partial answers appear only in the terminal. Watching never calls `history`.
+
+The owner-only archive is `$XDG_DATA_HOME/agentic-connector/activity/` (default `~/.local/share/agentic-connector/activity/`). The OS account's default archive holds the store index. `agentic-connector storage` reports local count and user-wide bytes (256 MiB plus 64 MiB scratch). Inactive records expire after 30 days since last update or sooner, oldest first, under capacity pressure. Preview removal with `agentic-connector prune --id ID` or `agentic-connector prune --cwd /absolute/path`; append `--apply` to remove matching inactive records only. Recovery and agent history are independent.
 
 ## Request limits
 

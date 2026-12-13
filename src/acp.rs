@@ -387,9 +387,8 @@ impl Agent {
                     json!({"status":"answered","answer":answer})
                 }
             }
-            reason => {
-                json!({"status":"incomplete","reason":if self.stopped{reason}else{"unknown"}})
-            }
+            reason if self.stopped => json!({"status":"incomplete","reason":reason}),
+            _ => return Err(Failure::Lost),
         })
     }
     async fn request_stop(&mut self) -> Result<bool> {

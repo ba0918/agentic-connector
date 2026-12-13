@@ -39,6 +39,16 @@ class Recovery(Sandbox):
         self.assertEqual(self.user("register", update=True, **item), "updated")
         self.assertEqual(self.resume(key)["answer"], "a")
 
+    def test_unrecognized_stop_blocks_resume_and_expiry(self):
+        self.add("a", "unrecognized")
+        row, = self.submit(job("a"))
+        self.assertEqual(row["status"], "unknown")
+        aged = self.age(row["id"], 100)
+        retry = self.resume(row["id"])
+        self.assertEqual(retry["status"], "unknown")
+        self.assertEqual(retry["progress"], aged["progress"])
+        self.assertEqual((self.work / "session-a").read_text(), "task-a")
+
     def test_scope_history_and_explicit_changes(self):
         item = self.add("a")
         key = self.submit(job("a"))[0]["id"]

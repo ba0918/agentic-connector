@@ -48,7 +48,11 @@ impl Registry {
     }
     pub fn agents(&self) -> Result<Agents> {
         let mut data = self.read()?;
-        let mut entries = data["user"].as_object().cloned().unwrap_or_default();
+        let mut entries = data
+            .get_mut("user")
+            .and_then(Value::as_object_mut)
+            .map(std::mem::take)
+            .unwrap_or_default();
         if let Some(scope) = &self.project
             && let Some(Value::Object(local)) = data.get_mut(scope)
         {
@@ -81,23 +85,41 @@ impl Registry {
     }
 }
 
+fn same_integer(integer: &Value, float: &Value) -> bool {
+    integer
+        .as_u64()
+        .zip(float.as_f64())
+        .is_some_and(|(i, f)| float.is_f64() && f.fract() == 0. && f as u128 == u128::from(i))
+}
+
 fn equivalent(old: &Value, item: &Value) -> bool {
+    if old == item {
+        return true;
+    }
     let mut candidate = item.clone();
     if let Some(profiles) = candidate["profiles"].as_object_mut() {
         for (name, profile) in profiles {
             for key in ["idle", "total"] {
                 let previous = &old["profiles"][name][key];
                 let current = &profile[key];
-                let equal = |integer: &Value, float: &Value| {
-                    integer.as_u64().zip(float.as_f64()).is_some_and(|(i, f)| {
-                        float.is_f64() && f.fract() == 0. && f as u128 == u128::from(i)
-                    })
-                };
-                if equal(previous, current) || equal(current, previous) {
+                if same_integer(previous, current) || same_integer(current, previous) {
                     profile[key] = previous.clone();
                 }
             }
         }
     }
     old == &candidate
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_integer_timeouts_cannot_be_rounded_into_equivalence() {
+        let original = json!({"profiles":{"review":{"total":9_007_199_254_740_993_u64}}});
+        let rounded = json!({"profiles":{"review":{"total":9_007_199_254_740_992.0}}});
+        assert!(!equivalent(&original, &rounded));
+        assert!(!equivalent(&rounded, &original));
+    }
 }

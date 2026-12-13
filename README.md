@@ -60,7 +60,9 @@ For one discussion, pass `discussion: "new"` to `delegate`, then the same `activ
 
 From MCP, call `activities {}` for locations, `activities {cwd}` for IDs and `activity {cwd, id}` for messages. Use the recorded absolute path even after removal. Pass `next_cursor` back as `cursor` with the same arguments until null, joining text with the same `index`. Partial answers appear only in the terminal. Watching never calls `history`.
 
-The owner-only archive is `$XDG_DATA_HOME/agentic-connector/activity/` (default `~/.local/share/agentic-connector/activity/`). The quota index and lock live separately in `.local/state/agentic-connector/activity-quota/` under the OS account's home. Temporarily unavailable archives retain their reservations. `agentic-connector storage` reports local count and user-wide bytes (256 MiB including the index plus 64 MiB scratch). Inactive records expire after 30 days since last update or sooner, oldest first, under capacity pressure. Preview removal with `agentic-connector prune --id ID` or `agentic-connector prune --cwd /absolute/path`; append `--apply` to remove matching inactive records only. Recovery and agent history are independent.
+The owner-only archive is `$XDG_DATA_HOME/agentic-connector/activity/` (default `~/.local/share/agentic-connector/activity/`). The quota index and lock live separately in `.local/state/agentic-connector/activity-quota/` under the OS account's home. A zero-byte marker identifies this directory so the connector can reject recovery writes even when it reaches the directory through another path.
+
+Temporarily unavailable archives retain their reservations. `agentic-connector storage` reports local count and user-wide bytes (256 MiB including the index plus 64 MiB scratch). Inactive records expire after 30 days since last update or sooner, oldest first, under capacity pressure. Preview removal with `agentic-connector prune --id ID` or `agentic-connector prune --cwd /absolute/path`; append `--apply` to remove matching inactive records only. Recovery and agent history are independent.
 
 ## Request limits
 

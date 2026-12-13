@@ -41,6 +41,17 @@ enum Scope {
     disable_help_subcommand = true
 )]
 enum Cli {
+    /// Show local activity count and user-wide byte usage and limits
+    Storage,
+    /// Preview removal of inactive activities, or remove them with --apply
+    Prune {
+        #[arg(long, required_unless_present = "cwd", conflicts_with = "cwd")]
+        id: Option<String>,
+        #[arg(long)]
+        cwd: Option<String>,
+        #[arg(long)]
+        apply: bool,
+    },
     /// Show remaining quota by source and profile
     Quota {
         #[arg(long)]
@@ -79,8 +90,16 @@ fn directory(path: &Path) -> Result<PathBuf> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let _ = activity::Store::open();
-    match Cli::parse() {
+    let cli = Cli::parse();
+    if !matches!(cli, Cli::Storage | Cli::Prune { .. }) {
+        let _ = activity::Store::open();
+    }
+    match cli {
+        Cli::Storage => println!("{}", activity::Store::open()?.usage()),
+        Cli::Prune { id, cwd, apply } => println!(
+            "{}",
+            activity::Store::open()?.prune(id.as_deref(), cwd.as_deref(), apply)?
+        ),
         Cli::Quota { project } => {
             let agents = registry::Registry::new(project.as_deref())?.agents()?;
             println!(

@@ -1,4 +1,4 @@
-use crate::{NAME, records, storage};
+use crate::{NAME, Value, json, records, storage};
 use anyhow::{Context, Result, ensure};
 use nix::unistd::{Uid, User};
 use std::{
@@ -183,6 +183,41 @@ impl Store {
         self.local().find(|e| e.id() == id)
     }
 
+    pub fn usage(&self) -> Value {
+        // Scan removes abandoned temporary files while excluding all writers.
+        json!({"count":self.local().count(),"used":self.used,"limit":LIMIT,
+            "temporary":0,"temporary_limit":TEMP,"days":DAYS})
+    }
+
+    pub fn prune(&mut self, id: Option<&str>, cwd: Option<&str>, apply: bool) -> Result<Value> {
+        ensure!(
+            cwd.is_none_or(|p| Path::new(p).is_absolute()),
+            "Expected an absolute cwd"
+        );
+        let (mut matched, mut running, mut deleted) = (0, 0, 0);
+        for i in (0..self.entries.len()).rev() {
+            let entry = &self.entries[i];
+            if entry.dir.parent() != Some(&self.root) || id.is_some_and(|s| entry.id() != s) {
+                continue;
+            }
+            if let Some(path) = cwd
+                && super::load(&entry.dir)?["cwd"] != path
+            {
+                continue;
+            }
+            if entry.running {
+                running += 1;
+            } else {
+                matched += 1;
+                if apply {
+                    self.remove(i)?;
+                    deleted += 1;
+                }
+            }
+        }
+        Ok(json!({"matched":matched,"running":running,"deleted":deleted}))
+    }
+
     fn room(&mut self, needed: u64, protected: &Path) -> Result<()> {
         while self.used + needed > LIMIT {
             let i = self
@@ -229,5 +264,35 @@ impl Store {
         file.write_all(text.as_bytes())?;
         self.used += size;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expiry_includes_the_boundary_but_skips_live_work() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = Store {
+            _lock: File::open(root.path()).unwrap(),
+            root: root.path().to_owned(),
+            entries: vec![],
+            used: 0,
+        };
+        for (name, updated) in [("running", 1.), ("pending", 2.), ("newer", 3.)] {
+            let dir = root.path().join(name);
+            fs::create_dir(&dir).unwrap();
+            store.entries.push(Entry {
+                dir,
+                updated,
+                running: name == "running",
+                size: 0,
+            });
+        }
+        store.expire((DAYS * 86400) as f64 + 2.).unwrap();
+        assert!(root.path().join("running").exists());
+        assert!(!root.path().join("pending").exists());
+        assert!(root.path().join("newer").exists());
     }
 }

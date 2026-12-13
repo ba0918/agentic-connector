@@ -87,6 +87,8 @@ class Activity(Sandbox):
             (self.work / gate).read_text()
         key = self.other("activities", cwd=self.cwd)["items"][0]["id"]
         for state in ("receiving", "interrupted"):
+            preview = json.loads(self.run_cli("prune", "--id", key))
+            self.assertEqual(preview["running"], int(state == "receiving"))
             page = self.other("activity", cwd=self.cwd, id=key)
             self.assertNotIn("partial-private", json.dumps(page))
             self.assertIn(state, [i["status"] for i in page["items"]])
@@ -94,3 +96,30 @@ class Activity(Sandbox):
             if state == "receiving":
                 self.main.process.kill()
                 self.main.process.wait()
+        slow = next(r for r in self.other("consultations", cwd=self.cwd) if r["name"] == "slow")
+        self.assertEqual(json.loads(self.run_cli("prune", "--id", key, "--apply"))["deleted"], 1)
+        self.assertIn(slow, self.other("consultations", cwd=self.cwd))
+        self.assertEqual(slow["status"], "unknown")
+
+    def test_archive_permissions_retention_and_independent_prune(self):
+        first, = self.batch([job("a")], discussion="new")
+        second, = self.batch([job("b")])
+        self.assertEqual(self.run_cli("delete", second["id"]), "deleted")
+        self.assertEqual(len(self.other("activities", cwd=self.cwd)["items"]), 2)
+        for path in [self.store, *self.store.rglob("*")]:
+            self.assertEqual(path.stat().st_mode & 0o077, 0)
+        usage = json.loads(self.run_cli("storage"))
+        self.assertEqual(usage["count"], 2)
+        self.assertEqual((usage["limit"], usage["temporary_limit"], usage["days"]),
+                         (256 << 20, 64 << 20, 30))
+        self.assertGreater(usage["used"], 0)
+        self.assertEqual(usage["temporary"], 0)
+        preview = json.loads(self.run_cli("prune", "--cwd", self.cwd))
+        self.assertEqual((preview["matched"], preview["deleted"]), (2, 0))
+        for path in (self.store / first["activity_id"]).iterdir():
+            os.utime(path, (1, 1))
+        self.assertEqual([r["id"] for r in self.other("activities", cwd=self.cwd)["items"]],
+                         [second["activity_id"]])
+        self.assertEqual(json.loads(self.run_cli("prune", "--cwd", self.cwd, "--apply"))["deleted"], 1)
+        self.assertFalse(self.other("activities")["locations"])
+        self.assertEqual(self.batch([dict(id=first["id"], prompt="next")])[0]["answer"], "a")

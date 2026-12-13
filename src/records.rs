@@ -130,10 +130,9 @@ fn inspect(path: &Path, cwd: &Path) -> io::Result<Option<Value>> {
     let claim = match storage::claim(path, false) {
         Ok(lock) => Some(lock),
         Err(e) if e.kind() == io::ErrorKind::WouldBlock => None,
-        Err(e) => return Err(e),
+        Err(_) => return Ok(None),
     };
-    let bytes = fs::read(path)?;
-    let Ok(mut row) = serde_json::from_slice::<Value>(&bytes) else {
+    let Ok(mut row) = read(path) else {
         return Ok(None);
     };
     if row["cwd"].as_str().map(Path::new) != Some(cwd)

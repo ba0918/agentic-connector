@@ -33,6 +33,20 @@ class Recovery(Sandbox):
         self.assertEqual(self.submit(job("a"))[0]["answer"], "a")
         self.assertEqual(damaged.read_bytes(), b'{"id":')
 
+    def test_unreadable_record_is_skipped_but_cannot_be_resumed(self):
+        self.add("a")
+        key = self.submit(job("a"))[0]["id"]
+        path = self.root / ".local/share/agentic-connector" / f"{key}.json"
+        before = path.read_bytes()
+        path.chmod(0)
+        try:
+            self.assertEqual(self.user("consultations", cwd=self.cwd), [])
+            self.assertEqual(self.resume(key)["status"], "storage_error")
+            self.assertEqual(self.submit(job("a"))[0]["answer"], "a")
+        finally:
+            path.chmod(0o600)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_absent_and_deleted_ids_do_not_accumulate_files(self):
         self.add("a")
         directory = self.root / ".local/share/agentic-connector"

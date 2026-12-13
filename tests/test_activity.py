@@ -97,6 +97,36 @@ class Activity(Sandbox):
         self.assertNotIn("activity_id", row)
         self.assertNotIn("round", row)
 
+    def test_failed_archive_after_delivery_marks_both_messages_uncertain(self):
+        signal.alarm(10)
+        self.addCleanup(signal.alarm, 0)
+        for gate in ("prepared", "deliver"):
+            os.mkfifo(self.work / gate)
+        self.main("register", **registration("count", PEER, "count", "count", "before-prompt"))
+        self.main.start("delegate", cwd=self.cwd, subject="topic", jobs=[job("count")])
+        (self.work / "prepared").read_text()
+        backup = self.root / "unmounted"
+        self.store.rename(backup)
+        self.store.touch()
+        try:
+            (self.work / "deliver").write_text("go")
+            result = json.loads(self.main.process.stdout.readline())["result"]
+            row, = json.loads(result["content"][0]["text"])
+        finally:
+            self.store.unlink()
+            backup.rename(self.store)
+        self.assertEqual(row["answer"], "count")
+        self.assertEqual((self.work / "deliveries").read_text(), "1")
+        page = self.other("activity", cwd=self.cwd, id=row["activity_id"])
+        self.assertEqual(len(page["items"]), 2)
+        for item in page["items"]:
+            self.assertTrue(item["status"])
+            self.assertNotIn("text", item)
+        unsent, = self.batch([job("unregistered")])
+        skipped = self.other("activity", cwd=self.cwd, id=unsent["activity_id"])
+        self.assertEqual(len(skipped["items"]), 1)
+        self.assertNotEqual(page["items"][0]["status"], skipped["items"][0]["status"])
+
     def test_live_and_crashed_fragments_are_terminal_only(self):
         signal.alarm(10)
         self.addCleanup(signal.alarm, 0)

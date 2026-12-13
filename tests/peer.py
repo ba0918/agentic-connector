@@ -99,6 +99,9 @@ for line in sys.stdin:
             result = {}
         case "session/new":
             assert params["cwd"] == str(Path.cwd())
+            if "before-prompt" in flags:
+                Path("prepared").write_text("ready")
+                Path("deliver").read_text()
             result = dict(sessionId=session)
             if "contradict" in flags:
                 result["configOptions"] = [dict(id="model", category="model", currentValue="m")]

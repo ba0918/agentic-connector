@@ -47,7 +47,7 @@ async fn run(
         }
         Err(Failure::Rejected) => json!({"status":"agent_error"}),
     };
-    if let Some(recorder) = &t.recorder {
+    if let Some(recorder) = &mut t.recorder {
         recorder.end(result["status"] == "answered");
     }
     let saved = t.finish(agent.sent, result);

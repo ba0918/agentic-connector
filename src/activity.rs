@@ -41,9 +41,9 @@ enum Event {
     End(bool),
 }
 
-#[derive(Clone)]
 pub struct Recorder {
     index: usize,
+    ended: bool,
     tx: mpsc::Sender<(usize, f64, Event)>,
 }
 impl Recorder {
@@ -56,13 +56,22 @@ impl Recorder {
     pub fn chunk(&self, text: &str) {
         self.send(Event::Chunk(text.into()))
     }
-    pub fn end(&self, answered: bool) {
+    pub fn end(&mut self, answered: bool) {
+        self.ended = true;
         self.send(Event::End(answered))
     }
 }
 
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.end(false);
+        }
+    }
+}
+
 struct Writer {
-    _lease: File,
+    identity: (u64, u64),
     id: String,
     meta: Value,
 }
@@ -72,7 +81,7 @@ impl Writer {
         let mut store = Store::open()?;
         let dir = store.root.join(&self.id);
         ensure!(
-            store::identity(&self._lease)? == store::identity(&File::open(&dir)?)?,
+            self.identity == store::identity(&File::open(&dir)?)?,
             "Archive changed"
         );
         let answer = dir.join(format!("{index}.answer"));
@@ -131,6 +140,9 @@ impl Writer {
 }
 
 pub struct Batch {
+    // Archive failure does not stop the jobs. Keep their exclusion from
+    // pruning and new rounds until both delegation and recording finish.
+    _lease: File,
     id: String,
     round: Option<u64>,
     first: usize,
@@ -141,6 +153,7 @@ impl Batch {
     pub fn job(&self, index: usize) -> Recorder {
         Recorder {
             index: self.first + index,
+            ended: false,
             tx: self.tx.clone(),
         }
     }
@@ -218,11 +231,12 @@ pub fn begin(cwd: &Path, args: &Value) -> Result<Option<Batch>> {
     let id = meta["id"].as_str().context("Invalid archive")?.to_owned();
     let (tx, rx) = mpsc::channel();
     let writer = Writer {
-        _lease: lease,
+        identity: store::identity(&lease)?,
         id: id.clone(),
         meta,
     };
     Ok(Some(Batch {
+        _lease: lease,
         id,
         round: discussion.map(|_| round),
         first,
@@ -317,7 +331,10 @@ fn messages(entry: &store::Entry, meta: &Value) -> Result<Vec<Value>> {
         let current = entry.running && job["round"] == meta["round"];
         let sent = !job["sent"].is_null();
         let time = if sent { &job["sent"] } else { &job["updated"] };
-        let status = if !sent {
+        let uncertain = !sent && !current && job["status"] == "starting";
+        let status = if uncertain {
+            "missing"
+        } else if !sent {
             if current && job["status"] == "starting" {
                 "starting"
             } else {
@@ -331,11 +348,13 @@ fn messages(entry: &store::Entry, meta: &Value) -> Result<Vec<Value>> {
         let request = json!({"index":index*2,"kind":"request","round":job["round"],"time":time,
             "updated":time,"from":"main","to":job["name"],"status":status});
         items.push(request);
-        if !sent {
+        if !sent && !uncertain {
             continue;
         }
         let mut status = job["status"].as_str().context("Invalid status")?;
-        if !current && status == "receiving" {
+        if uncertain {
+            status = "missing";
+        } else if !current && status == "receiving" {
             status = "interrupted"
         }
         let answer = json!({"index":index*2+1,"kind":"answer","round":job["round"],

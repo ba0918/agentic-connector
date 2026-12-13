@@ -23,6 +23,15 @@ class Recovery(Sandbox):
     def resume(self, key, **kw):
         return self.submit(dict(id=key, prompt="follow", **kw))[0]
 
+    def test_truncated_record_does_not_block_another_job(self):
+        self.add("a")
+        directory = self.root / ".local/share/agentic-connector"
+        directory.mkdir(parents=True)
+        damaged = directory / ("a" * 32 + ".json")
+        damaged.write_bytes(b'{"id":')
+        self.assertEqual(self.submit(job("a"))[0]["answer"], "a")
+        self.assertEqual(damaged.read_bytes(), b'{"id":')
+
     def test_quota_only_update_keeps_session(self):
         item = self.add("a")
         key = self.submit(job("a"))[0]["id"]

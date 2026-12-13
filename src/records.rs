@@ -132,8 +132,16 @@ fn inspect(path: &Path, cwd: &Path) -> io::Result<Option<Value>> {
         Err(e) if e.kind() == io::ErrorKind::WouldBlock => None,
         Err(e) => return Err(e),
     };
-    let mut row = read(path)?;
-    if row["cwd"].as_str().map(Path::new) != Some(cwd) {
+    let bytes = fs::read(path)?;
+    let Ok(mut row) = serde_json::from_slice::<Value>(&bytes) else {
+        return Ok(None);
+    };
+    if row["cwd"].as_str().map(Path::new) != Some(cwd)
+        || row["id"].as_str() != path.file_stem().and_then(|s| s.to_str())
+        || !row["status"].is_string()
+        || !latest(&row)["status"].is_string()
+        || !latest(&row)["time"].is_number()
+    {
         return Ok(None);
     }
     if claim.is_some() {

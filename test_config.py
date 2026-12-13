@@ -64,17 +64,13 @@ def registration(name="a", *args):
 
 class Registry(Sandbox):
     def test_invalid_xdg_paths_use_home_defaults(self):
-        from unittest.mock import patch
-        from registry import Registry
-        from records import Records
-        import os
-
         for value in ("", "relative"):
             with self.subTest(value=value):
                 self.env.update(XDG_CONFIG_HOME=value, XDG_DATA_HOME=value)
-                with patch.dict(os.environ, self.env, clear=True):
-                    self.assertTrue(Registry(None).path.is_relative_to(self.root / ".config"))
-                    self.assertTrue(Records().root.is_relative_to(self.root / ".local/share"))
+                self.connect()("register", **registration())
+                self.assertTrue((self.root / ".config/agentic-connector/agents.toml").exists())
+                self.assertEqual(self.run_cli("delete", "0" * 32), "not_found")
+                self.assertTrue((self.root / ".local/share/agentic-connector").exists())
                 self.run_cli("setup", "opencode", "user")
                 self.assertTrue((self.root / ".config/opencode/opencode.json").exists())
                 self.assertEqual(list(self.work.iterdir()), [])

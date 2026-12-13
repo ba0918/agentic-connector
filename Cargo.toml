@@ -32,3 +32,6 @@ needless_pass_by_value = "warn"
 todo = "warn"
 unimplemented = "warn"
 dbg_macro = "warn"
+
+[dev-dependencies]
+tokio = { version = "1.54.2", features = ["test-util"] }

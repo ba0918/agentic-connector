@@ -7,6 +7,8 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from decimal import Decimal
 
+from storage import unique_object
+
 MAX_RESPONSE = 1 << 20
 COMMANDS = {
     "codex": ("codex", "app-server"),
@@ -102,7 +104,7 @@ async def codex_limits(proc):
 
     async def response(seq):
         while line := await proc.stdout.readline():
-            message = json.loads(line)
+            message = json.loads(line, object_pairs_hook=unique_object)
             if message.get("id") == seq:
                 return message["result"]
         raise ValueError
@@ -142,7 +144,7 @@ async def query(source, command, timeout=15):
                 output = await read_output(proc.stdout)
                 if await proc.wait():
                     return unknown("command_failed")
-                data = json.loads(output)
+                data = json.loads(output, object_pairs_hook=unique_object)
             return parse(source, data)
     except TimeoutError:
         return unknown("timeout")

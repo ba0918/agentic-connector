@@ -233,13 +233,16 @@ pub async fn delegate(
             .map(Vec::as_slice)
             .unwrap_or_default()
     };
-    let cwd = crate::directory(Path::new(args["cwd"].as_str().unwrap_or_default()));
+    let requested = Path::new(args["cwd"].as_str().unwrap_or_default());
+    let cwd = (history || requested.is_absolute())
+        .then(|| crate::directory(requested).ok())
+        .flatten();
     let batch = id();
-    if let Ok(path) = &cwd {
+    if let Some(path) = &cwd {
         records::list(path)?;
     }
     let mut results=join_all(jobs.iter().map(|job|async{
-        let Ok(path)=&cwd else{return json!({"status":"invalid_workdir"})};
+        let Some(path)=&cwd else{return json!({"status":"invalid_workdir"})};
         let key=job.get("id").cloned().unwrap_or_else(||json!(id()));
         let mut row=json!({"id":key,"name":job["name"],"subject":args["subject"].as_str().unwrap_or_default(),"batch":batch,"cwd":path,"status":"starting"});
         if let Err(error)=execute(&mut row,agents,job,history,cancel.clone()).await{

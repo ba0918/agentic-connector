@@ -25,6 +25,12 @@ class Delegation(Sandbox):
         return self.user("delegate", cwd=str(self.work), subject="example",
                          jobs=[job(n) for n in names])
 
+    def test_relative_delegate_directory_is_rejected(self):
+        self.add("a")
+        row, = self.user("delegate", cwd=".", subject="topic", jobs=[job("a")])
+        self.assertEqual(row["status"], "invalid_workdir")
+        self.assertFalse((self.work / "session-a").exists())
+
     def test_reverse_order_and_independent_failures(self):
         os.mkfifo(self.work / "gate")
         for name in ("first", "second"):

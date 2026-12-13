@@ -66,6 +66,7 @@ fn usage(message: &str) -> ! {
 fn directory(path: &Path) -> Result<PathBuf> {
     let path = path.canonicalize()?;
     anyhow::ensure!(path.is_dir(), "Expected a directory");
+    anyhow::ensure!(path.to_str().is_some(), "Directory path must be UTF-8");
     Ok(path)
 }
 

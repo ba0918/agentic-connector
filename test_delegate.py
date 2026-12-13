@@ -31,6 +31,16 @@ class Delegation(Sandbox):
         self.assertEqual(row["status"], "invalid_workdir")
         self.assertFalse((self.work / "session-a").exists())
 
+    def test_non_utf8_symlink_target_does_not_terminate_connection(self):
+        target = os.fsencode(self.root) + b"/\xff"
+        os.mkdir(target)
+        link = self.root / "alias"
+        os.symlink(target, link)
+        self.add("a")
+        row, = self.user("delegate", cwd=str(link), subject="x", jobs=[job("a")])
+        self.assertEqual(row["status"], "invalid_workdir")
+        self.assertEqual(self.batch("a")[0]["answer"], "a")
+
     def test_oversized_agent_line_is_local_to_one_job(self):
         self.add("a", "oversize")
         self.add("b")

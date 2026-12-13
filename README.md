@@ -23,7 +23,9 @@ python3 connector.py setup gemini user    # Antigravity CLI（agy）
 | `codex` | Codex (`codex app-server`) |
 | `agy` | Antigravity CLI (`agy usage` の Gemini 枠) |
 | `go` | OpenCode Go (`opencode api get`) |
-| `claude` | CodexBar (`codexbar usage --provider claude --source cli`、導入は任意) |
+| `claude` | Claude Code（`claude --print --no-session-persistence --output-format json /usage`） |
+
+Claude Code は全モデル共通の週間枠を確認し、5時間枠が表示されるプランでは両方を使う。Ultra のように週間枠だけの場合も照会できる。Fable などのモデル専用枠は共通枠の判定に含めない。`/usage` の英語表示を解析できない場合は `unknown` になる。
 
 同じアカウント・利用枠と確認できる場合だけ指定し、アカウントを変更したら登録も更新する。未指定の担当は `unassigned` にまとまり、残量は不明になる。
 

@@ -2,10 +2,12 @@
 import asyncio
 import json
 import os
+import re
 import signal
 from contextlib import suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from storage import unique_object
 
@@ -14,8 +16,9 @@ COMMANDS = {
     "codex": ("codex", "app-server"),
     "agy": ("agy", "usage", "--json"),
     "go": ("opencode", "api", "get", "/api/experimental/usage/limits"),
-    "claude": ("codexbar", "usage", "--provider", "claude", "--source", "cli",
-               "--format", "json", "--json-only"),
+    "claude": ("claude", "--strict-mcp-config", "--setting-sources", "user",
+               "--settings", '{"remoteControlAtStartup":false,"disableAllHooks":true}',
+               "--print", "--no-session-persistence", "--output-format", "json", "/usage"),
 }
 
 
@@ -41,7 +44,55 @@ def window(value, reset, *, fraction=False, milliseconds=False):
     return result
 
 
-def periods(source, data):
+def claude_reset(text, now):
+    match = re.fullmatch(r"(?:([A-Z][a-z]{2}) (\d{1,2}), )?(\d{1,2})(?::(\d{2}))?"
+                         r"(am|pm) \(([\w/+-]+)\)", text)
+    if not match:
+        return None
+    month, day, hour, minute, half, zone = match.groups()
+    if not 1 <= int(hour) <= 12:
+        return None
+    try:
+        local = now.astimezone(ZoneInfo(zone))
+        reset = local.replace(hour=int(hour) % 12 + (12 if half == "pm" else 0),
+                              minute=int(minute or 0), second=0, microsecond=0)
+        # Claude omits the year on weekly resets and the date on session resets.
+        if month:
+            number = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split().index(month) + 1
+            reset = reset.replace(year=local.year + (number < local.month), month=number, day=int(day))
+        elif reset < local:
+            reset += timedelta(days=1)
+        if local <= reset <= local + timedelta(days=7):
+            return reset.isoformat()
+    except (KeyError, ValueError, OverflowError, OSError):
+        pass
+    return None
+
+
+def claude_periods(data, now):
+    if (data["local_command"] != "usage" or data["is_error"] is not False
+            or data["subtype"] != "success" or data["num_turns"] != 0):
+        raise ValueError
+    windows = {}
+    labels = {"Current session": "5h", "Current week (all models)": "weekly"}
+    for line in data["result"].splitlines():
+        line = line.strip()
+        for label, key in labels.items():
+            if not line.startswith(label):
+                continue
+            value, _, reset = line[len(label):].partition(" · resets ")
+            match = re.fullmatch(r": (\d{1,3}(?:\.\d+)?)% used(?: · day \d+ of \d+)?", value)
+            if not match or key in windows:
+                raise ValueError
+            windows[key] = window(float(match[1]), claude_reset(reset, now))
+    if "weekly" not in windows:
+        raise ValueError
+    return windows
+
+
+def periods(source, data, now):
+    if source == "claude":
+        return claude_periods(data, now or datetime.now(UTC)), False
     if source == "agy":
         buckets = {}
         for group in data["command"]["data"]["groups"]:
@@ -54,8 +105,8 @@ def periods(source, data):
                                           fraction=True)
         return {"5h": buckets["gemini-5h"], "weekly": buckets["gemini-weekly"]}, False
     windows = {}
-    limited = False
     if source == "go":
+        limited = False
         for key in ("rolling", "weekly", "monthly"):
             item = data["data"]["go"][key]
             if type(item["limited"]) is not bool:
@@ -63,22 +114,15 @@ def periods(source, data):
             limited |= item["limited"]
             windows[key] = window(item["percent"], item.get("resetsAt"), milliseconds=True)
         return windows, limited
-    if source == "codex":
-        duration_key = "windowDurationMins"
-        usage = data["rateLimitsByLimitId"]["codex"]
-        allowed = data.get("ordinaryUsageAllowed", usage.get("ordinaryUsageAllowed", True))
-        if type(allowed) is not bool:
-            raise ValueError
-        limited = not allowed
-    else:
-        duration_key = "windowMinutes"
-        account, = data
-        usage = account["usage"]
+    usage = data["rateLimitsByLimitId"]["codex"]
+    allowed = data.get("ordinaryUsageAllowed", usage.get("ordinaryUsageAllowed", True))
+    if type(allowed) is not bool:
+        raise ValueError
     for key, label in (("primary", "5h"), ("secondary", "weekly")):
         item = usage[key]
         if key == "secondary" and item is None:
             continue
-        minutes = item.get(duration_key)
+        minutes = item.get("windowDurationMins")
         if minutes is not None:
             if type(minutes) is not int or minutes <= 0:
                 raise ValueError
@@ -86,12 +130,12 @@ def periods(source, data):
         if label in windows:
             raise ValueError
         windows[label] = window(item["usedPercent"], item.get("resetsAt"))
-    return windows, limited
+    return windows, not allowed
 
 
-def parse(source, data):
+def parse(source, data, *, now=None):
     try:
-        windows, limited = periods(source, data)
+        windows, limited = periods(source, data, now)
     except (KeyError, TypeError, AttributeError, ValueError, OverflowError, OSError):
         return unknown("invalid_response")
     left = min(w["remaining_percent"] for w in windows.values())

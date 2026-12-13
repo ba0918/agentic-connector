@@ -2,9 +2,15 @@ import asyncio
 import json
 import sys
 import unittest
+from datetime import UTC, datetime
 
 from test_config import Sandbox, registration
 from test_delegate import PEER, job
+
+
+def claude_report(text):
+    return dict(type="result", subtype="success", is_error=False, local_command="usage",
+                num_turns=0, modelUsage={}, result=text)
 
 
 def samples(used, remaining):
@@ -21,9 +27,7 @@ def samples(used, remaining):
         "go": {"data": {"go": dict(rolling=dict(percent=30, limited=False),
                                    monthly=dict(percent=0, limited=False),
                                    weekly=dict(percent=used, limited=False, resetsAt=3600000))}},
-        "claude": [{"account": "private", "usage": dict(
-            primary=dict(usedPercent=30, windowMinutes=300),
-            secondary=dict(usedPercent=used, windowMinutes=10080, resetsAt="1970-01-01T01:00:00Z"))}],
+        "claude": claude_report(f"Current session: 30% used\nCurrent week (all models): {used}% used"),
     }
 
 
@@ -40,7 +44,35 @@ class Windows(unittest.TestCase):
                     self.assertNotIn("private", json.dumps(result))
                     weekly = result["windows"]["weekly"]
                     self.assertAlmostEqual(weekly["remaining_percent"], left)
-                    self.assertEqual(weekly["resets_at"], "1970-01-01T01:00:00Z")
+                    if source != "claude":
+                        self.assertEqual(weekly["resets_at"], "1970-01-01T01:00:00Z")
+
+    def test_ultra_only_counts_the_shared_week_across_new_year(self):
+        from quota import parse
+        data = claude_report(
+            "Current week (all models): 21% used · day 1 of 7 · resets Jan 2, 5pm (Asia/Tokyo)\n"
+            "Current week (Fable): 100% used · resets Jan 2, 5pm (Asia/Tokyo)\n"
+            "What's contributing to your usage?\n  99%  Review sessions")
+        result = parse("claude", data, now=datetime(2026, 12, 27, 8, tzinfo=UTC))
+        self.assertEqual(result, {"status": "available", "windows": {
+            "weekly": {"remaining_percent": 79, "resets_at": "2027-01-02T08:00:00Z"}}})
+
+    def test_claude_session_can_be_exhausted_before_weekly_reset(self):
+        from quota import parse
+        data = claude_report("Current session: 100% used · resets 12:30am (Asia/Tokyo)\n"
+                             "Current week (all models): 10% used")
+        result = parse("claude", data, now=datetime(2026, 12, 13, 14, tzinfo=UTC))
+        self.assertEqual(result["status"], "exhausted")
+        self.assertEqual(result["windows"]["5h"]["resets_at"], "2026-12-13T15:30:00Z")
+
+    def test_only_unambiguous_local_usage_is_accepted(self):
+        from quota import parse
+        week = "Current week (all models): 20% used"
+        for text in ("Current week (Fable): 10% used", week + "\n" + week,
+                     "Current session: unavailable\n" + week, week.replace("used", "left")):
+            self.assertEqual(parse("claude", claude_report(text))["status"], "unknown")
+        for override in (dict(is_error=True), dict(num_turns=1), dict(local_command="other")):
+            self.assertEqual(parse("claude", claude_report(week) | override)["status"], "unknown")
 
     def test_explicit_limit_overrides_positive_balance(self):
         from quota import parse
@@ -65,7 +97,7 @@ class Windows(unittest.TestCase):
         data["agy"]["command"]["data"]["groups"][0]["buckets"].pop()
         del data["codex"]["rateLimitsByLimitId"]["codex"]["secondary"]
         data["go"]["data"]["go"]["monthly"]["percent"] = False
-        data["claude"][0]["usage"]["secondary"]["usedPercent"] = -1
+        data["claude"] = claude_report("Current week (all models): 101% used")
         for source, payload in data.items():
             with self.subTest(source=source):
                 result = parse(source, payload)
@@ -83,6 +115,16 @@ class Quota(Sandbox):
         path = self.root / name
         path.write_text(f"#!{sys.executable}\nimport json, sys\n" + body)
         path.chmod(0o700)
+
+    def test_claude_code_without_codexbar(self):
+        self.command("claude", f"""
+assert '/usage' in sys.argv and '--no-session-persistence' in sys.argv and '--print' in sys.argv
+assert sys.argv[sys.argv.index('--output-format') + 1] == 'json'
+assert '--strict-mcp-config' in sys.argv
+assert json.loads(sys.argv[sys.argv.index('--settings') + 1])['disableAllHooks']
+print(json.dumps({claude_report('Current week (all models): 90% used')!r}))
+""")
+        self.assertEqual(self.connect()("quota")["claude"]["status"], "low")
 
     def test_shared_quota_and_project_override(self):
         self.command("agy", f"""

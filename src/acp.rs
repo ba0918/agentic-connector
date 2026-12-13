@@ -1,3 +1,5 @@
+mod permission;
+mod selection;
 use crate::{
     Value, json,
     turn::{Failure, Turn},
@@ -6,6 +8,8 @@ use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
 };
+use permission::{matches_session, permission};
+use selection::Selection;
 use std::{io, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -14,103 +18,6 @@ use tokio::{
 };
 
 type Result<T> = std::result::Result<T, Failure>;
-
-fn matches_session(params: &Value, session: Option<&str>) -> bool {
-    session.is_some_and(|s| !s.is_empty() && params["sessionId"] == s)
-}
-fn permission(params: &Value, session: Option<&str>, allow: bool) -> Value {
-    let allow = allow
-        && matches_session(params, session)
-        && params["toolCall"]["toolCallId"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty());
-    if let Some(options) = params["options"]
-        .as_array()
-        .filter(|a| a.iter().all(Value::is_object))
-    {
-        let mut counts = std::collections::HashMap::new();
-        for option in options {
-            if let Some(id) = option["optionId"].as_str() {
-                *counts.entry(id).or_insert(0usize) += 1;
-            }
-        }
-        for kind in ["allow_once", "reject_once"] {
-            if kind == "allow_once" && !allow {
-                continue;
-            }
-            for choice in options {
-                if choice["kind"] == kind
-                    && let Some(id) = choice["optionId"].as_str()
-                    && !id.is_empty()
-                    && counts.get(id) == Some(&1)
-                {
-                    return json!({"outcome":"selected","optionId":id});
-                }
-            }
-        }
-    }
-    json!({"outcome":"cancelled"})
-}
-
-#[derive(Default)]
-struct Selection {
-    option: Option<String>,
-    models: Vec<Value>,
-}
-impl Selection {
-    fn apply(&mut self, info: &Value) {
-        let options = info["configOptions"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let mut reports = vec![];
-        for o in options {
-            if o["category"] == "model" || o["id"] == "model" {
-                self.option = o["id"].as_str().map(str::to_owned);
-                if !o["currentValue"].is_null() && o["currentValue"] != "" {
-                    reports.push(o["currentValue"].clone())
-                }
-            }
-        }
-        let current = &info["models"]["currentModelId"];
-        // Antigravity reports the same choice as a model plus level and as a single ID.
-        let levels: Vec<_> = options
-            .iter()
-            .filter(|o| o["id"] == "thought_level")
-            .map(|o| &o["currentValue"])
-            .collect();
-        if current == "gemini-4-neon-high"
-            && levels.len() == 1
-            && levels[0] == "high"
-            && options
-                .iter()
-                .any(|o| o["id"] == "model" && o["currentValue"] == "gemini-4-neon")
-            && reports.iter().all(|m| m == "gemini-4-neon")
-        {
-            self.models = vec![json!("gemini-4-neon"), current.clone()];
-            return;
-        }
-        if !current.is_null() && current != "" {
-            reports.push(current.clone())
-        }
-        if let Some(first) = reports.first() {
-            self.models = if reports.iter().all(|v| v == first) {
-                vec![first.clone()]
-            } else {
-                vec![Value::Null]
-            };
-        }
-    }
-    fn check(&self, model: &Value) -> &'static str {
-        if self.models.is_empty() {
-            "unverified"
-        } else if self.models.contains(model) {
-            "matched"
-        } else {
-            "mismatch"
-        }
-    }
-}
 
 pub struct Agent {
     child: Child,
@@ -333,7 +240,7 @@ impl Agent {
         Ok(())
     }
     async fn switch(&mut self, t: &mut Turn<'_>, model: &Value) -> Result<()> {
-        self.selection.models.clear();
+        self.selection.clear_report();
         let result = if let Some(option) = &self.selection.option {
             self.rpc(
                 t,
@@ -480,28 +387,6 @@ mod tests {
             assert!(matches!(late,Err(Failure::Expired(reason)) if reason==expected));
             assert!(agent.cancel().await);
             agent.close().await;
-        }
-    }
-    #[test]
-    fn duplicate_permission_ids_are_ambiguous_even_across_kinds() {
-        let params = json!({"sessionId":"s","toolCall":{"toolCallId":"t"},"options":[
-            {"kind":"allow_once","optionId":"shared"},
-            {"kind":"allow_always","optionId":"shared"},
-            {"kind":"reject_once","optionId":"no"}
-        ]});
-        assert_eq!(
-            permission(&params, Some("s"), true),
-            json!({"outcome":"selected","optionId":"no"})
-        );
-    }
-    #[test]
-    fn malformed_tool_ids_never_authorize() {
-        for id in [json!(1), json!(["tool"])] {
-            let request = json!({"sessionId":"s","toolCall":{"toolCallId":id},"options":[{"optionId":"yes","kind":"allow_once"}]});
-            assert_eq!(
-                permission(&request, Some("s"), true),
-                json!({"outcome":"cancelled"})
-            );
         }
     }
 }

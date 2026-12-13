@@ -5,6 +5,12 @@ use crate::{
 };
 use std::{path::Path, time::Duration};
 use tokio::time::Instant;
+
+enum RecordTarget {
+    Attempt,
+    Consultation,
+}
+
 pub enum Failure {
     Rejected,
     Unsupported,
@@ -53,14 +59,33 @@ impl<'a> Turn<'a> {
             reason,
         ))
     }
-    pub fn persist(&mut self, sent: bool) -> Result<(), Failure> {
+    pub fn begin(&mut self) -> Result<(), Failure> {
+        if self.old.is_none() {
+            self.row["status"] = json!("running");
+        }
+        self.persist(RecordTarget::Attempt)
+    }
+
+    pub fn save_before_delivery(&mut self, session: &str) -> Result<(), Failure> {
+        self.row["session"] = json!(session);
+        self.row["status"] = json!("running");
+        self.persist(RecordTarget::Consultation)
+    }
+
+    fn save_progress_or_result(&mut self, sent: bool) -> Result<(), Failure> {
+        self.persist(if sent {
+            RecordTarget::Consultation
+        } else {
+            RecordTarget::Attempt
+        })
+    }
+
+    fn persist(&mut self, target: RecordTarget) -> Result<(), Failure> {
         if self.history {
             return Ok(());
         }
         self.row["time"] = json!(now());
-        if let Some(old) = self.old
-            && !sent
-        {
+        if let (Some(old), RecordTarget::Attempt) = (self.old, target) {
             // A failed retry must not displace the last unresolved work, even
             // when the running record was saved just before a failed write.
             if unresolved(old).is_some() {
@@ -79,7 +104,7 @@ impl<'a> Turn<'a> {
         if let Some(mut event) = change {
             event["time"] = json!(now());
             self.row["progress"] = event;
-            self.persist(sent)?;
+            self.save_progress_or_result(sent)?;
         }
         Ok(())
     }
@@ -98,12 +123,49 @@ impl<'a> Turn<'a> {
             }
         }
         // The remaining payload is for the caller only, never the recovery file.
-        self.persist(sent)?;
+        self.save_progress_or_result(sent)?;
         for key in ["answer", "messages", "work_status"] {
             if let Some(value) = result.get_mut(key) {
                 self.row[key] = value.take()
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_delivery_restores_unresolved_work_even_after_saving_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("record.json");
+        let old = json!({"status":"unknown","session":"s","progress":{"kind":"tool"}});
+        let mut row = json!({"status":"starting"});
+        let mut turn = Turn::new(&mut row, Some(&old), false, &path, &json!({}));
+        assert!(turn.save_before_delivery("s").is_ok());
+        assert_eq!(records::read(&path).unwrap()["status"], "running");
+        assert!(
+            turn.finish(false, json!({"status":"unknown","reason":"disconnected"}))
+                .is_ok()
+        );
+        assert_eq!(records::read(&path).unwrap(), old);
+    }
+
+    #[test]
+    fn successful_answer_is_returned_but_not_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("record.json");
+        let mut row = json!({});
+        let mut turn = Turn::new(&mut row, None, false, &path, &json!({}));
+        assert!(
+            turn.finish(true, json!({"status":"answered","answer":"private"}))
+                .is_ok()
+        );
+        assert_eq!(row["answer"], "private");
+        let saved = records::read(&path).unwrap();
+        assert_eq!(saved["status"], "answered");
+        assert!(saved.get("answer").is_none());
     }
 }

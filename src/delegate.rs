@@ -22,10 +22,7 @@ async fn run(
     job: &Value,
     mut cancel: watch::Receiver<bool>,
 ) -> Result<(), Failure> {
-    if t.old.is_none() {
-        t.row["status"] = json!("running")
-    }
-    t.persist(false)?;
+    t.begin()?;
     let Ok(mut agent) = Agent::launch(profile, t.row["cwd"].as_str().unwrap_or_default()) else {
         return t.finish(false, json!({"status":"launch_failed"}));
     };

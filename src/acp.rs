@@ -276,9 +276,7 @@ impl Agent {
         {
             return Ok(json!({"status":format!("model_{check}")}));
         }
-        t.row["session"] = json!(self.session);
-        t.row["status"] = json!("running");
-        t.persist(true)?;
+        t.save_before_delivery(self.session.as_deref().ok_or(Failure::Session)?)?;
         let result = self
             .rpc(
                 t,
@@ -354,7 +352,7 @@ mod tests {
             agent.session = Some("session-a".into());
             let mut row = json!({"session":"session-a","status":"running"});
             let mut turn = Turn::new(&mut row, None, false, &file, &profile);
-            assert!(turn.persist(true).is_ok());
+            assert!(turn.save_before_delivery("session-a").is_ok());
             tokio::time::advance(Duration::from_secs(10)).await;
             let sent = agent
                 .rpc(

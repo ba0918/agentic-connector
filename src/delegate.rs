@@ -1,0 +1,265 @@
+use crate::{
+    Value,
+    acp::{Agent, Failure},
+    json,
+    progress::Progress,
+    records::{self, fingerprint, now, unresolved},
+    registry::Agents,
+    storage,
+};
+use futures_util::future::join_all;
+use std::{io, path::Path, time::Duration};
+use tokio::{sync::watch, time::Instant};
+use uuid::Uuid;
+
+pub struct Turn<'a> {
+    pub row: &'a mut Value,
+    pub old: Option<&'a Value>,
+    pub history: bool,
+    path: &'a Path,
+    start: Instant,
+    state: Progress,
+}
+impl Turn<'_> {
+    fn elapsed(&self) -> f64 {
+        self.start.elapsed().as_secs_f64()
+    }
+    pub fn deadline(&self) -> Result<(Instant, &'static str), Failure> {
+        let (limit, reason) = self.state.limit();
+        if self.elapsed() >= limit {
+            return Err(Failure::Expired(reason));
+        }
+        Ok((
+            self.start + Duration::from_secs_f64(limit.min(1e12)),
+            reason,
+        ))
+    }
+    pub fn persist(&mut self, sent: bool) -> Result<(), Failure> {
+        if self.history {
+            return Ok(());
+        }
+        self.row["time"] = json!(now());
+        if let Some(old) = self.old
+            && !sent
+        {
+            let mut original = old.clone();
+            original["attempt"] = self.row.clone();
+            records::save(self.path, &original)
+        } else {
+            records::save(self.path, self.row)
+        }
+        .map_err(|_| Failure::Storage)
+    }
+    fn advance(&mut self, change: Option<Value>, sent: bool) -> Result<(), Failure> {
+        if let Some(mut event) = change {
+            event["time"] = json!(now());
+            self.row["progress"] = event;
+            self.persist(sent)?;
+        }
+        Ok(())
+    }
+    pub fn observe_permission(&mut self, id: &Value, sent: bool) -> Result<(), Failure> {
+        let change = self.state.permission(self.elapsed(), id);
+        self.advance(change, sent)
+    }
+    pub fn observe_update(&mut self, event: &Value) -> Result<(), Failure> {
+        let change = self.state.update(self.elapsed(), event);
+        self.advance(change, true)
+    }
+    fn finish(&mut self, sent: bool, result: &Value) -> Result<(), Failure> {
+        for key in ["status", "reason", "stopped"] {
+            if let Some(value) = result.get(key) {
+                self.row[key] = value.clone()
+            }
+        }
+        self.persist(sent)?;
+        for key in ["answer", "messages", "work_status"] {
+            if let Some(value) = result.get(key) {
+                self.row[key] = value.clone()
+            }
+        }
+        Ok(())
+    }
+}
+fn interruption(reason: &str, stopped: bool) -> Value {
+    json!({"reason":reason,"stopped":stopped,"status":if stopped{"cancelled"}else{"unknown"}})
+}
+async fn run(
+    t: &mut Turn<'_>,
+    entry: &Value,
+    profile: &Value,
+    job: &Value,
+    mut cancel: watch::Receiver<bool>,
+) -> Result<(), Failure> {
+    if t.old.is_none() {
+        t.row["status"] = json!("running")
+    }
+    t.persist(false)?;
+    let Ok(mut agent) = Agent::launch(profile, t.row["cwd"].as_str().unwrap_or_default()) else {
+        return t.finish(false, &json!({"status":"launch_failed"}));
+    };
+    let outcome = tokio::select! {
+        biased;
+        _=cancel.wait_for(|v|*v)=>Err(Failure::Expired("disconnected")),
+        result=agent.exchange(t,entry,job)=>result,
+    };
+    let result = match outcome {
+        Ok(value) => value,
+        Err(Failure::Expired(reason)) => interruption(reason, agent.cancel().await),
+        Err(Failure::Lost) => json!({"status":"unknown"}),
+        Err(Failure::Storage) => json!({"status":"storage_error"}),
+        Err(Failure::Unsupported) => json!({"status":"load_unsupported"}),
+        Err(Failure::Session) => {
+            json!({"status":if t.old.is_some(){"load_failed"}else{"session_failed"}})
+        }
+        Err(Failure::Rejected) => json!({"status":"agent_error"}),
+    };
+    let saved = t.finish(agent.sent, &result);
+    agent.close().await;
+    saved
+}
+fn blocked(old: &Value, row: &Value, job: &Value, history: bool) -> Option<&'static str> {
+    if !old["session"].as_str().is_some_and(|s| !s.is_empty()) {
+        return Some("session_missing");
+    }
+    if old["agent"] != row["agent"] {
+        return Some("agent_changed");
+    }
+    if old["history"] != row["history"] {
+        return Some("history_changed");
+    }
+    if old["fingerprint"] != row["fingerprint"] && job.get("profile").is_none() {
+        return Some("profile_changed");
+    }
+    if !history && job.get("model").unwrap_or(&old["model"]) != &row["model"] {
+        return Some("model_changed");
+    }
+    if !history && unresolved(old).is_some() && job["continue_unknown"] != true {
+        return Some("unknown");
+    }
+    None
+}
+async fn execute(
+    row: &mut Value,
+    agents: &Agents,
+    job: &Value,
+    history: bool,
+    cancel: watch::Receiver<bool>,
+) -> io::Result<()> {
+    let path = records::path(row["id"].as_str().unwrap_or_default())?;
+    let _claim = storage::lock(&path, false)?;
+    let old = if job.get("id").is_some() {
+        let mut old = records::read(&path)?;
+        if old["cwd"] != row["cwd"] {
+            row["status"] = json!("wrong_workdir");
+            return Ok(());
+        }
+        records::recover(&path, &mut old)?;
+        row["name"] = old["name"].clone();
+        if job.get("name").is_some_and(|v| v != &row["name"]) {
+            row["status"] = json!("name_changed");
+            return Ok(());
+        }
+        Some(old)
+    } else {
+        if job.get("model").is_some() || job.get("continue_unknown").is_some() {
+            row["status"] = json!("invalid_arguments");
+            return Ok(());
+        }
+        None
+    };
+    let selected = job
+        .get("profile")
+        .or_else(|| old.as_ref()?.get("profile"))
+        .and_then(Value::as_str);
+    let entry = row["name"].as_str().and_then(|n| agents.get(n));
+    let Some((entry, selected, profile)) = entry
+        .zip(selected)
+        .and_then(|(e, s)| Some((e, s, e["profiles"].get(s)?)))
+    else {
+        row["status"] = json!("not_registered");
+        return Ok(());
+    };
+    let mut candidate = row.clone();
+    candidate["agent"] = entry["agent"].clone();
+    candidate["history"] = profile["history"].clone();
+    candidate["model"] = entry["model"].clone();
+    candidate["fingerprint"] = json!(fingerprint(profile, entry));
+    candidate["profile"] = json!(selected);
+    if let Some(previous) = &old
+        && let Some(status) = blocked(previous, &candidate, job, history)
+    {
+        row["status"] = json!(status);
+        row["progress"] = unresolved(previous).unwrap_or(previous)["progress"].clone();
+        return Ok(());
+    }
+    *row = candidate;
+    let seconds = |key: &str| profile[key].as_f64().unwrap_or_default();
+    let mut turn = Turn {
+        row,
+        path: &path,
+        old: old.as_ref(),
+        history,
+        start: Instant::now(),
+        state: Progress::new(seconds("idle"), seconds("total")),
+    };
+    run(&mut turn, entry, profile, job, cancel)
+        .await
+        .map_err(|_| io::Error::other("Cannot save consultation"))
+}
+fn id() -> String {
+    Uuid::new_v4().simple().to_string()
+}
+pub async fn delegate(
+    agents: &Agents,
+    args: &Value,
+    history: bool,
+    cancel: &watch::Receiver<bool>,
+) -> anyhow::Result<Value> {
+    let jobs = if history {
+        std::slice::from_ref(args)
+    } else {
+        args["jobs"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    };
+    let cwd = crate::directory(Path::new(args["cwd"].as_str().unwrap_or_default()));
+    let batch = id();
+    if let Ok(path) = &cwd {
+        records::list(path)?;
+    }
+    let mut results=join_all(jobs.iter().map(|job|async{
+        let Ok(path)=&cwd else{return json!({"status":"invalid_workdir"})};
+        let key=job.get("id").cloned().unwrap_or_else(||json!(id()));
+        let mut row=json!({"id":key,"name":job["name"],"subject":args["subject"].as_str().unwrap_or_default(),"batch":batch,"cwd":path,"status":"starting"});
+        if let Err(error)=execute(&mut row,agents,job,history,cancel.clone()).await{
+            row["status"]=json!(match error.kind(){
+                io::ErrorKind::WouldBlock=>"busy",
+                io::ErrorKind::NotFound=>"not_found",
+                _=>"storage_error"
+            });
+        }
+        row
+    })).await;
+    Ok(if history {
+        results.remove(0)
+    } else {
+        Value::Array(results)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn late_stop_confirms_cancellation_not_success() {
+        for reason in ["idle", "total"] {
+            let row = interruption(reason, true);
+            assert_eq!(
+                row,
+                json!({"status":"cancelled","stopped":true,"reason":reason})
+            );
+        }
+    }
+}

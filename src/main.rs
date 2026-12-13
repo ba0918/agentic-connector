@@ -1,3 +1,5 @@
+mod acp;
+mod delegate;
 mod progress;
 mod records;
 mod registry;

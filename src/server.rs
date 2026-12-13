@@ -10,7 +10,12 @@ use tokio::{
     sync::watch,
 };
 
-async fn call(reg: &Registry, name: &str, args: Value) -> Result<Value> {
+async fn call(
+    reg: &Registry,
+    name: &str,
+    args: Value,
+    cancel: &watch::Receiver<bool>,
+) -> Result<Value> {
     if !TOOLS
         .iter()
         .any(|t| t["name"] == name && valid(&args, &t["inputSchema"]))
@@ -23,10 +28,13 @@ async fn call(reg: &Registry, name: &str, args: Value) -> Result<Value> {
             std::path::Path::new(args["cwd"].as_str().unwrap_or_default()),
         )?)?),
         "agents" => Ok(Value::Array(reg.agents()?.into_values().collect())),
+        "history" | "delegate" => {
+            crate::delegate::delegate(&reg.agents()?, &args, name == "history", cancel).await
+        }
         _ => Ok(json!({"error":"invalid_arguments"})),
     }
 }
-async fn respond(reg: &Registry, request: &Value) -> Value {
+async fn respond(reg: &Registry, request: &Value, cancel: &watch::Receiver<bool>) -> Value {
     let params = &request["params"];
     let version = match params["protocolVersion"].as_str() {
         Some(v @ ("2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25")) => v,
@@ -44,7 +52,13 @@ async fn respond(reg: &Registry, request: &Value) -> Value {
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let Ok(value) = call(reg, params["name"].as_str().unwrap_or_default(), args).await
+            let Ok(value) = call(
+                reg,
+                params["name"].as_str().unwrap_or_default(),
+                args,
+                cancel,
+            )
+            .await
             else {
                 response["error"] =
                     json!({"code":-32603,"message":"Connector error; check settings and storage"});
@@ -76,7 +90,7 @@ pub async fn serve(reg: &Registry) -> Result<()> {
                     let (tx,rx)=watch::channel(false);
                     active.insert(key.clone(),tx);
                     tasks.push(async move{
-                        let result=respond(reg,&req).await;
+                        let result=respond(reg,&req,&rx).await;
                         (key,result,rx)
                     });
                 }else if req["method"]=="notifications/cancelled" && let Some(tx)=active.get(&req["params"]["requestId"].to_string()){

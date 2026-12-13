@@ -1,0 +1,447 @@
+use crate::{Value, delegate::Turn, json};
+use nix::{
+    sys::signal::{Signal, kill},
+    unistd::Pid,
+};
+use std::{io, process::Stdio, time::Duration};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{Child, ChildStdin, ChildStdout, Command},
+    time::{timeout, timeout_at},
+};
+
+pub enum Failure {
+    Rejected,
+    Unsupported,
+    Session,
+    Lost,
+    Expired(&'static str),
+    Storage,
+}
+type Result<T> = std::result::Result<T, Failure>;
+
+fn matches(params: &Value, session: Option<&str>) -> bool {
+    session.is_some_and(|s| !s.is_empty() && params["sessionId"] == s)
+}
+fn permission(params: &Value, session: Option<&str>, allow: bool) -> Value {
+    let allow = allow
+        && matches(params, session)
+        && params["toolCall"]["toolCallId"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty());
+    if let Some(options) = params["options"]
+        .as_array()
+        .filter(|a| a.iter().all(Value::is_object))
+    {
+        for kind in ["allow_once", "reject_once"] {
+            if kind == "allow_once" && !allow {
+                continue;
+            }
+            for choice in options {
+                let id = &choice["optionId"];
+                if choice["kind"] == kind
+                    && id.as_str().is_some_and(|s| !s.is_empty())
+                    && options.iter().filter(|v| v["optionId"] == *id).count() == 1
+                {
+                    return json!({"outcome":"selected","optionId":id});
+                }
+            }
+        }
+    }
+    json!({"outcome":"cancelled"})
+}
+
+#[derive(Default)]
+struct Selection {
+    option: Option<String>,
+    models: Vec<Value>,
+}
+impl Selection {
+    fn apply(&mut self, info: &Value) {
+        let options = info["configOptions"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let mut reports = vec![];
+        for o in options {
+            if o["category"] == "model" || o["id"] == "model" {
+                self.option = o["id"].as_str().map(str::to_owned);
+                if !o["currentValue"].is_null() && o["currentValue"] != "" {
+                    reports.push(o["currentValue"].clone())
+                }
+            }
+        }
+        let current = &info["models"]["currentModelId"];
+        // Antigravity reports the same choice as a model plus level and as a single ID.
+        let levels: Vec<_> = options
+            .iter()
+            .filter(|o| o["id"] == "thought_level")
+            .map(|o| &o["currentValue"])
+            .collect();
+        if current == "gemini-4-neon-high"
+            && levels.len() == 1
+            && levels[0] == "high"
+            && options
+                .iter()
+                .any(|o| o["id"] == "model" && o["currentValue"] == "gemini-4-neon")
+            && reports.iter().all(|m| m == "gemini-4-neon")
+        {
+            self.models = vec![json!("gemini-4-neon"), current.clone()];
+            return;
+        }
+        if !current.is_null() && current != "" {
+            reports.push(current.clone())
+        }
+        if let Some(first) = reports.first() {
+            self.models = if reports.iter().all(|v| v == first) {
+                vec![first.clone()]
+            } else {
+                vec![Value::Null]
+            };
+        }
+    }
+    fn check(&self, model: &Value) -> &'static str {
+        if self.models.is_empty() {
+            "unverified"
+        } else if self.models.contains(model) {
+            "matched"
+        } else {
+            "mismatch"
+        }
+    }
+}
+
+pub struct Agent {
+    child: Child,
+    input: ChildStdin,
+    lines: Lines<BufReader<ChildStdout>>,
+    seq: u64,
+    session: Option<String>,
+    allow: bool,
+    selection: Selection,
+    messages: Vec<Value>,
+    pub sent: bool,
+    stopped: bool,
+}
+fn confirmed(result: &Value) -> bool {
+    matches!(
+        result["stopReason"].as_str(),
+        Some("cancelled" | "end_turn" | "max_tokens" | "max_turn_requests" | "refusal")
+    )
+}
+impl Agent {
+    pub fn launch(profile: &Value, cwd: &str) -> io::Result<Self> {
+        let mut child = Command::new(profile["command"].as_str().unwrap_or_default())
+            .args(
+                profile["args"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str),
+            )
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let input = child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("Missing agent stdin"))?;
+        let output = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("Missing agent stdout"))?;
+        Ok(Self {
+            child,
+            input,
+            lines: BufReader::new(output).lines(),
+            seq: 0,
+            session: None,
+            allow: profile["permission"] == "allow",
+            selection: Selection::default(),
+            messages: vec![],
+            sent: false,
+            stopped: false,
+        })
+    }
+    async fn write(&mut self, mut packet: Value) -> Result<()> {
+        packet["jsonrpc"] = json!("2.0");
+        self.input
+            .write_all(format!("{packet}\n").as_bytes())
+            .await
+            .map_err(|_| Failure::Lost)
+    }
+    async fn read(&mut self) -> Result<Value> {
+        tokio::task::yield_now().await;
+        let line = self
+            .lines
+            .next_line()
+            .await
+            .ok()
+            .flatten()
+            .ok_or(Failure::Lost)?;
+        serde_json::from_str(&line).map_err(|_| Failure::Lost)
+    }
+    fn incoming(&mut self, p: &Value, turn: Option<&mut Turn<'_>>) -> Result<Option<Value>> {
+        let params = &p["params"];
+        let scoped = matches(params, self.session.as_deref());
+        if p["method"] == "session/request_permission" {
+            if scoped && let Some(t) = turn {
+                t.observe_permission(&p["id"], self.sent)?
+            }
+            let choice = permission(params, self.session.as_deref(), self.allow);
+            return Ok(Some(json!({"id":p["id"],"result":{"outcome":choice}})));
+        }
+        if p.get("id").is_some() {
+            return Ok(Some(
+                json!({"id":p["id"],"error":{"code":-32601,"message":"Unsupported"}}),
+            ));
+        }
+        if scoped && p["method"] == "session/update" {
+            let update = &params["update"];
+            if self.sent
+                && let Some(t) = turn
+            {
+                t.observe_update(update)?
+            }
+            match update["sessionUpdate"].as_str() {
+                Some(kind @ ("agent_message_chunk" | "user_message_chunk"))
+                    if update["content"]["type"] == "text" =>
+                {
+                    let role = if kind == "agent_message_chunk" {
+                        "agent"
+                    } else {
+                        "user"
+                    };
+                    self.messages
+                        .push(json!({"role":role,"text":update["content"]["text"]}));
+                }
+                Some("config_option_update") => self.selection.apply(update),
+                _ => (),
+            }
+        }
+        Ok(None)
+    }
+    async fn rpc(&mut self, turn: &mut Turn<'_>, method: &str, params: Value) -> Result<Value> {
+        self.seq += 1;
+        let packet = json!({"jsonrpc":"2.0","id":self.seq,"method":method,"params":params});
+        let payload = format!("{packet}\n");
+        let (deadline, reason) = turn.deadline()?;
+        timeout_at(deadline, self.input.write_all(payload.as_bytes()))
+            .await
+            .map_err(|_| Failure::Expired(reason))?
+            .map_err(|_| Failure::Lost)?;
+        if method == "session/prompt" {
+            self.sent = true
+        }
+        loop {
+            let (deadline, reason) = turn.deadline()?;
+            let packet = timeout_at(deadline, self.read())
+                .await
+                .map_err(|_| Failure::Expired(reason))??;
+            if packet.get("method").is_some() {
+                if let Some(reply) = self.incoming(&packet, Some(turn))? {
+                    let (deadline, reason) = turn.deadline()?;
+                    timeout_at(deadline, self.write(reply))
+                        .await
+                        .map_err(|_| Failure::Expired(reason))??;
+                }
+            } else if packet["id"] == self.seq {
+                if packet.get("error").is_some() {
+                    return Err(Failure::Rejected);
+                }
+                return packet.get("result").cloned().ok_or(Failure::Lost);
+            }
+        }
+    }
+    async fn open(&mut self, t: &mut Turn<'_>) -> Result<()> {
+        let info = self
+            .rpc(
+                t,
+                "initialize",
+                json!({"protocolVersion":1,"clientCapabilities":{}}),
+            )
+            .await?;
+        if info["protocolVersion"] != 1 {
+            return Err(Failure::Rejected);
+        }
+        let cwd = t.row["cwd"].clone();
+        let opened = if let Some(old) = t.old {
+            if info["agentCapabilities"]["loadSession"] != true {
+                return Err(Failure::Unsupported);
+            }
+            self.session = old["session"].as_str().map(str::to_owned);
+            let opened = self
+                .rpc(
+                    t,
+                    "session/load",
+                    json!({"cwd":cwd,"sessionId":self.session,"mcpServers":[]}),
+                )
+                .await
+                .map_err(session_error)?;
+            if opened
+                .get("sessionId")
+                .is_some_and(|id| id != &old["session"])
+            {
+                return Err(Failure::Session);
+            }
+            opened
+        } else {
+            let opened = self
+                .rpc(t, "session/new", json!({"cwd":cwd,"mcpServers":[]}))
+                .await
+                .map_err(session_error)?;
+            self.session = opened["sessionId"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            if self.session.is_none() {
+                return Err(Failure::Session);
+            }
+            opened
+        };
+        self.selection.apply(&opened);
+        Ok(())
+    }
+    async fn switch(&mut self, t: &mut Turn<'_>, model: &Value) -> Result<()> {
+        self.selection.models.clear();
+        let result = if let Some(option) = &self.selection.option {
+            self.rpc(
+                t,
+                "session/set_config_option",
+                json!({"sessionId":self.session,"configId":option,"value":model}),
+            )
+            .await?
+        } else {
+            self.rpc(
+                t,
+                "session/set_model",
+                json!({"sessionId":self.session,"modelId":model}),
+            )
+            .await?
+        };
+        self.selection.apply(&result);
+        Ok(())
+    }
+    pub async fn exchange(
+        &mut self,
+        t: &mut Turn<'_>,
+        entry: &Value,
+        job: &Value,
+    ) -> Result<Value> {
+        self.open(t).await?;
+        if t.history
+            && let Some(old) = t.old
+        {
+            return Ok(
+                json!({"status":"loaded","messages":self.messages,"work_status":old["status"]}),
+            );
+        }
+        let model = &entry["model"];
+        let mut require = false;
+        if t.old.is_some_and(|old| old["model"] != *model) {
+            require = self.selection.check(model) == "mismatch";
+            match self.switch(t, model).await {
+                Err(Failure::Rejected) => return Ok(json!({"status":"model_switch_failed"})),
+                other => other?,
+            }
+        }
+        let check = self.selection.check(model);
+        t.row["model_check"] = json!(check);
+        if check == "mismatch"
+            || check == "unverified" && (require || entry["allow_unverified"] != true)
+        {
+            return Ok(json!({"status":format!("model_{check}")}));
+        }
+        t.row["session"] = json!(self.session);
+        t.row["status"] = json!("running");
+        t.persist(true)?;
+        self.messages.clear();
+        let result = self
+            .rpc(
+                t,
+                "session/prompt",
+                json!({"sessionId":self.session,"prompt":[{"type":"text","text":job["prompt"]}]}),
+            )
+            .await?;
+        self.stopped = confirmed(&result);
+        t.deadline()?;
+        Ok(match result["stopReason"].as_str().ok_or(Failure::Lost)? {
+            "cancelled" => json!({"status":"cancelled"}),
+            "end_turn" => {
+                let answer: String = self
+                    .messages
+                    .iter()
+                    .filter(|m| m["role"] == "agent")
+                    .filter_map(|m| m["text"].as_str())
+                    .collect();
+                if answer.is_empty() {
+                    json!({"status":"no_answer"})
+                } else {
+                    json!({"status":"answered","answer":answer})
+                }
+            }
+            reason => {
+                json!({"status":"incomplete","reason":if self.stopped{reason}else{"unknown"}})
+            }
+        })
+    }
+    async fn request_stop(&mut self) -> Result<bool> {
+        self.write(json!({"method":"session/cancel","params":{"sessionId":self.session}}))
+            .await?;
+        loop {
+            let p = self.read().await?;
+            if p.get("method").is_some() {
+                if let Some(reply) = self.incoming(&p, None)? {
+                    self.write(reply).await?
+                }
+            } else if p["id"] == self.seq {
+                return Ok(confirmed(&p["result"]));
+            }
+        }
+    }
+    pub async fn cancel(&mut self) -> bool {
+        self.stopped
+            || self.sent
+                && matches!(
+                    timeout(Duration::from_secs(1), self.request_stop()).await,
+                    Ok(Ok(true))
+                )
+    }
+    pub async fn close(&mut self) {
+        if let Some(id) = self.child.id() {
+            let _ = kill(Pid::from_raw(id as i32), Signal::SIGTERM);
+        }
+        let _ = self.input.shutdown().await;
+        if timeout(Duration::from_millis(500), self.child.wait())
+            .await
+            .is_err()
+        {
+            let _ = self.child.start_kill();
+        }
+    }
+}
+
+fn session_error(error: Failure) -> Failure {
+    if matches!(error, Failure::Rejected) {
+        Failure::Session
+    } else {
+        error
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn malformed_tool_ids_never_authorize() {
+        for id in [json!(1), json!(["tool"])] {
+            let request = json!({"sessionId":"s","toolCall":{"toolCallId":id},"options":[{"optionId":"yes","kind":"allow_once"}]});
+            assert_eq!(
+                permission(&request, Some("s"), true),
+                json!({"outcome":"cancelled"})
+            );
+        }
+    }
+}

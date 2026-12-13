@@ -329,6 +329,17 @@ class Recovery(Sandbox):
         self.assertEqual(self.user("consultations", cwd=self.cwd), [aged])
         self.assertEqual(active["attempt"]["status"], "starting")
 
+    def test_history_reports_unresolved_attempt(self):
+        self.add("a")
+        key = self.submit(job("a"))[0]["id"]
+        path = self.root / ".local/share/agentic-connector" / f"{key}.json"
+        row = json.loads(path.read_bytes())
+        row["attempt"] = dict(row, status="unknown")
+        path.write_text(json.dumps(row))
+        history = self.user("history", cwd=self.cwd, id=key)
+        self.assertEqual(history["work_status"], "unknown")
+        self.assertEqual(history["messages"][0]["text"], "task-a")
+
     def test_failed_resume_attempt_extends_retention(self):
         original = self.aged_consultation()
         (self.work / "session-a").unlink()

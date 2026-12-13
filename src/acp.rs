@@ -343,9 +343,12 @@ impl Agent {
         if t.history
             && let Some(old) = t.old
         {
-            return Ok(
-                json!({"status":"loaded","messages":self.messages,"work_status":old["status"]}),
-            );
+            let status = if crate::records::unresolved(old).is_some() {
+                json!("unknown")
+            } else {
+                old["status"].clone()
+            };
+            return Ok(json!({"status":"loaded","messages":self.messages,"work_status":status}));
         }
         let model = &entry["model"];
         let mut require = false;

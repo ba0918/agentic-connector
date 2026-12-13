@@ -1,6 +1,7 @@
 use crate::{
     NAME, Value, json,
-    registry::{Registry, TOOLS, valid},
+    registry::Registry,
+    tools::{TOOLS, valid},
 };
 use anyhow::Result;
 use futures_util::{StreamExt, stream::FuturesUnordered};

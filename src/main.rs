@@ -8,6 +8,7 @@ mod registry;
 mod server;
 mod setup;
 mod storage;
+mod tools;
 
 use anyhow::Result;
 use clap::{CommandFactory, Parser, ValueEnum};

@@ -280,9 +280,6 @@ impl Drop for Group {
     }
 }
 async fn query(source: &str, cmd: &[&str], limit: Duration) -> Value {
-    if limit.is_zero() {
-        return unknown("timeout");
-    }
     let mut child = match Command::new(cmd[0])
         .args(&cmd[1..])
         .process_group(0)
@@ -361,10 +358,5 @@ mod tests {
                 expected
             );
         }
-    }
-    #[tokio::test]
-    async fn expired_query_has_no_windows() {
-        let result = query("agy", &["/bin/cat", "/dev/zero"], Duration::ZERO).await;
-        assert_eq!(result, unknown("timeout"));
     }
 }

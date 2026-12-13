@@ -44,7 +44,8 @@ fn pinned(file: &File) -> PathBuf {
 }
 
 type Identity = (u64, u64);
-type Index = BTreeMap<PathBuf, Identity>;
+// Directory identity, main bytes, and scratch bytes reserved before a write.
+type Index = BTreeMap<PathBuf, (Identity, u64, u64)>;
 
 fn archive_path(path: &Path) -> bool {
     path.is_absolute()
@@ -73,9 +74,22 @@ fn read_index(path: &Path) -> Result<Index> {
             && info.len() <= TEMP,
         "Unsafe archive index"
     );
-    let index: Index = serde_json::from_slice(&fs::read(pinned(&file))?)?;
+    let data = fs::read(pinned(&file))?;
+    let index: Index = match serde_json::from_slice(&data) {
+        Ok(index) => index,
+        Err(_) => {
+            // An identity-only index can be upgraded once every size is known.
+            let previous: BTreeMap<PathBuf, Identity> = serde_json::from_slice(&data)?;
+            previous
+                .into_iter()
+                .map(|(path, id)| (path, (id, u64::MAX, 0)))
+                .collect()
+        }
+    };
     ensure!(
-        index.keys().all(|path| archive_path(path)),
+        index.iter().all(|(path, (_, size, tmp))| archive_path(path)
+            && (*size <= LIMIT || *size == u64::MAX)
+            && *tmp <= TEMP),
         "Invalid archive location"
     );
     Ok(index)
@@ -86,13 +100,18 @@ pub(super) fn identity(file: &File) -> Result<Identity> {
     Ok((info.dev(), info.ino()))
 }
 
-fn private(path: &Path) -> Result<(PathBuf, File)> {
-    DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+fn private(path: &Path, expected: Option<Identity>) -> Result<(PathBuf, File)> {
+    if expected.is_none() {
+        DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+    }
     let file = open_directory(path)?;
     let info = file.metadata()?;
     let canonical = pinned(&file).canonicalize()?;
     ensure!(
-        archive_path(&canonical) && info.is_dir() && info.uid() == Uid::effective().as_raw(),
+        archive_path(&canonical)
+            && info.is_dir()
+            && info.uid() == Uid::effective().as_raw()
+            && expected.is_none_or(|id| id == (info.dev(), info.ino())),
         "Unsafe archive"
     );
     if info.mode() & 0o077 != 0 {
@@ -153,6 +172,9 @@ impl Entry {
 pub struct Store {
     _lock: File,
     _roots: Vec<File>,
+    index: Index,
+    indexed: BTreeMap<PathBuf, PathBuf>,
+    temporary: u64,
     pub root: PathBuf,
     pub entries: Vec<Entry>,
     pub used: u64,
@@ -170,26 +192,38 @@ impl Store {
     fn scan(writing: bool) -> Result<Self> {
         // HOME and XDG_DATA_HOME may both vary between clients.
         let user = User::from_uid(Uid::effective())?.context("No account directory")?;
-        let (hub, lock) = private(&user.dir.join(".local/share").join(NAME).join("activity"))?;
-        acquire(&lock, Duration::from_millis(100))?;
-        let (root, current) = private(
-            &storage::xdg("XDG_DATA_HOME", ".local/share")?
-                .join(NAME)
-                .join("activity"),
+        let (hub, lock) = private(
+            &user.dir.join(".local/share").join(NAME).join("activity"),
+            None,
         )?;
+        acquire(&lock, Duration::from_millis(100))?;
         let index = pinned(&lock).join(".stores");
         let mut paths = read_index(&index)?;
         let prior = paths.clone();
-        paths.insert(hub.clone(), identity(&lock)?);
-        paths.insert(root.clone(), identity(&current)?);
+        let requested = storage::xdg("XDG_DATA_HOME", ".local/share")?
+            .join(NAME)
+            .join("activity");
+        let lookup = requested
+            .canonicalize()
+            .unwrap_or_else(|_| requested.clone());
+        let expected = paths
+            .get(&lookup)
+            .filter(|(_, size, tmp)| *size > 0 || *tmp > 0)
+            .map(|(id, _, _)| *id);
+        let (root, current) = private(&requested, expected)?;
+        paths.insert(hub.clone(), (identity(&lock)?, 0, 0));
+        paths.insert(root.clone(), (identity(&current)?, 0, 0));
         let mut store = Self {
             _lock: lock,
             root: pinned(&current),
             _roots: vec![current],
+            index: Index::new(),
+            indexed: BTreeMap::new(),
+            temporary: 0,
             entries: vec![],
             used: 0,
         };
-        for (path, expected) in paths.clone() {
+        for (path, (expected, reserved, scratch)) in paths {
             // Count and delete relative to the same verified inode, even if
             // another user replaces a writable ancestor during this scan.
             let base = if path == root {
@@ -210,10 +244,12 @@ impl Store {
                     Err(e)
                         if matches!(
                             e.kind(),
-                            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                            std::io::ErrorKind::NotFound
+                                | std::io::ErrorKind::NotADirectory
+                                | std::io::ErrorKind::PermissionDenied
                         ) =>
                     {
-                        paths.remove(&path);
+                        store.offline(path, expected, reserved, scratch)?;
                         continue;
                     }
                     Err(e) => return Err(e.into()),
@@ -225,7 +261,7 @@ impl Store {
                     || expected != actual
                     || base.canonicalize()? != path
                 {
-                    paths.remove(&path);
+                    store.offline(path, expected, reserved, scratch)?;
                     continue;
                 }
                 // A permission change is not a replacement. Repair this
@@ -236,10 +272,9 @@ impl Store {
                 store._roots.push(file);
                 base
             };
-            let mut empty = true;
+            let before = store.used;
             for item in fs::read_dir(&base)? {
                 let item = item?;
-                empty = false;
                 let kind = item.file_type()?;
                 if kind.is_dir() && crate::records::valid_id(&item.file_name().to_string_lossy()) {
                     let entry = Entry::inspect(item.path())?;
@@ -252,18 +287,90 @@ impl Store {
                     store.used += item.metadata()?.len();
                 }
             }
-            if empty && path != hub && !(writing && path == root) {
-                paths.remove(&path);
+            let bytes = store.used - before;
+            if path != hub && (bytes > 0 || writing && path == root) {
+                store.indexed.insert(base, path.clone());
+                store.index.insert(path, (expected, bytes, 0));
             }
         }
         store
             .entries
             .sort_by(|a, b| a.updated.total_cmp(&b.updated));
         store.expire(records::now())?;
-        if writing && paths != prior {
-            store.replace(&index, &serde_json::to_vec(&paths)?)?;
+        if store.index != prior {
+            let old = if index.try_exists()? {
+                index.metadata()?.len()
+            } else {
+                0
+            };
+            let size = store.encoded_index()?.len() as u64;
+            store.room(size.saturating_sub(old), &hub)?;
+            store.checkpoint()?;
+            store.used = store.used + size - old;
         }
         Ok(store)
+    }
+
+    fn offline(&mut self, path: PathBuf, id: Identity, bytes: u64, tmp: u64) -> Result<()> {
+        ensure!(bytes <= LIMIT, "Unavailable archive has no known size");
+        if bytes > 0 || tmp > 0 {
+            self.used = self
+                .used
+                .checked_add(bytes)
+                .context("Invalid archive size")?;
+            self.temporary = self
+                .temporary
+                .checked_add(tmp)
+                .context("Invalid temporary size")?;
+            ensure!(self.temporary <= TEMP, "Invalid temporary size");
+            self.index.insert(path, (id, bytes, tmp));
+        }
+        Ok(())
+    }
+
+    fn encoded_index(&self) -> Result<Vec<u8>> {
+        // Changes to a reservation must never grow the index at the limit.
+        let mut data = serde_json::to_vec(&self.index)?;
+        let padding = self
+            .index
+            .values()
+            .map(|(_, bytes, tmp)| {
+                let width = LIMIT.to_string().len() + TEMP.to_string().len();
+                width.saturating_sub(bytes.to_string().len() + tmp.to_string().len())
+            })
+            .sum::<usize>();
+        data.resize(data.len() + padding, b' ');
+        ensure!(
+            data.len() as u64 <= TEMP - self.temporary,
+            "Temporary storage full"
+        );
+        Ok(data)
+    }
+
+    fn checkpoint(&self) -> Result<()> {
+        atomic(&pinned(&self._lock).join(".stores"), &self.encoded_index()?)
+    }
+
+    fn charge(&mut self, base: &Path, subtract: u64, add: u64, scratch: u64) -> Result<()> {
+        if let Some(path) = self.indexed.get(base) {
+            let (_, size, tmp) = self.index.get_mut(path).context("Unknown archive")?;
+            *size = size.checked_sub(subtract).context("Invalid reservation")? + add;
+            *tmp = scratch;
+        }
+        Ok(())
+    }
+
+    fn reserve(&mut self, parent: &Path, growth: u64, scratch: u64) -> Result<()> {
+        ensure!(scratch <= TEMP - self.temporary, "Temporary storage full");
+        let before = self.used;
+        self.room(growth, parent)?;
+        let base = parent.parent().context("Invalid archive")?;
+        self.charge(base, 0, growth, scratch)?;
+        if self.used != before || self.indexed.contains_key(base) {
+            self.checkpoint()?;
+        }
+        self.used += growth;
+        Ok(())
     }
 
     fn expire(&mut self, now: f64) -> Result<()> {
@@ -280,7 +387,13 @@ impl Store {
 
     fn remove(&mut self, i: usize) -> Result<()> {
         let entry = self.entries.remove(i);
-        fs::remove_dir_all(entry.dir)?;
+        fs::remove_dir_all(&entry.dir)?;
+        self.charge(
+            entry.dir.parent().context("Invalid entry")?,
+            entry.size,
+            0,
+            0,
+        )?;
         self.used -= entry.size;
         Ok(())
     }
@@ -297,9 +410,8 @@ impl Store {
     }
 
     pub fn usage(&self) -> Value {
-        // Scan removes abandoned temporary files while excluding all writers.
         json!({"count":self.local().count(),"used":self.used,"limit":LIMIT,
-            "temporary":0,"temporary_limit":TEMP,"days":DAYS})
+            "temporary":self.temporary,"temporary_limit":TEMP,"days":DAYS})
     }
 
     pub fn prune(&mut self, id: Option<&str>, cwd: Option<&str>, apply: bool) -> Result<Value> {
@@ -328,6 +440,9 @@ impl Store {
                 }
             }
         }
+        if deleted > 0 && self.indexed.contains_key(&self.root) {
+            self.checkpoint()?;
+        }
         Ok(json!({"matched":matched,"running":running,"deleted":deleted}))
     }
 
@@ -351,34 +466,44 @@ impl Store {
             0
         };
         let size = data.len() as u64;
-        ensure!(size <= TEMP, "Archive update too large");
-        self.room(size.saturating_sub(old), parent)?;
-        let tmp = parent.join(".tmp");
-        let mut file = File::options()
-            .create_new(true)
-            .mode(0o600)
-            .write(true)
-            .open(&tmp)?;
-        file.write_all(data)?;
-        fs::rename(tmp, path)?;
-        self.used = self.used + size - old;
+        self.reserve(parent, size.saturating_sub(old), size)?;
+        atomic(path, data)?;
+        let shrink = old.saturating_sub(size);
+        self.used -= shrink;
+        if self.indexed.contains_key(&self.root) {
+            let root = self.root.clone();
+            self.charge(&root, shrink, 0, 0)?;
+            self.checkpoint()?;
+        }
         Ok(())
     }
 
     pub fn append(&mut self, path: &Path, text: &str) -> Result<()> {
         let parent = path.parent().context("Invalid archive path")?;
         let size = text.len() as u64;
-        self.room(size, parent)?;
+        self.reserve(parent, size, 0)?;
         let mut file = File::options()
             .create(true)
             .mode(0o600)
             .append(true)
             .open(path)?;
-        // A partial write also consumes space for the rest of this batch.
-        self.used += size;
         file.write_all(text.as_bytes())?;
         Ok(())
     }
+}
+
+fn atomic(path: &Path, data: &[u8]) -> Result<()> {
+    let tmp = path.with_file_name(".tmp");
+    let mut file = File::options()
+        .create_new(true)
+        .mode(0o600)
+        .write(true)
+        .open(&tmp)?;
+    if let Err(e) = file.write_all(data).and_then(|()| fs::rename(&tmp, path)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -427,6 +552,9 @@ mod tests {
         let mut store = Store {
             _lock: File::open(root.path()).unwrap(),
             _roots: vec![],
+            index: Index::new(),
+            indexed: BTreeMap::new(),
+            temporary: 0,
             root: root.path().to_owned(),
             entries: vec![],
             used: 0,

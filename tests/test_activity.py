@@ -44,6 +44,31 @@ class Activity(Sandbox):
         self.assertIn("activity_id", client("delegate", **args)[0])
         self.assertGreaterEqual(json.loads(self.run_cli("storage"))["used"], len(text))
 
+    def test_offline_and_replaced_store_reserve_bytes_until_restoration_and_prune(self):
+        text = "x" * 200000
+        first, = self.batch([dict(job("a"), prompt=text)])
+        offline = self.root / "offline"
+        self.store.rename(offline)
+        self.env["XDG_DATA_HOME"] = str(self.root / "other")
+        client = self.connect()
+        args = dict(cwd=self.cwd, subject="other", jobs=[job("b")])
+        self.assertIn("activity_id", client("delegate", **args)[0])
+        self.assertGreaterEqual(json.loads(self.run_cli("storage"))["used"], len(text))
+        self.store.mkdir(mode=0o755)
+        self.store.chmod(0o755)
+        self.assertIn("activity_id", client("delegate", **args)[0])
+        self.assertGreaterEqual(json.loads(self.run_cli("storage"))["used"], len(text))
+        self.assertEqual(self.store.stat().st_mode & 0o777, 0o755)
+        self.store.rmdir()
+        offline.rename(self.store)
+        used = json.loads(self.run_cli("storage"))["used"]
+        self.assertTrue(len(text) <= used < 2 * len(text))
+        del self.env["XDG_DATA_HOME"]
+        self.run_cli("prune", "--id", first["activity_id"], "--apply")
+        self.store.rename(offline)
+        self.env["XDG_DATA_HOME"] = str(self.root / "other")
+        self.assertLess(json.loads(self.run_cli("storage"))["used"], len(text))
+
     def test_replaced_store_is_not_pruned_from_another_connection(self):
         self.batch([job("a")])
         self.env["XDG_DATA_HOME"] = str(self.root / "other")

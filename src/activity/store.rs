@@ -551,13 +551,22 @@ impl Store {
         };
         let size = data.len() as u64;
         self.reserve(parent, size.saturating_sub(old), size)?;
+        self.commit_reserved(path, data, old)
+    }
+
+    fn commit_reserved(&mut self, path: &Path, data: &[u8], old: u64) -> Result<()> {
         atomic(path, data)?;
-        let shrink = old.saturating_sub(size);
+        let shrink = old.saturating_sub(data.len() as u64);
         self.used -= shrink;
-        if self.indexed.contains_key(&self.root) {
-            let root = self.root.clone();
-            self.charge(&root, shrink, 0, 0)?;
-            self.checkpoint()?;
+        // Rename committed the round or conclusion. If releasing space fails,
+        // the pre-write reservation remains safe until the next scan.
+        if let Some(path) = self.indexed.get(&self.root)
+            && let Some((_, bytes, scratch)) = self.index.get_mut(path)
+            && let Some(remaining) = bytes.checked_sub(shrink)
+        {
+            *bytes = remaining;
+            *scratch = 0;
+            let _ = self.checkpoint();
         }
         Ok(())
     }
@@ -593,6 +602,38 @@ fn atomic(path: &Path, data: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_committed_conclusion_survives_failure_to_release_its_reservation() {
+        let hub = tempfile::tempdir().unwrap();
+        let archive = tempfile::tempdir().unwrap();
+        let root = archive.path().join(NAME).join("activity");
+        let dir = root.join("discussion");
+        fs::create_dir_all(&dir).unwrap();
+        let id = identity(&File::open(&root).unwrap()).unwrap();
+        let mut store = Store {
+            _lock: File::open(hub.path()).unwrap(),
+            _roots: vec![],
+            index: Index::from([(root.clone(), (id, 0, 0))]),
+            indexed: BTreeMap::from([(root.clone(), root.clone())]),
+            temporary: 0,
+            root: root.clone(),
+            entries: vec![],
+            used: 0,
+        };
+        let data = br#"{"conclusion":"recorded","text":"done"}"#;
+        let size = data.len() as u64;
+        store.reserve(&dir, size, size).unwrap();
+        fs::set_permissions(hub.path(), Permissions::from_mode(0o500)).unwrap();
+        let result = store.commit_reserved(&dir.join("meta"), data, 0);
+        fs::set_permissions(hub.path(), Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(super::super::load(&dir).unwrap()["text"], "done");
+        assert_eq!(
+            read_index(&hub.path().join(".stores")).unwrap()[&root],
+            (id, size, size)
+        );
+        result.unwrap();
+    }
 
     #[test]
     fn resume_between_listing_and_reading_does_not_report_a_gap() {

@@ -32,6 +32,8 @@ jobs:
           sha256: 81d651c94870c76e34958b41ddf9b8ff5fa7aec0bd0a496b2c141c1d1cb75640
           install_args: --locked hk actionlint zizmor
           cache: false
+      - name: Install the pinned Rust toolchain before parallel checks
+        run: rustup toolchain install --no-self-update
       - name: Run repository checks
         run: mise x -- hk check --all --github-annotations
       - name: Test the workspace

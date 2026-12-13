@@ -91,7 +91,7 @@ impl Registry {
         }
         Ok(entries)
     }
-    pub fn register(&self, mut item: Value) -> Result<Value> {
+    pub async fn register(&self, mut item: Value) -> Result<Value> {
         let scope = if item["scope"] == "project" {
             let Some(scope) = &self.project else {
                 return Ok(json!({"error":"project_required"}));
@@ -102,7 +102,7 @@ impl Registry {
         };
         let update = item.as_object_mut().and_then(|o| o.remove("update")) == Some(json!(true));
         let name = item["name"].as_str().context("Missing name")?.to_owned();
-        let _lock = storage::lock(&self.path)?;
+        let _lock = storage::lock_async(&self.path).await?;
         let mut data = self.read()?;
         let status = match data[scope].get(&name) {
             Some(old) if equivalent(old, &item) => return Ok(json!("unchanged")),

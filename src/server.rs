@@ -48,7 +48,14 @@ async fn call(
         return Ok(json!({"error":"invalid_arguments"}));
     }
     match name {
-        "register" => reg.register(args),
+        "register" => {
+            let mut rx = cancel.clone();
+            tokio::select! {
+                biased;
+                _=rx.wait_for(|v|*v)=>Ok(Value::Null),
+                result=reg.register(args)=>result,
+            }
+        }
         "quota" => {
             let agents = reg.agents()?;
             let mut rx = cancel.clone();

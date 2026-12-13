@@ -1,5 +1,6 @@
 """MCP cancellation and disconnect. Controlled clock cases live in the Rust tests."""
 import json
+import fcntl
 import os
 import signal
 import select
@@ -9,6 +10,22 @@ from test_delegate import job, PEER
 
 
 class Interrupt(Sandbox):
+    def test_registry_lock_wait_does_not_block_disconnect(self):
+        process = self.waiting({"a": "respond"})
+        lock = self.root / ".config/agentic-connector/agents.toml.lock"
+        with lock.open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            request = dict(jsonrpc="2.0", id=3, method="tools/call",
+                           params=dict(name="register", arguments=registration("b")))
+            print(json.dumps(request), json.dumps(dict(jsonrpc="2.0", id=4, method="ping")),
+                  sep="\n", file=process.stdin, flush=True)
+            self.assertTrue(select.select([process.stdout], [], [], 3)[0])
+            self.assertEqual(json.loads(process.stdout.readline())["id"], 4)
+            process.stdin.close()
+            process.wait(3)
+        self.assertEqual([a["name"] for a in self.connect()("agents")], ["a"])
+        self.assertTrue((self.work / "cancel-a").exists())
+
     def test_progress_storage_failure_requests_stop(self):
         self.env["XDG_DATA_HOME"] = str(self.work)
         client = self.connect()

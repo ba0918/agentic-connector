@@ -30,13 +30,30 @@ fn lock_path(path: &Path) -> io::Result<PathBuf> {
     Ok(name.into())
 }
 
-pub fn lock(path: &Path) -> io::Result<File> {
-    let file = File::options()
+fn open_lock(path: &Path) -> io::Result<File> {
+    File::options()
         .append(true)
         .create(true)
-        .open(lock_path(path)?)?;
+        .open(lock_path(path)?)
+}
+
+pub fn lock(path: &Path) -> io::Result<File> {
+    let file = open_lock(path)?;
     file.lock()?;
     Ok(file)
+}
+
+pub async fn lock_async(path: &Path) -> io::Result<File> {
+    let file = open_lock(path)?;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::Error(e)) => return Err(e),
+            Err(fs::TryLockError::WouldBlock) => {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }
+    }
 }
 
 pub struct RecordLock<'a> {

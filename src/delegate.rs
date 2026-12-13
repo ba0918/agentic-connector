@@ -151,7 +151,14 @@ async fn run(
     }
     saved
 }
-fn blocked(old: &Value, row: &Value, job: &Value, history: bool) -> Option<&'static str> {
+fn blocked(
+    old: &Value,
+    row: &Value,
+    job: &Value,
+    history: bool,
+    entry: &Value,
+    profile: &Value,
+) -> Option<&'static str> {
     if !old["session"].as_str().is_some_and(|s| !s.is_empty()) {
         return Some("session_missing");
     }
@@ -161,7 +168,10 @@ fn blocked(old: &Value, row: &Value, job: &Value, history: bool) -> Option<&'sta
     if old["history"] != row["history"] {
         return Some("history_changed");
     }
-    if old["fingerprint"] != row["fingerprint"] && job.get("profile").is_none() {
+    if job.get("profile").is_none()
+        && old["fingerprint"] != row["fingerprint"]
+        && old["fingerprint"] != records::legacy_fingerprint(profile, entry)
+    {
         return Some("profile_changed");
     }
     if !history && job.get("model").unwrap_or(&old["model"]) != &row["model"] {
@@ -220,7 +230,7 @@ async fn execute(
     candidate["fingerprint"] = json!(fingerprint(profile, entry));
     candidate["profile"] = json!(selected);
     if let Some(previous) = &old
-        && let Some(status) = blocked(previous, &candidate, job, history)
+        && let Some(status) = blocked(previous, &candidate, job, history, entry, profile)
     {
         row["status"] = json!(status);
         row["progress"] = unresolved(previous).unwrap_or(previous)["progress"].clone();

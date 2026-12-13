@@ -6,7 +6,7 @@
 
 ## メインに接続する
 
-Linux または WSL で [rustup](https://rustup.rs/) を用意し、このリポジトリのルートで次を実行する。ビルドには Rust 1.89 以上が必要で、標準のツールチェーンは [rust-toolchain.toml](rust-toolchain.toml) で固定している。コネクタの実行に Python は不要。
+Linux または WSL で [rustup](https://rustup.rs/) を用意し、このリポジトリのルートで次を実行する。ビルドには Rust 1.100.1 以上が必要で、標準のツールチェーンは [rust-toolchain.toml](rust-toolchain.toml) で固定している。コネクタの実行に Python は不要。
 
 ```bash
 cargo install --locked --path . --root "$HOME/.local"

@@ -6,7 +6,7 @@ Connect your main agent to multiple local ACP agents through MCP. Send jobs in p
 
 ## Install and connect
 
-On Linux or WSL, install [rustup](https://rustup.rs/) and run these commands from the repository root. The build requires Rust 1.89 or later and uses the toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml). The connector runs without Python.
+On Linux or WSL, install [rustup](https://rustup.rs/) and run these commands from the repository root. The build requires Rust 1.100.1 or later and uses the toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml). The connector runs without Python.
 
 ```bash
 cargo install --locked --path . --root "$HOME/.local"

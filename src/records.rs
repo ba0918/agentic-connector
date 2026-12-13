@@ -69,10 +69,11 @@ pub fn fingerprint(profile: &Value, entry: &Value) -> String {
 fn latest(row: &Value) -> &Value {
     row.get("attempt").unwrap_or(row)
 }
+fn uncertain(work: &Value) -> bool {
+    work["status"] == "unknown" || (work["status"] == "incomplete" && work["reason"] == "unknown")
+}
 pub fn unresolved(row: &Value) -> Option<&Value> {
-    [latest(row), row]
-        .into_iter()
-        .find(|r| r["status"] == "unknown")
+    [latest(row), row].into_iter().find(|r| uncertain(r))
 }
 fn expired(row: &Value, now: f64) -> bool {
     unresolved(row).is_none()
@@ -149,6 +150,15 @@ fn inspect(path: &Path, cwd: &Path) -> io::Result<Option<Value>> {
             fs::remove_file(path)?;
             return Ok(None);
         }
+    }
+    // Present legacy unconfirmed stops consistently without migrating stored bytes.
+    if uncertain(&row) {
+        row["status"] = json!("unknown");
+    }
+    if let Some(attempt) = row.get_mut("attempt")
+        && uncertain(attempt)
+    {
+        attempt["status"] = json!("unknown");
     }
     Ok(Some(row))
 }

@@ -267,7 +267,12 @@ impl Reader {
             self.offset
         };
         self.offset = start.saturating_add_signed(delta).min(end);
-        self.frozen = self.starts.get(self.offset).copied();
+        if self.offset == end {
+            self.frozen = None;
+            self.unread = 0;
+        } else {
+            self.frozen = self.starts.get(self.offset).copied();
+        }
     }
 }
 
@@ -384,7 +389,7 @@ pub fn watch(mut id: Option<String>) -> Result<()> {
                     id = None;
                     reader = Reader::default()
                 }
-                KeyCode::Char('f') => reader = Reader::default(),
+                KeyCode::End | KeyCode::Char('f') => reader = Reader::default(),
                 KeyCode::Up => reader.scroll(-1, available),
                 KeyCode::Down => reader.scroll(1, available),
                 KeyCode::PageUp => reader.scroll(-(available as isize), available),
@@ -465,6 +470,54 @@ mod tests {
         assert!(reader.body.text.contains("**code**"));
         assert!(!reader.body.text.contains('\x1b'));
         assert!(message(&item).contains("**結論**"));
+    }
+
+    #[test]
+    fn scrolling_at_the_bottom_does_not_hide_the_next_round() {
+        for (height, moves) in [(40, &[1][..]), (40, &[-1]), (2, &[-1, 1]), (2, &[-1, 2])] {
+            let mut reader = Reader::default();
+            let mut view = View {
+                row: Value::Null,
+                conclusion: "pending".into(),
+                items: vec![json!({"text":"first\nsecond\nthird","round":1,"updated":1})],
+            };
+            reader.layout(&view, 80);
+            for delta in moves {
+                reader.scroll(*delta, height);
+            }
+            view.items
+                .push(json!({"text":"next round","round":2,"updated":2}));
+            reader.layout(&view, 80);
+            assert!(
+                reader.body.text.ends_with("next round"),
+                "{height} rows, {moves:?}"
+            );
+            assert_eq!(reader.unread, 0);
+        }
+    }
+
+    #[test]
+    fn reading_history_holds_position_until_scrolling_back_to_the_bottom() {
+        let mut reader = Reader::default();
+        let mut view = View {
+            row: Value::Null,
+            conclusion: "pending".into(),
+            items: vec![json!({"text":"first\nsecond\nthird","round":1,"updated":1})],
+        };
+        reader.layout(&view, 80);
+        reader.scroll(-1, 2);
+        view.items
+            .push(json!({"text":"next round","round":2,"updated":2}));
+        reader.layout(&view, 80);
+        assert_eq!(
+            reader.lines(false).nth(reader.offset).as_deref(),
+            Some("first")
+        );
+        assert_eq!(reader.unread, 1);
+        reader.scroll(1, 2);
+        reader.layout(&view, 80);
+        assert!(reader.body.text.ends_with("next round"));
+        assert_eq!(reader.unread, 0);
     }
 
     #[test]

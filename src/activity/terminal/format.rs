@@ -194,7 +194,7 @@ impl Text {
         out.push(state, status(state).bold());
         if paused {
             out.push(&format!(" · {unread} new"), status(state));
-            out.push("  [f] resume", status(state).bold());
+            out.push("  [End/f] resume", status(state).bold());
         }
         if conclusion != "-" {
             out.text.push_str("  │  conclusion: ");

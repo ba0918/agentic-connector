@@ -11,7 +11,7 @@
 x86-64 の Linux または WSL では [mise](https://mise.jdx.dev/) でリリース版をインストールできる。非公開リポジトリの場合は、読み取り権限のあるアカウントで [mise の GitHub 認証](https://mise.jdx.dev/dev-tools/github-tokens.html)を設定する。
 
 ```bash
-mise use -g github:ba0918/agentic-connector@0.1.1
+mise use -g github:ba0918/agentic-connector@0.2.0
 mise x -- agentic-connector --version
 ```
 

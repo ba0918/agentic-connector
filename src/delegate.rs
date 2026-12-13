@@ -132,8 +132,9 @@ async fn execute(
     recorder: Option<crate::activity::Recorder>,
     cancel: watch::Receiver<bool>,
 ) -> io::Result<()> {
-    let path = records::path(row["id"].as_str().unwrap_or_default())?;
-    let _claim = storage::claim(&path, job.get("id").is_none())?;
+    let fresh = job.get("id").is_none();
+    let path = records::path(row["id"].as_str().unwrap_or_default(), fresh)?;
+    let _claim = storage::claim(path.checked()?, fresh)?;
     let old = if job.get("id").is_some() {
         let mut old = records::read(&path)?;
         if old["cwd"] != row["cwd"] {
@@ -276,7 +277,7 @@ mod tests {
         let worker = |name: &'static str, idle: f64, total: f64, flag: &'static str| {
             let profile = json!({"command":"python3","args":["-B",peer,name,flag]});
             let mut row = json!({"cwd":cwd,"status":"starting"});
-            let path = cwd.join(format!("{name}.json"));
+            let path = records::RecordPath::fixture(&cwd.join(format!("{name}.json")));
             let receiver = rx.clone();
             async move {
                 let mut turn = Turn::new(
@@ -359,7 +360,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_load_permission_extends_idle_but_never_total() {
         let dir = tempfile::tempdir_in(".").unwrap();
-        let path = dir.path().join("saved.json");
+        let path = records::RecordPath::fixture(&dir.path().join("saved.json"));
         let old = json!({"session":"original","status":"answered"});
         let mut row = json!({"status":"starting"});
         let mut turn = Turn::new(
@@ -382,7 +383,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn history_expired_before_initialization_preserves_unknown_work() {
         let dir = tempfile::tempdir_in(".").unwrap();
-        let path = dir.path().join("saved.json");
+        let path = records::RecordPath::fixture(&dir.path().join("saved.json"));
         let old = json!({"session":"original","status":"unknown"});
         records::save(&path, &old).unwrap();
         let mut row = json!({"status":"starting","cwd":dir.path()});

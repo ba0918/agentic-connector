@@ -30,14 +30,58 @@ fn expired(row: &Value, now: f64) -> bool {
             .as_f64()
             .is_some_and(|t| t <= now - RETENTION)
 }
-fn root() -> io::Result<PathBuf> {
+fn root(create: bool) -> io::Result<Option<(fs::File, PathBuf)>> {
     let requested = storage::xdg("XDG_DATA_HOME", ".local/share")?.join(NAME);
-    let (_, mut root, tail) = storage::resolve(&requested, true)?;
+    let (file, base, tail) = storage::resolve(&requested, true)?;
+    let mut root = base.clone();
     root.extend(&tail);
     if storage::within(&root, storage::COORDINATOR) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    Ok(root)
+    if !create && !tail.as_os_str().is_empty() {
+        return Ok(None);
+    }
+    let file = storage::create_tail(file, base, &tail)?;
+    if storage::pinned(&file).canonicalize()? != root {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    Ok(Some((file, root)))
+}
+
+pub struct RecordPath {
+    directory: fs::File,
+    location: PathBuf,
+    path: PathBuf,
+}
+
+impl RecordPath {
+    pub fn checked(&self) -> io::Result<&Path> {
+        // A moved store is still a storage outage. Never redirect progress
+        // or the final result to whatever replaced it.
+        if storage::pinned(&self.directory).canonicalize()? != self.location {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        Ok(&self.path)
+    }
+
+    #[cfg(test)]
+    pub fn fixture(path: &Path) -> Self {
+        let location = path.parent().unwrap().canonicalize().unwrap();
+        let directory = fs::File::open(&location).unwrap();
+        let path = storage::pinned(&directory).join(path.file_name().unwrap());
+        Self {
+            directory,
+            location,
+            path,
+        }
+    }
+}
+
+impl std::ops::Deref for RecordPath {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.path
+    }
 }
 pub fn valid_id(id: &str) -> bool {
     id.len() == 32
@@ -45,16 +89,22 @@ pub fn valid_id(id: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
-pub fn path(id: &str) -> io::Result<PathBuf> {
+pub fn path(id: &str, create: bool) -> io::Result<RecordPath> {
     if !valid_id(id) {
         return Err(io::ErrorKind::NotFound.into());
     }
-    Ok(root()?.join(format!("{id}.json")))
+    let (directory, location) = root(create)?.ok_or(io::ErrorKind::NotFound)?;
+    let path = storage::pinned(&directory).join(format!("{id}.json"));
+    Ok(RecordPath {
+        directory,
+        location,
+        path,
+    })
 }
 pub fn delete(id: &str) -> io::Result<&'static str> {
-    let result = path(id).and_then(|p| {
+    let result = path(id, false).and_then(|p| {
         let _lock = storage::claim(&p, false)?;
-        fs::remove_file(&p)
+        fs::remove_file(p.checked()?)
     });
     match result {
         Ok(()) => Ok("deleted"),
@@ -120,9 +170,8 @@ fn inspect(path: &Path, cwd: &Path) -> io::Result<Option<Value>> {
     Ok(Some(row))
 }
 fn visit_current(cwd: &Path, mut visit: impl FnMut(Value)) -> io::Result<()> {
-    let base = root()?;
-    if base.try_exists()? {
-        for file in fs::read_dir(base)? {
+    if let Some((base, _)) = root(false)? {
+        for file in fs::read_dir(storage::pinned(&base))? {
             let p = file?.path();
             if !p.extension().is_some_and(|s| s == "json")
                 || !p.file_stem().and_then(|s| s.to_str()).is_some_and(valid_id)

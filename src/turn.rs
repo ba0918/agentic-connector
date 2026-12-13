@@ -3,7 +3,7 @@ use crate::{
     progress::Progress,
     records::{self, now, unresolved},
 };
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 use tokio::time::Instant;
 
 enum RecordTarget {
@@ -25,7 +25,7 @@ pub struct Turn<'a> {
     pub row: &'a mut Value,
     pub old: Option<&'a Value>,
     pub history: bool,
-    path: &'a Path,
+    path: &'a records::RecordPath,
     start: Instant,
     state: Progress,
 }
@@ -34,7 +34,7 @@ impl<'a> Turn<'a> {
         row: &'a mut Value,
         old: Option<&'a Value>,
         history: bool,
-        path: &'a Path,
+        path: &'a records::RecordPath,
         profile: &Value,
     ) -> Self {
         let seconds = |key: &str| profile[key].as_f64().unwrap_or_default();
@@ -87,18 +87,19 @@ impl<'a> Turn<'a> {
             return Ok(());
         }
         self.row["time"] = json!(now());
+        let path = self.path.checked().map_err(|_| Failure::Storage)?;
         if let (Some(old), RecordTarget::Attempt) = (self.old, target) {
             // A failed retry must not displace the last unresolved work, even
             // when the running record was saved just before a failed write.
             if unresolved(old).is_some() {
-                records::save(self.path, old)
+                records::save(path, old)
             } else {
                 let mut original = old.clone();
                 original["attempt"] = self.row.clone();
-                records::save(self.path, &original)
+                records::save(path, &original)
             }
         } else {
-            records::save(self.path, self.row)
+            records::save(path, self.row)
         }
         .map_err(|_| Failure::Storage)
     }
@@ -142,7 +143,7 @@ mod tests {
     #[test]
     fn failed_delivery_restores_unresolved_work_even_after_saving_the_session() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("record.json");
+        let path = records::RecordPath::fixture(&dir.path().join("record.json"));
         let old = json!({"status":"unknown","session":"s","progress":{"kind":"tool"}});
         let mut row = json!({"status":"starting"});
         let mut turn = Turn::new(&mut row, Some(&old), false, &path, &json!({}));
@@ -158,7 +159,7 @@ mod tests {
     #[test]
     fn successful_answer_is_returned_but_not_saved() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("record.json");
+        let path = records::RecordPath::fixture(&dir.path().join("record.json"));
         let mut row = json!({});
         let mut turn = Turn::new(&mut row, None, false, &path, &json!({}));
         assert!(

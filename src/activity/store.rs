@@ -4,9 +4,9 @@ use anyhow::{Context, Result, ensure};
 use nix::unistd::{Uid, User};
 use std::{
     collections::BTreeMap,
-    fs::{self, DirBuilder, File, Permissions},
+    fs::{self, File, Permissions},
     io::{Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -123,7 +123,7 @@ fn private(path: &Path, quota: Option<(&Index, Identity)>) -> Result<(PathBuf, F
     let coordinator = quota.is_none();
     let excluded = if coordinator { "activity" } else { COORDINATOR };
     ensure!(!within(path, excluded), "Archive overlaps coordinator");
-    let (mut file, mut base, tail) = storage::resolve(path, false)?;
+    let (file, base, tail) = storage::resolve(path, false)?;
     let mut canonical = base.clone();
     canonical.extend(&tail);
     let valid = if coordinator {
@@ -139,20 +139,7 @@ fn private(path: &Path, quota: Option<(&Index, Identity)>) -> Result<(PathBuf, F
         ensure!(ancestor != hub, "Archive overlaps coordinator");
         check_reservations(paths, &canonical, ancestor, !tail.as_os_str().is_empty())?;
     }
-    for part in &tail {
-        ensure!(
-            pinned(&file).canonicalize()? == base,
-            "Archive parent moved"
-        );
-        let next = pinned(&file).join(part);
-        match DirBuilder::new().mode(0o700).create(&next) {
-            Ok(()) => (),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
-            Err(e) => return Err(e.into()),
-        }
-        file = open_directory(&next)?;
-        base.push(part);
-    }
+    let file = storage::create_tail(file, base, &tail)?;
     let info = file.metadata()?;
     let actual = (info.dev(), info.ino());
     ensure!(

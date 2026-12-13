@@ -53,6 +53,26 @@ pub fn resolve(path: &Path, follow_leaf: bool) -> io::Result<(File, PathBuf, Pat
     Err(io::ErrorKind::NotFound.into())
 }
 
+pub fn create_tail(mut file: File, mut base: PathBuf, tail: &Path) -> io::Result<File> {
+    for part in tail {
+        if pinned(&file).canonicalize()? != base {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let next = pinned(&file).join(part);
+        match DirBuilder::new().mode(0o700).create(&next) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e),
+        }
+        file = File::options()
+            .read(true)
+            .custom_flags(nix::libc::O_DIRECTORY | nix::libc::O_NOFOLLOW)
+            .open(&next)?;
+        base.push(part);
+    }
+    Ok(file)
+}
+
 pub fn home() -> io::Result<PathBuf> {
     env::home_dir().ok_or_else(|| io::Error::other("Home directory unavailable"))
 }
@@ -66,21 +86,21 @@ pub fn config() -> io::Result<PathBuf> {
     xdg("XDG_CONFIG_HOME", ".config")
 }
 
-fn lock_path(path: &Path) -> io::Result<PathBuf> {
+fn lock_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    name.into()
+}
+
+fn open_lock(path: &Path) -> io::Result<File> {
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(path.parent().unwrap_or(Path::new(".")))?;
-    let mut name = path.as_os_str().to_owned();
-    name.push(".lock");
-    Ok(name.into())
-}
-
-fn open_lock(path: &Path) -> io::Result<File> {
     File::options()
         .append(true)
         .create(true)
-        .open(lock_path(path)?)
+        .open(lock_path(path))
 }
 
 pub fn lock(path: &Path) -> io::Result<File> {
@@ -109,7 +129,7 @@ pub struct RecordLock<'a> {
 }
 
 pub fn claim(record: &Path, fresh: bool) -> io::Result<RecordLock<'_>> {
-    let name = lock_path(record)?;
+    let name = lock_path(record);
     let create = fresh || record.try_exists()?;
     let file = File::options().append(true).create(create).open(&name)?;
     file.try_lock()?;

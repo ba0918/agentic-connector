@@ -46,6 +46,8 @@ for line in sys.stdin:
                 Path("agentic-connector").chmod(0o700)
                 update("agent_message_chunk", "-during-cancel")
             if "storage-outage" in flags:
+                if "redirect" in flags:
+                    Path("agentic-connector").unlink()
                 Path("offline").rename("agentic-connector")
             Path("cancel-" + name).write_text(session)
             if "ignore" in flags:
@@ -145,6 +147,9 @@ for line in sys.stdin:
                 continue
             if "storage-outage" in flags:
                 Path("agentic-connector").rename("offline")
+                if "redirect" in flags:
+                    Path("agentic-connector").symlink_to(
+                        Path.cwd().parent / "account/.local/state/agentic-connector/activity-quota")
                 pending = msg["id"]
                 update("agent_message_chunk", "fragment")
                 continue

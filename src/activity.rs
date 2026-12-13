@@ -269,7 +269,7 @@ pub fn begin(cwd: &Path, args: &Value) -> Result<Option<Batch>> {
     for job in args["jobs"].as_array().context("No jobs")? {
         let name = job["id"]
             .as_str()
-            .and_then(|id| records::read(&records::path(id).ok()?).ok())
+            .and_then(|id| records::read(&records::path(id, false).ok()?).ok())
             .filter(|r| r["cwd"].as_str() == cwd.to_str())
             .and_then(|mut r| r.get_mut("name").map(Value::take))
             .unwrap_or_else(|| job["name"].clone());

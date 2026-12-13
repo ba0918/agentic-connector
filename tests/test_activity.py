@@ -69,6 +69,18 @@ class Activity(Sandbox):
         self.env["XDG_DATA_HOME"] = str(self.root / "other")
         self.assertLess(json.loads(self.run_cli("storage"))["used"], len(text))
 
+    def test_redirect_during_delivery_cannot_move_recovery_into_quota_directory(self):
+        self.env["XDG_DATA_HOME"] = self.cwd
+        client = self.connect()
+        client("register", **registration("move", PEER, "move", "storage-outage", "redirect", "ignore"))
+        row, = client("delegate", cwd=self.cwd, subject="move", jobs=[job("move")])
+        self.assertEqual(row["status"], "unknown")
+        self.assertEqual(row["reason"], "storage_error")
+        saved, = client("consultations", cwd=self.cwd)
+        self.assertEqual(saved["id"], row["id"])
+        self.assertEqual(saved["status"], "unknown")
+        self.assertEqual(json.loads(self.run_cli("storage"))["count"], 1)
+
     def test_alias_into_quota_directory_cannot_break_other_stores(self):
         self.batch([job("a")])
         before = json.loads(self.run_cli("storage"))

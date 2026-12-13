@@ -1,4 +1,4 @@
-mod dsh;
+pub(crate) mod dsh;
 
 use crate::json_input::{parse, unique};
 use crate::{NAME, Product, Value, json, storage};
@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn edit(text: &mut String, keys: &[&str], entry: &Value) -> Result<()> {
+pub(crate) fn edit(text: &mut String, keys: &[&str], entry: &Value) -> Result<()> {
     let root = parse(text, true)?;
     let mut node = &root;
     for (index, key) in keys.iter().enumerate() {

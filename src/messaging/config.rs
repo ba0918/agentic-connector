@@ -1,0 +1,308 @@
+use super::{Product, Value, json};
+use crate::{
+    json_input::{parse, unique},
+    setup, storage,
+};
+use anyhow::{Context, Result, ensure};
+use sha2::{Digest, Sha256};
+use std::{
+    env, fs,
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+};
+
+const ID: &str = "agentic-message";
+const BASE: &str = "agentic-connector/messaging";
+
+fn root(product: Product) -> Result<PathBuf> {
+    Ok(storage::config()?.join(BASE).join(product.name()))
+}
+
+fn files(product: Product) -> Result<Vec<PathBuf>> {
+    Ok(match product {
+        Product::Claude => {
+            let home = storage::home()?;
+            let cfg = env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+            vec![
+                cfg.as_ref().unwrap_or(&home).join(".claude.json"),
+                cfg.unwrap_or_else(|| home.join(".claude"))
+                    .join("settings.json"),
+            ]
+        }
+        Product::Opencode => {
+            let base = storage::config()?.join("opencode");
+            let path = base.join("opencode.json");
+            let alt = base.join("opencode.jsonc");
+            ensure!(
+                !(alt.try_exists()? && path.try_exists()?),
+                "conflict: multiple OpenCode settings"
+            );
+            vec![if alt.try_exists()? { alt } else { path }]
+        }
+        Product::Dsh => vec![setup::dsh::settings()?],
+    })
+}
+
+fn array(text: &mut String, keys: &[&str], item: &Value, install: bool) -> Result<bool> {
+    let data = unique(&parse(text, true)?).context("conflict")?;
+    let mut node = &data;
+    for key in keys {
+        ensure!(node.is_object(), "conflict");
+        let Some(next) = node.get(key) else {
+            if install {
+                setup::edit(text, keys, &json!([item]))?;
+            }
+            return Ok(false);
+        };
+        node = next;
+    }
+    let list = node.as_array().context("conflict")?;
+    let mut kept = vec![];
+    let mut found = false;
+    for value in list {
+        if value == item {
+            ensure!(!found, "conflict");
+            found = true;
+        } else {
+            let raw = value.to_string();
+            ensure!(
+                !raw.contains(BASE) && !raw.contains("mcp__agentic-message__"),
+                "conflict"
+            );
+            kept.push(value);
+        }
+    }
+    if install != found {
+        if install {
+            kept.push(item);
+        }
+        // An array rewrite must not discard anyone's JSONC annotations.
+        let parsed = parse(text, true)?;
+        let mut node = &parsed;
+        for key in keys {
+            node = &node
+                .as_object()
+                .context("conflict")?
+                .get(key)
+                .context("conflict")?
+                .value;
+        }
+        use jsonc_parser::common::Ranged;
+        let range = node.range();
+        let raw = &text[range.start..range.end];
+        ensure!(
+            raw.matches("//").count()
+                == list
+                    .iter()
+                    .map(|v| v.to_string().matches("//").count())
+                    .sum::<usize>()
+                && !raw.contains("/*"),
+            "conflict: annotated array"
+        );
+        setup::edit(text, keys, &json!(kept))?;
+    }
+    Ok(found)
+}
+
+fn change(product: Product, path: &Path, old: &str, install: bool) -> Result<(String, bool)> {
+    let dir = root(product)?;
+    let entry = dir.join("index.js");
+    let mut text = if old.trim().is_empty() {
+        "{}".to_string()
+    } else {
+        old.to_string()
+    };
+    let found = match product {
+        Product::Dsh => {
+            let patch = format!("- insert:\n    - id: {ID}\n      name: {}", json!(entry));
+            let mut rows = setup::dsh::rows(old).context("conflict")?;
+            let row = setup::dsh::rows(&patch)
+                .and_then(|mut v| v.pop())
+                .context("invalid patch")?;
+            let found = rows.contains(&row);
+            let rest = old.replacen(&patch, "", 1);
+            ensure!(!rest.contains(ID) && !rest.contains(BASE), "conflict");
+            text = old.to_owned();
+            if install != found {
+                if install {
+                    rows.push(row);
+                    text = format!("{}\n{patch}\n", if old.trim() == "[]" { "" } else { old });
+                } else {
+                    rows.retain(|v| v != &row);
+                    text = rest;
+                }
+                ensure!(setup::dsh::rows(&text).as_ref() == Some(&rows), "conflict");
+            }
+            found
+        }
+        Product::Opencode => array(&mut text, &["plugins"], &json!(dir), install)?,
+        Product::Claude if path.ends_with(".claude.json") => {
+            let mut data = unique(&parse(&text, false)?).context("conflict")?;
+            ensure!(data.is_object(), "conflict");
+            let item = json!({"command":"node","args":[entry],"type":"stdio"});
+            let servers = data
+                .as_object_mut()
+                .context("conflict")?
+                .entry("mcpServers")
+                .or_insert(json!({}))
+                .as_object_mut()
+                .context("conflict")?;
+            let found = servers.contains_key(ID);
+            if found {
+                ensure!(servers[ID] == item, "conflict");
+            }
+            if install != found {
+                if install {
+                    servers.insert(ID.to_owned(), item);
+                } else {
+                    servers.remove(ID);
+                }
+                text = serde_json::to_string_pretty(&data)?;
+            }
+            found
+        }
+        Product::Claude => {
+            parse(&text, false)?;
+            let cmd = format!(
+                "node '{}' hook",
+                entry
+                    .to_str()
+                    .context("invalid path")?
+                    .replace('\'', "'\\''")
+            );
+            let mut present = vec![];
+            for event in [
+                "SessionStart",
+                "SessionEnd",
+                "PreToolUse",
+                "UserPromptSubmit",
+            ] {
+                let mut hook = json!({"hooks":[{"type":"command","command":cmd}]});
+                if event == "PreToolUse" {
+                    hook["matcher"] = json!("^mcp__agentic-message__");
+                }
+                present.push(array(&mut text, &["hooks", event], &hook, install)?);
+            }
+            present.push(array(
+                &mut text,
+                &["permissions", "allow"],
+                &json!("mcp__agentic-message__*"),
+                install,
+            )?);
+            ensure!(
+                present.iter().all(|p| *p == present[0]),
+                "conflict: partial hooks"
+            );
+            present[0]
+        }
+    };
+    Ok((text, found))
+}
+
+fn read(path: &Path) -> Result<String> {
+    ensure!(!path.is_symlink(), "conflict: symbolic link");
+    Ok(if path.try_exists()? {
+        fs::read_to_string(path)?
+    } else {
+        String::new()
+    })
+}
+
+pub fn enabled(product: Product) -> Result<bool> {
+    for p in files(product)? {
+        if !change(product, &p, &read(&p)?, false)?.1 {
+            return Ok(false);
+        }
+    }
+    Ok(root(product)?.join("index.js").is_file())
+}
+
+fn install_files(product: Product) -> Result<()> {
+    let dir = root(product)?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
+    ensure!(!dir.is_symlink(), "conflict");
+    let manifest = dir.join(".managed");
+    let previous = read(&manifest)?;
+    let previous: Value = if previous.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(&previous).context("conflict: invalid plugin manifest")?
+    };
+    let mut files = vec![];
+    let mut package = json!({"name":ID,"version":crate::VERSION,"type":"module","main":"./index.js","exports":{".":"./index.js","./cli":"./index.js","./server":"./index.js","./tui":"./index.js","./package.json":"./package.json"}});
+    let code = match product {
+        Product::Dsh => {
+            package["dsh"] = json!({"client":{"platform":"web","inject":["@deepseek-ai/dsh-api-session-controller"]}});
+            package["exports"]["./client"] = json!("./client.js");
+            files.push(("client.js", include_str!("client.js").to_owned()));
+            include_str!("dsh.js")
+        }
+        Product::Claude => include_str!("claude.js"),
+        Product::Opencode => include_str!("opencode.js"),
+    };
+    files.push(("package.json", package.to_string()));
+    files.push(("index.js", code.to_owned()));
+    files.push((
+        "bridge.js",
+        format!(
+            "const exe = {};\n{}",
+            json!(env::current_exe()?),
+            include_str!("bridge.js")
+        ),
+    ));
+    files.push(("tools.json", include_str!("tools.json").to_owned()));
+    let mut hashes = json!({});
+    for (name, contents) in &files {
+        let path = dir.join(name);
+        if path.try_exists()? {
+            let old = read(&path)?;
+            ensure!(
+                previous[*name] == json!(Sha256::digest(old.as_bytes()).as_slice()),
+                "conflict: unmanaged or edited plugin file {name}"
+            );
+        }
+        let normalized = format!("{}\n", contents.strip_suffix('\n').unwrap_or(contents));
+        hashes[*name] = json!(Sha256::digest(normalized.as_bytes()).as_slice());
+    }
+    for (name, contents) in files {
+        if previous[name] != hashes[name] || !dir.join(name).try_exists()? {
+            storage::replace(&dir.join(name), &contents)?;
+        }
+    }
+    storage::replace(&manifest, &hashes.to_string())?;
+    Ok(())
+}
+
+pub fn set(product: Product, install: bool) -> Result<()> {
+    let paths = files(product)?;
+    let _locks = paths
+        .iter()
+        .map(|p| storage::lock(p))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let mut edits = vec![];
+    for path in paths {
+        let old = read(&path)?;
+        let (new, found) =
+            change(product, &path, &old, install).context("messaging settings conflict")?;
+        if found != install {
+            edits.push((path, old, new));
+        }
+    }
+    if install {
+        install_files(product)?;
+    }
+    for (i, (path, old, new)) in edits.iter().enumerate() {
+        if read(path)? != *old || storage::replace(path, new).is_err() {
+            for (p, previous, written) in &edits[..i] {
+                if read(p)? == *written {
+                    storage::replace(p, previous)?;
+                }
+            }
+            anyhow::bail!("messaging settings conflict");
+        }
+    }
+    Ok(())
+}

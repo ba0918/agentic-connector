@@ -27,7 +27,7 @@ pub fn call(tool: &str, args: &Value) -> Result<Value> {
             return Ok(json!({"error":"not_found"}));
         };
         let (entry, meta) = store.snapshot(entry)?;
-        if meta["cwd"] != cwd {
+        if meta["cwd"] != cwd && meta["peer_cwd"] != cwd {
             return Ok(json!({"error":"not_found"}));
         }
         return message_page(&entry, &meta, args);
@@ -45,8 +45,13 @@ fn list_page(store: &store::View, cwd: &str, cursor: &str) -> Result<Value> {
         let location = meta["cwd"].as_str().context("Missing location")?;
         if cwd.is_empty() && location > cursor {
             items.insert(location.to_owned(), json!(location));
-        } else if location == cwd && entry.id() > cursor {
+        } else if (location == cwd || meta["peer_cwd"] == cwd) && entry.id() > cursor {
             items.insert(entry.id().to_owned(), summary(&entry, &meta)?);
+        }
+        if cwd.is_empty()
+            && let Some(peer) = meta["peer_cwd"].as_str().filter(|s| *s > cursor)
+        {
+            items.insert(peer.to_string(), json!(peer));
         }
     }
     let mut page = vec![];
@@ -73,13 +78,13 @@ fn read_part(
     offset: usize,
     limit: usize,
 ) -> Result<Option<usize>> {
-    if item["kind"] == "conclusion" {
+    if item["kind"] == "conclusion" && meta["thread"].is_null() {
         let text = meta["text"].as_str().context("Invalid conclusion")?;
         let end = text.floor_char_boundary(offset.saturating_add(limit));
         item["text"] = json!(text.get(offset..end).context("Invalid cursor")?);
         return Ok((end < text.len()).then_some(end));
     }
-    if !matches!(item["status"].as_str(), Some("sent" | "answered")) {
+    if meta["thread"].is_null() && !matches!(item["status"].as_str(), Some("sent" | "answered")) {
         return Ok(None);
     }
     let (path, expected) = body_file(entry, meta, item)?;
@@ -105,7 +110,11 @@ fn read_part(
 }
 
 fn message_page(entry: &store::Entry, meta: &Value, args: &Value) -> Result<Value> {
-    let mut result = json!({"conclusion":meta["conclusion"]});
+    let mut result = if meta["thread"].is_string() {
+        super::thread::details(meta)
+    } else {
+        json!({"conclusion":meta["conclusion"]})
+    };
     let (start, offset) = args["cursor"]
         .as_str()
         .unwrap_or("0:0")

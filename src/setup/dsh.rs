@@ -20,7 +20,7 @@ fn patch(command: &str) -> Result<String> {
     ))
 }
 
-fn rows(text: &str) -> Option<Vec<Yaml>> {
+pub(crate) fn rows(text: &str) -> Option<Vec<Yaml>> {
     // Reject aliases before the loader expands them, and bound recursive traversal.
     let mut parser = Parser::new_from_str(text);
     let mut depth = 0;
@@ -97,7 +97,7 @@ fn edit(text: &str, desired: &str, update: bool) -> Result<Option<(String, &'sta
     Ok((rows(&result).as_ref() == Some(&entries)).then_some((result, status)))
 }
 
-pub(super) fn install(exe: &Path, update: bool) -> Result<&'static str> {
+pub(crate) fn settings() -> Result<std::path::PathBuf> {
     let home = match env::var("DSH_HOME") {
         Ok(path) if !path.trim().is_empty() => match Path::new(&path).strip_prefix("~") {
             Ok(rest) => storage::home()?.join(rest),
@@ -106,7 +106,11 @@ pub(super) fn install(exe: &Path, update: bool) -> Result<&'static str> {
         Err(env::VarError::NotUnicode(_)) => anyhow::bail!("DSH_HOME must be UTF-8"),
         _ => storage::home()?.join(".dsh"),
     };
-    let path = home.join("cordis.patch.yml");
+    Ok(home.join("cordis.patch.yml"))
+}
+
+pub(super) fn install(exe: &Path, update: bool) -> Result<&'static str> {
+    let path = settings()?;
     let desired = patch(exe.to_str().context("Executable path must be UTF-8")?)?;
     let _lock = storage::lock(&path)?;
     if path.is_symlink() {

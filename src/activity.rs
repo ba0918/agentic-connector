@@ -1,6 +1,7 @@
 mod pages;
 mod store;
 pub mod terminal;
+pub(crate) mod thread;
 mod writer;
 use crate::{Value, json, records};
 use anyhow::{Context, Result, ensure};
@@ -43,6 +44,12 @@ fn open_discussion(store: &Store, id: &str, cwd: &str) -> Result<Option<(PathBuf
 }
 
 fn summary(entry: &store::Entry, meta: &Value) -> Result<Value> {
+    if meta["thread"].is_string() {
+        let mut row = thread::details(meta);
+        row["id"] = json!(entry.id());
+        row["time"] = json!(entry.updated);
+        return Ok(row);
+    }
     let mut seen = HashSet::new();
     let mut names = vec![];
     for job in meta["jobs"].as_array().context("Invalid jobs")? {
@@ -67,8 +74,11 @@ fn messages<'a>(
     entry: &store::Entry,
     meta: &'a Value,
     start: usize,
-) -> Result<impl Iterator<Item = Value> + 'a> {
+) -> Result<Box<dyn Iterator<Item = Value> + 'a>> {
     let jobs = meta["jobs"].as_array().context("Invalid jobs")?;
+    if meta["thread"].is_string() {
+        return Ok(Box::new(jobs.iter().skip(start).cloned()));
+    }
     let running = entry.running;
     // Validate the entire record even if the requested page ends before a damaged job.
     for job in jobs {
@@ -90,7 +100,7 @@ fn messages<'a>(
             "kind": "conclusion", "from": "main", "to": "all", "status": "recorded"
         })
     });
-    Ok(pairs.chain(conclusion))
+    Ok(Box::new(pairs.chain(conclusion)))
 }
 
 fn job_messages(index: usize, job: &Value, current: bool) -> impl Iterator<Item = Value> + use<> {
@@ -136,7 +146,14 @@ fn body_file<'a>(
     meta: &'a Value,
     item: &Value,
 ) -> Result<(PathBuf, &'a Value)> {
-    let index = item["index"].as_u64().context("Invalid message")? as usize / 2;
+    let index = item["index"].as_u64().context("Invalid message")? as usize;
+    if meta["thread"].is_string() {
+        return Ok((
+            entry.dir.join(format!("{index}.message")),
+            &meta["jobs"][index]["bytes"],
+        ));
+    }
+    let index = index / 2;
     let kind = item["kind"].as_str().context("Invalid message")?;
 
     let key = if kind == "request" {

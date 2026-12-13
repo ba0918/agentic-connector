@@ -2,6 +2,7 @@ mod acp;
 mod activity;
 mod delegate;
 mod json_input;
+mod messaging;
 mod progress;
 mod quota;
 mod records;
@@ -41,6 +42,11 @@ enum Scope {
     disable_help_subcommand = true
 )]
 enum Cli {
+    /// Manage live conversation messaging
+    Messaging {
+        #[command(subcommand)]
+        action: messaging::Command,
+    },
     /// List activities grouped by working directory
     List,
     /// Print messages in start order
@@ -104,6 +110,7 @@ async fn main() -> Result<()> {
         let _ = activity::Store::open();
     }
     match cli {
+        Cli::Messaging { action } => messaging::run(action)?,
         Cli::List => activity::terminal::list()?,
         Cli::Show { id } => activity::terminal::show(&id)?,
         Cli::Watch { id } => activity::terminal::watch(id)?,

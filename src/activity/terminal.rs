@@ -32,6 +32,20 @@ fn time(value: &Value) -> String {
 }
 
 fn header(row: &Value) -> String {
+    if row["thread"].is_string() {
+        return clean(&format!(
+            "{} {} | {} | {} {} ↔ {} {} | {}",
+            field(row, "id"),
+            field(row, "status"),
+            field(row, "subject"),
+            field(&row["mains"][0], "product"),
+            field(row, "cwd"),
+            field(&row["mains"][1], "product"),
+            field(row, "peer_cwd"),
+            time(&row["time"])
+        ))
+        .replace('\n', " ");
+    }
     let round = row["round"]
         .as_u64()
         .map(|n| format!(" round {n}"))
@@ -109,7 +123,7 @@ impl View {
 
     fn load_bodies(entry: &Entry, meta: &mut Value, items: &mut [Value]) -> Result<()> {
         for item in items {
-            if item["kind"] == "conclusion" {
+            if item["kind"] == "conclusion" && meta["thread"].is_null() {
                 item["text"] = meta["text"].take();
                 continue;
             }
@@ -154,6 +168,17 @@ impl View {
 }
 
 fn message(item: &Value) -> String {
+    if item["message"].is_string() {
+        return clean(&format!(
+            "{} {} → {} | {} [{}]\n{}",
+            time(&item["time"]),
+            field(item, "from"),
+            field(item, "to"),
+            field(item, "kind"),
+            field(item, "status"),
+            field(item, "text")
+        ));
+    }
     let mut out = format!(
         "{} round {} | {} → {} | {} [{}]",
         time(&item["time"]),

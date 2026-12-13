@@ -1,0 +1,359 @@
+import json
+import subprocess
+from tests.support import Sandbox
+
+
+class Screen:
+    def __init__(self, proc):
+        self.proc = proc
+
+    def write(self, **data):
+        print(json.dumps(data), file=self.proc.stdin, flush=True)
+
+    def read(self):
+        return json.loads(self.proc.stdout.readline())
+
+    def call(self, method, **params):
+        self.write(method=method, params=params)
+        return self.read()
+
+
+class Messaging(Sandbox):
+    def test_plugin_conflict_preserves_settings_and_files(self):
+        path = self.root / ".config/agentic-connector/messaging/opencode/index.js"
+        path.parent.mkdir(parents=True)
+        path.write_text("local plugin")
+        result = subprocess.run(self.sandbox + self.cli + ["messaging", "enable", "opencode"],
+                                cwd=self.work, env=self.env, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(path.read_text(), "local plugin")
+        self.assertFalse((self.root / ".config/opencode/opencode.json").exists())
+
+    def test_relay_restart_does_not_restore_an_old_thread(self):
+        a, b = self.screen("a"), self.screen("b")
+        result = a.call("send_message", to=b.id, subject="s", text="start")
+        self.accept(b)
+        for s in (a, b):
+            s.proc.stdin.close()
+            s.proc.wait(5)
+        back = self.screen("a", proof=a.proof)
+        self.assertNotEqual(back.id, a.id)
+        self.assertIn("error", back.call("thread_status", thread=result["thread"]))
+        self.assertIn("error", back.call("send_message", to=b.id, subject="s", text="x"))
+
+    def screen(self, name, path=None, proof=None):
+        self.run_cli("messaging", "enable", "opencode")
+        proc = subprocess.Popen(self.sandbox + self.cli + ["messaging", "connect", "opencode"],
+                                cwd=self.work, env=self.env, text=True, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(self.wait_for_exit, proc)
+        self.addCleanup(proc.stdin.close)
+        s = Screen(proc)
+        s.proof = proof or f"screen-{proc.pid}"
+        s.id = s.call("join", service="test", session=name, cwd=str(path or self.work),
+                      title="same", proof=s.proof)["id"]
+        return s
+
+    def test_reconnection_requires_original_view_and_human_resume(self):
+        a, b = self.screen("a"), self.screen("b")
+        initial = a.call("send_message", to=b.id, subject="topic", text="hello")
+        thread = initial["thread"]
+        message = self.accept(b)["message"]
+        b.proc.stdin.close()
+        self.assertEqual(a.read()["state"], "disconnected")
+        self.assertEqual(a.call("peers")["items"], [])
+        self.assertIn("error", a.call("thread_control", thread=thread, action="resume"))
+        back = self.screen("b", proof=b.proof)
+        self.assertEqual(back.id, b.id)
+        args = dict(thread=thread, to_message=message, text="next", kind="answer")
+        self.assertIn("error", back.call("reply", **args))
+        self.assertEqual(a.call("thread_control", thread=thread, action="resume")["state"], "open")
+        self.assertEqual(back.read()["next"], b.id)
+        self.assertEqual(back.call("reply", **args)["status"], "accepted")
+        self.assertEqual(self.accept(a)["text"], "next")
+
+    def test_cannot_claim_another_sender(self):
+        a, b = self.screen("a"), self.screen("b")
+        self.assertIn("error", a.call("send_message", to=b.id, subject="s", text="x", sender=b.id))
+        self.assertIn("error", a.call("join", service="test", session="b", proof=b.proof))
+
+    def test_disable_revokes_disconnected_views(self):
+        a, b = self.screen("a"), self.screen("b")
+        b.proc.stdin.close()
+        b.proc.wait(5)
+        self.run_cli("messaging", "disable", "opencode")
+        self.assertEqual(a.read()["event"], "disabled")
+        self.assertNotEqual(self.screen("b", proof=b.proof).id, b.id)
+
+    def test_reopened_history_is_not_a_reconnect(self):
+        a, b = self.screen("a"), self.screen("b")
+        result = a.call("send_message", to=b.id, subject="s", text="x")
+        self.accept(b)
+        b.proc.stdin.close()
+        self.assertEqual(a.read()["state"], "disconnected")
+        reopened = self.screen("b")
+        self.assertNotEqual(reopened.id, b.id)
+        self.assertIn("error", reopened.call("thread_control", thread=result["thread"], action="resume"))
+
+    def test_overlapping_replies_only_one_wins(self):
+        a, b = self.screen("a"), self.screen("b")
+        result = a.call("send_message", to=b.id, subject="s", text="x")
+        msg = self.accept(b)
+        args = dict(thread=result["thread"], to_message=msg["message"], kind="answer", text="first")
+        b.write(method="reply", params=args)
+        b.write(method="reply", params={**args, "text": "second"})
+        self.assertEqual(b.read()["status"], "accepted")
+        self.assertIn("error", b.read())
+        self.assertEqual(self.accept(a)["text"], "first")
+
+    def test_pre_handoff_close_cancels_offer(self):
+        a, b = self.screen("a"), self.screen("b")
+        result = a.call("send_message", to=b.id, subject="s", text="x")
+        offer = b.read()
+        self.assertNotIn("text", offer)
+        a.write(method="thread_control", params={"thread": result["thread"], "action": "close"})
+        self.assertEqual(b.read()["delivery"], "undelivered")
+        self.assertIn("error", b.call("ready", message=offer["message"]))
+
+    def test_undo_race_after_handoff(self):
+        a, b = self.screen("a"), self.screen("b")
+        for action, delivery in [("delivered", "delivered"), ("unknown", "unknown")]:
+            result = a.call("send_message", to=b.id, subject="s", text="x")
+            offer = b.read()
+            b.write(method="ready", params={"message": offer["message"]})
+            self.assertEqual(b.read()["text"], "x")
+            b.call("availability", undo=True)
+            self.assertEqual(a.call("peers")["items"], [])
+            b.write(method=action, params={"message": offer["message"]})
+            self.assertEqual(b.read()["delivery"], delivery)
+            if action == "unknown":
+                self.assertEqual(a.read()["state"], "closed")
+            self.assertEqual(a.call("thread_status", thread=result["thread"])["delivery"], delivery)
+            b.call("availability", undo=False)
+
+    def test_waiting_survives_disconnect(self):
+        a, b = self.screen("a"), self.screen("b")
+        result = a.call("send_message", to=b.id, subject="s", text="x")
+        msg = self.accept(b)
+        args = dict(thread=result["thread"], to_message=msg["message"], kind="waiting", text="wait")
+        b.call("reply", **args)
+        self.accept(a)
+        b.proc.stdin.close()
+        self.assertEqual(a.read()["state"], "disconnected")
+        back = self.screen("b", proof=b.proof)
+        resumed = a.call("thread_control", thread=result["thread"], action="resume")
+        self.assertEqual(resumed["state"], "waiting")
+        self.assertEqual(back.read()["state"], "waiting")
+        self.assertIn("error", back.call("reply", **args))
+
+    def test_original_view_required_on_the_other_side_too(self):
+        a, b = self.screen("a"), self.screen("b")
+        result = a.call("send_message", to=b.id, subject="s", text="x")
+        self.accept(b)
+        b.proc.stdin.close()
+        self.assertEqual(a.read()["state"], "disconnected")
+        new_a = self.screen("a")
+        self.assertEqual(new_a.id, a.id)
+        a.call("leave")
+        back = self.screen("b", proof=b.proof)
+        self.assertEqual(new_a.read()["state"], "closed")
+        self.assertIn("error", new_a.call("thread_control", thread=result["thread"], action="resume"))
+        self.assertEqual(back.call("thread_status", thread=result["thread"])["state"], "closed")
+
+    def test_lost_ack_and_close_before_reply(self):
+        a, b = self.screen("a"), self.screen("b")
+        result = a.call("send_message", to=b.id, subject="s", text="x")
+        offer = b.read()
+        b.write(method="ready", params={"message": offer["message"]})
+        b.read()
+        b.proc.stdin.close()
+        notice = a.read()
+        self.assertEqual((notice["state"], notice["delivery"]), ("closed", "unknown"))
+        self.assertEqual(a.call("thread_status", thread=result["thread"])["delivery"], "unknown")
+
+    def test_multiple_views_and_same_title(self):
+        a, b, other = self.screen("a"), self.screen("b"), self.screen("b")
+        self.assertEqual(b.id, other.id)
+        c = self.screen("b", self.root)
+        self.assertNotEqual(b.id, c.id)
+        b.call("leave")
+        self.assertEqual({x["id"] for x in a.call("peers")["items"]}, {other.id, c.id})
+        other.call("leave")
+        self.assertEqual([x["id"] for x in a.call("peers")["items"]], [c.id])
+        self.assertNotEqual(self.screen("b").id, b.id)
+
+    def test_shared_thread_archive_and_delivery(self):
+        a, b = self.screen("a"), self.screen("b", self.root)
+        result = a.call("send_message", to=b.id, subject="topic", text="proposal")
+        self.assertEqual(result["status"], "accepted")
+        thread = result["thread"]
+        offer = b.read()
+        self.assertEqual(offer["message"], result["message"])
+        b.write(method="ready", params={"message": offer["message"]})
+        self.assertEqual(b.read()["text"], "proposal")
+        b.write(method="delivered", params={"message": offer["message"]})
+        self.assertEqual(b.read()["delivery"], "delivered")
+        state = a.call("thread_status", thread=thread)
+        self.assertEqual(state["next"], b.id)
+        activity = state["activity_id"]
+        client = self.connect()
+        for path in [self.root, self.work]:
+            page = client("activity", cwd=str(path), id=activity)
+            self.assertEqual(page["items"][0]["text"], "proposal")
+        self.assertEqual(self.run_cli("list").count(activity), 1)
+        self.assertIn("proposal", self.run_cli("show", activity))
+        preview = self.run_cli("prune", "--cwd", str(self.root))
+        self.assertIn(str(self.work), preview)
+        self.run_cli("prune", "--cwd", str(self.root), "--apply")
+        reply = b.call("reply", thread=thread, to_message=offer["message"],
+                       kind="question", text="next")
+        self.assertEqual(reply["status"], "accepted")
+        self.assertEqual(client("activities")["locations"], [])
+
+    def test_same_location_live_archive_and_full_store(self):
+        a, b = self.screen("a"), self.screen("b")
+        client = self.connect()
+        result = a.call("send_message", to=b.id, subject="in flight", text="first")
+        key = a.call("thread_status", thread=result["thread"])["activity_id"]
+        cwd = str(self.work)
+        self.assertEqual(client("activities")["locations"], [cwd])
+        self.assertEqual(client("activities", cwd=cwd)["items"][0]["id"], key)
+        self.assertIn("first", self.run_cli("show", key))
+        self.assertEqual(client("activity", cwd=cwd, id=key)["items"][0]["status"], "pending")
+        self.assertEqual(json.loads(self.run_cli("prune", "--id", key, "--apply"))["running"], 1)
+        directory = self.root / ".local/share/agentic-connector/activity" / key
+        with (directory / "padding").open("wb") as padding:
+            usage = json.loads(self.run_cli("storage"))
+            padding.truncate(usage["limit"] - usage["used"])
+            other = a.call("send_message", to=b.id, subject="full", text="second")
+            self.assertFalse(other["recorded"])
+            padding.truncate(0)
+        offers = [b.read(), b.read()]
+        for offer, text in zip(offers, ["first", "second"]):
+            b.write(method="ready", params={"message": offer["message"]})
+            self.assertEqual(b.read()["text"], text)
+            b.write(method="delivered", params={"message": offer["message"]})
+            self.assertEqual(b.read()["delivery"], "delivered")
+        self.assertFalse(a.call("thread_status", thread=other["thread"])["recorded"])
+        self.assertEqual(client("activity", cwd=cwd, id=key)["items"][0]["status"], "delivered")
+
+    def test_conclusion_before_limit_and_early_reply_rejected_on_failure(self):
+        a, b = self.screen("a"), self.screen("b")
+        thread = a.call("send_message", to=b.id, subject="s", text="start")["thread"]
+        msg = self.accept(b)
+        for kind in ["question", "answer"] * 3 + ["question", "conclusion"]:
+            result = b.call("reply", thread=thread, to_message=msg["message"], kind=kind, text=kind)
+            self.assertEqual(result["status"], "accepted")
+            msg = self.accept(a)
+            a, b = b, a
+        self.assertEqual(a.read()["state"], "closed")
+        self.assertEqual(b.read()["reason"], "conclusion")
+        thread = a.call("send_message", to=b.id, subject="s", text="start")["thread"]
+        offer = b.read()
+        b.write(method="ready", params={"message": offer["message"]})
+        msg = b.read()
+        b.write(method="reply", params=dict(thread=thread, to_message=msg["message"],
+                                           kind="answer", text="early"))
+        b.write(method="reject", params={"message": msg["message"]})
+        self.assertIn("error", b.read())
+        self.assertEqual(a.read()["delivery"], "undelivered")
+
+    def test_revert_before_handoff_is_undelivered(self):
+        a, b = self.screen("a"), self.screen("b")
+        result = a.call("send_message", to=b.id, subject="topic", text="proposal")
+        offer = b.read()
+        b.write(method="reject", params={"message": offer["message"], "reason": "undo"})
+        notice = a.read()
+        self.assertEqual(notice["thread"], result["thread"])
+        self.assertEqual(notice["delivery"], "undelivered")
+        self.assertEqual(notice["reason"], "undo")
+        self.assertEqual(notice["state"], "closed")
+
+    def accept(self, receiver):
+        offer = receiver.read()
+        receiver.write(method="ready", params={"message": offer["message"]})
+        data = receiver.read()
+        receiver.write(method="delivered", params={"message": data["message"]})
+        self.assertEqual(receiver.read()["delivery"], "delivered")
+        return data
+
+    def test_early_answer_and_waiting(self):
+        a, b = self.screen("a"), self.screen("b")
+        result = a.call("send_message", to=b.id, subject="s", text="start")
+        thread = result["thread"]
+        offer = b.read()
+        b.write(method="ready", params={"message": offer["message"]})
+        b.read()
+        args = dict(thread=thread, to_message=offer["message"], text="wait", kind="waiting")
+        b.write(method="reply", params=args)
+        b.write(method="delivered", params={"message": offer["message"]})
+        self.assertEqual(b.read()["delivery"], "delivered")
+        self.assertEqual(b.read()["status"], "accepted")
+        self.accept(a)
+        self.assertIn("error", b.call("reply", **args))
+        args["kind"] = "conclusion"
+        self.assertEqual(b.call("reply", **args)["status"], "accepted")
+        self.accept(a)
+        self.assertEqual(a.read()["state"], "closed")
+        self.assertEqual(b.read()["state"], "closed")
+        self.assertIn("error", b.call("reply", **args))
+
+    def test_pause_and_resume_only_by_parties(self):
+        a, b, c = self.screen("a"), self.screen("b"), self.screen("c")
+        result = a.call("send_message", to=b.id, subject="s", text="start")
+        thread = result["thread"]
+        msg = self.accept(b)
+        for _ in range(8):
+            result = b.call("reply", thread=thread, to_message=msg["message"], kind="answer", text="next")
+            self.assertEqual(result["status"], "accepted")
+            msg = self.accept(a)
+            a, b = b, a
+        self.assertEqual(a.read()["state"], "paused")
+        self.assertEqual(b.read()["state"], "paused")
+        self.assertIn("error", b.call("reply", thread=thread, to_message=msg["message"], kind="question", text="next"))
+        self.assertIn("error", c.call("thread_control", thread=thread, action="resume"))
+        b.proc.stdin.close()
+        self.assertEqual(a.read()["state"], "disconnected")
+        b = self.screen("b", proof=b.proof)
+        self.assertIn("error", b.call("reply", thread=thread, to_message=msg["message"],
+                                      kind="question", text="next"))
+        self.assertEqual(a.call("thread_control", thread=thread, action="resume")["state"], "open")
+        self.assertEqual(b.read()["next"], b.id)
+        for _ in range(8):
+            b.call("reply", thread=thread, to_message=msg["message"], kind="answer", text="next")
+            msg = self.accept(a)
+            a, b = b, a
+        self.assertEqual(a.read()["state"], "paused")
+
+    def test_close_during_handoff_is_unknown(self):
+        a, b = self.screen("a"), self.screen("b")
+        result = a.call("send_message", to=b.id, subject="s", text="start")
+        offer = b.read()
+        b.write(method="ready", params={"message": offer["message"]})
+        b.read()
+        a.write(method="thread_control", params={"thread": result["thread"], "action": "close"})
+        self.assertEqual(b.read()["delivery"], "unknown")
+        b.write(method="delivered", params={"message": offer["message"]})
+        self.assertIn("error", b.read())
+    def test_conflict_is_not_overwritten(self):
+        config = self.root / ".config/opencode/opencode.json"
+        config.parent.mkdir(parents=True)
+        before = '{"plugins": {"unknown":true}}'
+        config.write_text(before)
+        result = subprocess.run(self.sandbox + self.cli + ["messaging", "enable", "opencode"],
+                                cwd=self.work, env=self.env, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"conflict", result.stderr)
+        self.assertEqual(config.read_text(), before)
+
+    def test_enable_disable_preserves_delegation(self):
+        for product in ("claude", "opencode", "dsh"):
+            self.run_cli("setup", product, "user")
+            for _ in range(2):
+                self.run_cli("messaging", "enable", product)
+                status = json.loads(self.run_cli("messaging", "status"))
+                self.assertEqual(status[product], {"enabled": True, "participants": 0})
+            for _ in range(2):
+                self.run_cli("messaging", "disable", product)
+            self.assertEqual(self.run_cli("setup", product, "user"), "unchanged")

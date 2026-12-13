@@ -114,13 +114,22 @@ impl View {
         drop(lock);
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
+        let mut meta: Value = serde_json::from_slice(&bytes)?;
+        if !running
+            && meta["thread"].is_string()
+            && let Some(last) = meta["jobs"].as_array_mut().and_then(|jobs| jobs.last_mut())
+            && last["status"] == "pending"
+        {
+            last["status"] = json!("unknown");
+            meta["state"] = json!("closed");
+        }
         Ok((
             Entry {
                 dir: entry.dir.clone(),
                 running,
                 ..*entry
             },
-            serde_json::from_slice(&bytes)?,
+            meta,
         ))
     }
 
@@ -254,15 +263,22 @@ impl Store {
             "Expected an absolute cwd"
         );
         let (mut matched, mut running, mut deleted) = (0, 0, 0);
+        let mut threads = vec![];
         for i in (0..self.entries.len()).rev() {
             let entry = &self.entries[i];
             if entry.dir.parent() != Some(&self.root) || id.is_some_and(|s| entry.id() != s) {
                 continue;
             }
+            let meta = super::load(&entry.dir)?;
             if let Some(path) = cwd
-                && super::load(&entry.dir)?["cwd"] != path
+                && meta["cwd"] != path
+                && meta["peer_cwd"] != path
             {
                 continue;
+            }
+            if meta["thread"].is_string() {
+                threads
+                    .push(json!({"id":entry.id(),"cwd":meta["cwd"],"peer_cwd":meta["peer_cwd"]}));
             }
             if entry.running {
                 running += 1;
@@ -278,7 +294,11 @@ impl Store {
         if deleted > 0 && self.indexed.contains_key(&self.root) {
             self.checkpoint()?;
         }
-        Ok(json!({"matched":matched,"running":running,"deleted":deleted}))
+        let mut result = json!({"matched":matched,"running":running,"deleted":deleted});
+        if !threads.is_empty() {
+            result["threads"] = json!(threads);
+        }
+        Ok(result)
     }
 
     fn room(&mut self, needed: u64, protected: &Path) -> Result<()> {

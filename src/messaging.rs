@@ -1,0 +1,66 @@
+mod config;
+mod relay;
+mod transport;
+mod turn;
+
+use crate::{Value, json};
+use anyhow::{Result, ensure};
+use clap::{Subcommand, ValueEnum};
+
+#[derive(Clone, Copy, ValueEnum, PartialEq, Eq)]
+pub enum Product {
+    Claude,
+    Opencode,
+    Dsh,
+}
+impl Product {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Opencode => "opencode",
+            Self::Dsh => "dsh",
+        }
+    }
+}
+
+#[derive(Subcommand, Clone, Copy)]
+pub enum Command {
+    Enable {
+        product: Product,
+    },
+    Disable {
+        product: Product,
+    },
+    Status,
+    #[command(hide = true)]
+    Relay,
+    #[command(hide = true)]
+    Connect {
+        product: Product,
+    },
+}
+
+pub fn run(action: Command) -> Result<()> {
+    match action {
+        Command::Enable { product } => config::set(product, true)?,
+        Command::Disable { product } => {
+            config::set(product, false)?;
+            transport::admin("disable", product.name())?;
+        }
+        Command::Status => {
+            let counts = transport::admin("status", "")?;
+            let mut status = json!({});
+            for product in [Product::Claude, Product::Opencode, Product::Dsh] {
+                let name = product.name();
+                status[name] = json!({"enabled":config::enabled(product)?,"participants":counts[name].as_u64().unwrap_or(0)});
+            }
+            println!("{status}");
+        }
+        Command::Relay => transport::serve()?,
+        Command::Connect { product } => {
+            ensure!(config::enabled(product)?, "Messaging disabled");
+            transport::connect(product.name())?;
+        }
+    }
+    Ok(())
+}

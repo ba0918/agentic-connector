@@ -1,0 +1,311 @@
+use super::*;
+
+impl Hub {
+    fn notify(&mut self, t: &Thread, only: Option<usize>) {
+        let mut data = t.status();
+        data["event"] = json!("notice");
+        if matches!(t.turn.label(), "paused" | "disconnected") {
+            data["instruction"] =
+                json!("Wait for your user's thread_control resume before replying.");
+        }
+        if t.reason == "resumed" {
+            data["to_message"] = json!(t.turn.target);
+            data["instruction"] = json!(if t.turn.state == State::Waiting {
+                "Keep waiting for your user's decision. Do not send another waiting message."
+            } else {
+                "Continue the discussion on your turn. Use to_message as the reply target."
+            });
+        }
+        for (side, peer) in t.parties.iter().enumerate() {
+            if only.is_some_and(|s| s != side) {
+                continue;
+            }
+            if let Some(id) = self.peers.get(peer).and_then(Peer::screen) {
+                self.send(id, data.clone(), &Value::Null)
+            }
+        }
+    }
+    pub(super) fn operation(&mut self, id: usize, me: &str, r: &Value) {
+        let args = &r["params"];
+        let method = string(r, "method");
+        if method == "send_message" {
+            let to = string(args, "to");
+            let Some(other) = self
+                .peers
+                .get(to)
+                .filter(|p| to != me && p.screen().is_some() && !p.undo)
+            else {
+                self.send(id, error("unavailable"), r);
+                return;
+            };
+            let key = new_id();
+            let subject = string(args, "subject");
+            let archive =
+                Archive::create(&key, subject, [&self.peers[me].public, &other.public]).ok();
+            let t = Thread {
+                originals: None,
+                id: key,
+                subject: subject.into(),
+                parties: [me.into(), to.into()],
+                turn: Turn::default(),
+                archive,
+                pending: None,
+                last: String::new(),
+                delivery: "pending",
+                reason: "",
+            };
+            self.offer(id, r, t, "proposal");
+            return;
+        }
+        let key = string(args, "thread");
+        let Some(side) = self
+            .threads
+            .get(key)
+            .and_then(|t| t.parties.iter().position(|p| p == me))
+        else {
+            self.send(id, error("invalid_thread"), r);
+            return;
+        };
+        let Some(mut t) = self.threads.remove(key) else {
+            return;
+        };
+        if t.archive.as_ref().is_some_and(|a| !a.exists()) {
+            t.archive = None;
+        }
+        match method {
+            "thread_status" => self.send(id, t.status(), r),
+            "thread_control" if args["action"] == "close" && t.turn.state != State::Closed => {
+                self.close(&mut t, "closed_by_user");
+                self.send(id, t.status(), r);
+            }
+            "thread_control"
+                if args["action"] == "resume"
+                    && t.pending.is_none()
+                    && t.originals.as_ref().is_none_or(|views| {
+                        t.parties.iter().zip(views).all(|(key, original)| {
+                            self.peers.get(key).is_some_and(|p| {
+                                p.views
+                                    .iter()
+                                    .any(|(proof, id)| id.is_some() && original.contains(proof))
+                            })
+                        })
+                    })
+                    && t.parties
+                        .iter()
+                        .all(|k| self.peers.get(k).and_then(Peer::screen).is_some())
+                    && t.turn.resume() =>
+            {
+                t.reason = "resumed";
+                t.originals = None;
+                t.record();
+                self.send(id, t.status(), r);
+                self.notify(&t, Some(t.turn.next));
+            }
+            "reply" => {
+                let kind = string(args, "kind");
+                let target = string(args, "to_message");
+                if let Some(pending) = &mut t.pending {
+                    if pending.started
+                        && pending.event["to"] == me
+                        && t.last == target
+                        && pending.early.len() < 32
+                    {
+                        pending.early.push((id, r.clone()))
+                    } else {
+                        self.send(id, error("delivery_pending"), r)
+                    }
+                } else if t.turn.accepts(side, target, kind) {
+                    self.offer(id, r, t, kind);
+                    return;
+                } else {
+                    self.send(id, error("out_of_turn"), r)
+                }
+            }
+            _ => self.send(id, error("invalid_control"), r),
+        }
+        self.threads.insert(t.id.clone(), t);
+    }
+    fn offer(&mut self, id: usize, r: &Value, mut t: Thread, kind: &str) {
+        let side = t.turn.next;
+        let to = &t.parties[1 - side];
+        let Some(screen) = self.peers.get(to).and_then(Peer::screen) else {
+            self.send(id, error("unavailable"), r);
+            self.threads.insert(t.id.clone(), t);
+            return;
+        };
+        let undo = self.peers[to].undo;
+        t.last = new_id();
+        t.delivery = "pending";
+        t.reason = "";
+        let mut event = json!({"event":"deliver","thread":t.id,"message":t.last,"from":t.parties[side],"to":to,
+            "sender":self.peers[&t.parties[side]].public,"subject":t.subject,"kind":kind,"text":r["params"]["text"]});
+        if let Some(a) = &mut t.archive
+            && a.append(&event).is_err()
+        {
+            t.archive = None;
+        }
+        self.send(id,json!({"status":"accepted","thread":t.id,"message":t.last,"recorded":t.archive.is_some()}),r);
+        if self.clients[&id].caller
+            && let Some(view) = self.peers[&t.parties[side]].screen()
+        {
+            self.send(
+                view,
+                json!({"event":"tracking","thread":t.id}),
+                &Value::Null,
+            );
+        }
+        event["recorded"] = json!(t.archive.is_some());
+        let offer = json!({"event":"offer","thread":t.id,"message":t.last,"to":to});
+        t.pending = Some(Pending {
+            since: Instant::now(),
+            screen,
+            started: false,
+            event,
+            early: vec![],
+        });
+        if undo {
+            self.close(&mut t, "undo")
+        } else {
+            self.send(screen, offer, &Value::Null)
+        }
+        self.threads.insert(t.id.clone(), t);
+    }
+    pub(super) fn confirm(&mut self, id: usize, r: &Value) {
+        let args = &r["params"];
+        let key = self.threads.iter().find_map(|(k, t)| {
+            (t.last == args["message"] && t.pending.as_ref().is_some_and(|p| p.screen == id))
+                .then_some(k.clone())
+        });
+        let Some(mut t) = key.and_then(|k| self.threads.remove(&k)) else {
+            self.send(id, error("stale_delivery"), r);
+            return;
+        };
+        let Some(mut p) = t.pending.take() else {
+            return;
+        };
+        let mut early = vec![];
+        match string(r, "method") {
+            "ready" if !p.started => {
+                if self
+                    .peers
+                    .get(string(&p.event, "to"))
+                    .is_none_or(|peer| peer.undo)
+                {
+                    t.pending = Some(p);
+                    self.close(&mut t, "undo")
+                } else {
+                    p.started = true;
+                    let mut event = p.event.take();
+                    p.event = json!({"kind":event["kind"],"to":event["to"]});
+                    self.send(id, event.take(), &Value::Null);
+                    t.pending = Some(p);
+                }
+            }
+            "delivered" if p.started => {
+                t.delivery = "delivered";
+                t.turn.delivered(string(&p.event, "kind"), &t.last);
+                t.reason = match t.turn.state {
+                    State::Closed => "conclusion",
+                    State::Paused => "reply_limit",
+                    State::Open | State::Waiting => "",
+                };
+                t.record();
+                self.send(id, t.status(), r);
+                if !t.reason.is_empty() {
+                    self.notify(&t, None);
+                }
+                early = p.early;
+            }
+            "reject" | "unknown" => {
+                let unknown = r["method"] == "unknown" && p.started;
+                p.started = unknown;
+                t.pending = Some(p);
+                self.close(
+                    &mut t,
+                    if unknown {
+                        "unconfirmed"
+                    } else if args["reason"] == "undo" {
+                        "undo"
+                    } else {
+                        "rejected"
+                    },
+                );
+            }
+            _ => {
+                t.pending = Some(p);
+                self.send(id, error("invalid_delivery"), r)
+            }
+        }
+        self.threads.insert(t.id.clone(), t);
+        for (caller, request) in early {
+            self.input(caller, &request)
+        }
+    }
+    pub(super) fn close(&mut self, t: &mut Thread, reason: &'static str) {
+        if let Some(p) = t.pending.take() {
+            t.delivery = if p.started { "unknown" } else { "undelivered" };
+            for (id, r) in p.early {
+                self.send(id, error("closed"), &r);
+            }
+        }
+        t.turn.state = State::Closed;
+        t.reason = reason;
+        t.record();
+        self.notify(t, None);
+    }
+    pub(super) fn depart(&mut self, me: &str, id: usize, last: bool, explicit: bool) {
+        let keys: Vec<_> = self
+            .threads
+            .iter()
+            .filter_map(|(k, t)| {
+                (t.turn.state != State::Closed
+                    && t.parties.iter().any(|p| p == me)
+                    && (last
+                        || t.turn.disconnected
+                        || t.pending.as_ref().is_some_and(|p| p.screen == id)))
+                .then_some(k.clone())
+            })
+            .collect();
+        for key in keys {
+            let Some(mut t) = self.threads.remove(&key) else {
+                continue;
+            };
+            let lost_original = t.originals.as_ref().is_some_and(|views| {
+                t.parties.iter().zip(views).any(|(key, original)| {
+                    self.peers
+                        .get(key)
+                        .is_none_or(|p| !p.views.keys().any(|proof| original.contains(proof)))
+                })
+            });
+            if lost_original || (last && explicit) || t.pending.is_some() {
+                self.close(
+                    &mut t,
+                    if explicit && id != usize::MAX {
+                        "left"
+                    } else {
+                        "disconnected"
+                    },
+                );
+            } else if last {
+                t.originals.get_or_insert_with(|| {
+                    t.parties.each_ref().map(|key| {
+                        self.peers[key]
+                            .views
+                            .iter()
+                            .filter_map(|(proof, screen)| {
+                                (screen.is_some()
+                                    || self.clients.get(&id).is_some_and(|c| c.proof == *proof))
+                                .then_some(proof.clone())
+                            })
+                            .collect()
+                    })
+                });
+                t.turn.disconnected = true;
+                t.reason = "disconnected";
+                t.record();
+                self.notify(&t, None);
+            }
+            self.threads.insert(key, t);
+        }
+    }
+}

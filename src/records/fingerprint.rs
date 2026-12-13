@@ -79,7 +79,7 @@ mod tests {
     use super::*;
     #[test]
     fn python_profile_hash_rounds_decimal_ties_to_even() {
-        let profile = json!({"idle":64.000030517578125,"total":1e16});
+        let profile = json!({"idle":64.0 + 1.0 / 32768.0,"total":1e16});
         assert_eq!(
             legacy_fingerprint(&profile, &json!({})),
             "ced5b0a140223f01b374d2d29f9d18468ba3e4e30018d862842ea2af57f86620"
@@ -87,6 +87,14 @@ mod tests {
         assert_eq!(
             fingerprint(&profile, &json!({})),
             "cf4830430b799601dbd4eecb8da4e5ff46f8165ab4832130f327a87ec79eaf94"
+        );
+    }
+    #[test]
+    fn python_switches_to_scientific_notation_below_one_ten_thousandth() {
+        let profile = json!({"idle":1.23456789e-5,"total":1e-4});
+        assert_eq!(
+            fingerprint(&profile, &json!({})),
+            "2176356ace0172b82721488d1ca0edf111519a2a4446751f8346b95e44956f0b"
         );
     }
     #[test]

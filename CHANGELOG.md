@@ -2,9 +2,11 @@
 
 ## [Unreleased]
 
-### Added
+## [0.2.1] - 2026-12-14
 
-- New ACP sessions can switch from a different default to the registered model when the agent lists it. The connector verifies the selection before sending the prompt, including split model and thinking-level reports such as Gemini 4 Carbon Medium.
+### Fixed
+
+- Fixed `model_mismatch` when a new ACP session starts on a different default but offers the registered model. The connector now selects and verifies the registered model before sending the prompt, including when agents report the model and thinking level separately, as with Gemini 4 Carbon Medium.
 
 ## [0.2.0] - 2026-12-14
 
@@ -38,7 +40,8 @@
 - Find consultations by working directory and resume the original session when the agent supports it. The connector keeps recovery metadata without storing prompts or answers. Unconfirmed stops remain `unknown` until you decide how to proceed.
 - Check shared usage limits for Codex, Antigravity CLI, OpenCode Go, and Claude Code from MCP or the command line.
 
-[Unreleased]: https://github.com/ba0918/agentic-connector/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/ba0918/agentic-connector/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/ba0918/agentic-connector/releases/tag/v0.2.1
 [0.2.0]: https://github.com/ba0918/agentic-connector/releases/tag/v0.2.0
 [0.1.1]: https://github.com/ba0918/agentic-connector/releases/tag/v0.1.1
 [0.1.0]: https://github.com/ba0918/agentic-connector/releases/tag/v0.1.0

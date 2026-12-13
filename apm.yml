@@ -1,5 +1,5 @@
 name: agentic-connector
-version: 0.2.0
+version: 0.2.1
 description: agentic-connector MCP で調査やレビューを依頼し、複数モデルの議論とメインの結論を記録するスキル
 author: ba0918
 includes:

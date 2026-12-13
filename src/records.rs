@@ -95,8 +95,8 @@ pub fn path(id: &str) -> io::Result<PathBuf> {
 }
 pub fn delete(id: &str) -> io::Result<&'static str> {
     let result = path(id).and_then(|p| {
-        let _lock = storage::lock(&p, false)?;
-        fs::remove_file(p)
+        let _lock = storage::claim(&p, false)?;
+        fs::remove_file(&p)
     });
     match result {
         Ok(()) => Ok("deleted"),
@@ -127,7 +127,7 @@ pub fn recover(path: &Path, row: &mut Value) -> io::Result<()> {
     Ok(())
 }
 fn inspect(path: &Path, cwd: &Path) -> io::Result<Option<Value>> {
-    let claim = match storage::lock(path, false) {
+    let claim = match storage::claim(path, false) {
         Ok(lock) => Some(lock),
         Err(e) if e.kind() == io::ErrorKind::WouldBlock => None,
         Err(e) => return Err(e),

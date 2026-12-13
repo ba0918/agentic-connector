@@ -176,7 +176,7 @@ async fn execute(
     cancel: watch::Receiver<bool>,
 ) -> io::Result<()> {
     let path = records::path(row["id"].as_str().unwrap_or_default())?;
-    let _claim = storage::lock(&path, false)?;
+    let _claim = storage::claim(&path, job.get("id").is_none())?;
     let old = if job.get("id").is_some() {
         let mut old = records::read(&path)?;
         if old["cwd"] != row["cwd"] {

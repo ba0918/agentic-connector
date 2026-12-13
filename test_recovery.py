@@ -1,4 +1,5 @@
 import json
+import fcntl
 import os
 import signal
 
@@ -31,6 +32,22 @@ class Recovery(Sandbox):
         damaged.write_bytes(b'{"id":')
         self.assertEqual(self.submit(job("a"))[0]["answer"], "a")
         self.assertEqual(damaged.read_bytes(), b'{"id":')
+
+    def test_absent_and_deleted_ids_do_not_accumulate_files(self):
+        self.add("a")
+        directory = self.root / ".local/share/agentic-connector"
+        for i in range(3):
+            self.assertEqual(self.resume(f"{i:032x}")["status"], "not_found")
+            row, = self.submit(job("a"))
+            key = row["id"]
+            with (directory / f"{key}.json.lock").open("a") as legacy:
+                fcntl.flock(legacy, fcntl.LOCK_EX)
+                self.assertEqual(self.run_cli("delete", key), "busy")
+                self.assertEqual(self.resume(key)["status"], "busy")
+            self.assertEqual(self.run_cli("delete", key), "deleted")
+            if i == 0:
+                baseline = len(list(directory.iterdir()))
+            self.assertEqual(len(list(directory.iterdir())), baseline)
 
     def test_quota_only_update_keeps_session(self):
         item = self.add("a")

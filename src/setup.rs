@@ -132,7 +132,7 @@ pub fn install(product: Product, project: Option<&Path>, update: bool) -> Result
             (paths, json!({"command":args,"type":"local"}))
         }
     };
-    let _lock = storage::lock(&paths[0], true)?;
+    let _lock = storage::lock(&paths[0])?;
     let open = matches!(product, Product::Opencode);
     let keys: &[&[&str]] = if open { &[NESTED, DIRECT] } else { &[SERVERS] };
     let mut configs = Vec::new();

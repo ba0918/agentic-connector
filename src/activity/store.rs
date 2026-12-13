@@ -189,12 +189,16 @@ impl Store {
                 let actual = identity(&file)?;
                 let base = pinned(&file);
                 if info.uid() != Uid::effective().as_raw()
-                    || info.mode() & 0o077 != 0
                     || expected.is_some_and(|id| id != actual)
                     || base.canonicalize()? != path
                 {
                     paths.remove(&path);
                     continue;
+                }
+                // A permission change is not a replacement. Repair this
+                // verified inode or abort before writing a smaller index.
+                if info.mode() & 0o077 != 0 {
+                    file.set_permissions(Permissions::from_mode(0o700))?;
                 }
                 paths.insert(path.clone(), Some(actual));
                 store._roots.push(file);

@@ -19,6 +19,20 @@ class Activity(Sandbox):
     def batch(self, jobs, **kw):
         return self.main("delegate", cwd=self.cwd, subject="topic", jobs=jobs, **kw)
 
+    def test_temporarily_permissive_store_stays_in_user_wide_usage(self):
+        text = "x" * 100000
+        first, = self.batch([dict(job("a"), prompt=text)])
+        self.store.chmod(0o755)
+        self.env["XDG_DATA_HOME"] = str(self.root / "other")
+        client = self.connect()
+        args = dict(cwd=self.cwd, subject="other", jobs=[job("b")])
+        self.assertEqual(client("delegate", **args)[0]["answer"], "b")
+        saved = self.other("activity", cwd=self.cwd, id=first["activity_id"])
+        self.assertTrue(saved["items"][0]["text"])
+        self.assertEqual(self.store.stat().st_mode & 0o077, 0)
+        self.assertIn("activity_id", client("delegate", **args)[0])
+        self.assertGreaterEqual(json.loads(self.run_cli("storage"))["used"], len(text))
+
     def test_replaced_store_is_not_pruned_from_another_connection(self):
         self.batch([job("a")])
         self.env["XDG_DATA_HOME"] = str(self.root / "other")

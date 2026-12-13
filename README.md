@@ -9,9 +9,11 @@ Connect your main agent to multiple local ACP agents through MCP. Send jobs in p
 On x86-64 Linux or WSL, install the release with [mise](https://mise.jdx.dev/). For a private repository, [authenticate mise with GitHub](https://mise.jdx.dev/dev-tools/github-tokens.html) using an account with read access.
 
 ```bash
-mise use -g github:ba0918/agentic-connector@latest
+mise use -g github:ba0918/agentic-connector@0.1.0
 mise x -- agentic-connector --version
 ```
+
+This example pins the first release. To track eligible releases, use `@latest` instead. With mise's default 24-hour minimum release age, `@latest` cannot select the first release during its first day.
 
 With mise activated in your shell, run `agentic-connector` directly. Otherwise prefix the commands below with `mise x --`.
 
@@ -36,7 +38,7 @@ Restart the main agent and ask it to list destinations with `agents`. If the lis
 
 ## Upgrade and resume
 
-Run `mise upgrade github:ba0918/agentic-connector` or reinstall from updated source. Because `setup` saves an absolute path, repeat it with `--update` for **each existing connection** after changing mise versions, switching from Python or moving the executable. For example:
+For a pinned version, repeat `mise use -g` with the new version. For `@latest`, run `mise upgrade github:ba0918/agentic-connector`. For a source install, reinstall from updated source. Because `setup` saves an absolute path, repeat it with `--update` for **each existing connection** after changing connector versions in mise, switching from Python or moving the executable. For example:
 
 ```bash
 agentic-connector setup claude user --update

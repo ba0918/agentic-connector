@@ -9,9 +9,11 @@
 x86-64 の Linux または WSL では [mise](https://mise.jdx.dev/) でリリース版をインストールできる。非公開リポジトリの場合は、読み取り権限のあるアカウントで [mise の GitHub 認証](https://mise.jdx.dev/dev-tools/github-tokens.html)を設定する。
 
 ```bash
-mise use -g github:ba0918/agentic-connector@latest
+mise use -g github:ba0918/agentic-connector@0.1.0
 mise x -- agentic-connector --version
 ```
+
+この例では初版に固定している。最新版を追う場合は `@latest` を指定する。mise の既定設定では公開から24時間未満の版は自動選択されないため、初版の公開直後は `@latest` ではインストールできない。
 
 シェルで mise を有効にしていない場合、以下の `agentic-connector` コマンドの先頭に `mise x --` を付ける。
 
@@ -36,7 +38,9 @@ agentic-connector setup gemini user    # Antigravity CLI（agy）
 
 ## 更新と再開
 
-`mise upgrade github:ba0918/agentic-connector` を実行するか、新版のソースでインストール手順を再実行する。`setup` は絶対パスを登録するため、mise でのコネクタのバージョン変更、Python 版からの移行、実行ファイルの移動後は、接続元ごとに同じ `setup` に `--update` を付けて実行する。
+バージョンを固定した場合は、新しいバージョンを指定して `mise use -g` を再実行する。`@latest` の場合は `mise upgrade github:ba0918/agentic-connector` を実行する。ソースから導入した場合は新版のソースで再インストールする。
+
+`setup` は絶対パスを登録するため、mise でのコネクタのバージョン変更、Python 版からの移行、実行ファイルの移動後は、接続元ごとに同じ `setup` に `--update` を付けて実行する。
 
 ```bash
 agentic-connector setup claude user --update

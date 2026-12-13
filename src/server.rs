@@ -7,7 +7,7 @@ use futures_util::{StreamExt, stream::FuturesUnordered};
 use std::{
     collections::HashMap,
     fs::File,
-    io::{self, BufRead, Write},
+    io::{self, BufRead, Read, Write},
     os::fd::AsFd,
     thread,
 };
@@ -92,7 +92,22 @@ pub async fn serve(reg: &Registry) -> Result<()> {
     // after the other disconnects, so keep both outside the runtime and its shutdown.
     let (input_tx, mut lines) = mpsc::channel(8);
     thread::Builder::new().spawn(move || {
-        for line in io::stdin().lock().lines().map_while(Result::ok) {
+        let mut stdin = io::stdin().lock();
+        loop {
+            let mut line = Vec::new();
+            let Ok(1..) = stdin
+                .by_ref()
+                .take(crate::MAX_LINE as u64 + 1)
+                .read_until(b'\n', &mut line)
+            else {
+                break;
+            };
+            if line.len() > crate::MAX_LINE && !line.ends_with(b"\n") {
+                if stdin.skip_until(b'\n').is_err() {
+                    break;
+                }
+                continue;
+            }
             if input_tx.blocking_send(line).is_err() {
                 break;
             }
@@ -114,7 +129,7 @@ pub async fn serve(reg: &Registry) -> Result<()> {
             _=output.closed()=>break,
             input=lines.recv()=>{
                 let Some(line)=input else{break};
-                let Ok(req)=serde_json::from_str::<Value>(&line) else{continue};
+                let Ok(req)=serde_json::from_slice::<Value>(&line) else{continue};
                 if let Some(id)=req.get("id"){
                     let key=id.to_string();
                     let (tx,rx)=watch::channel(false);

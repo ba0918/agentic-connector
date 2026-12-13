@@ -135,6 +135,8 @@ for line in sys.stdin:
                 continue
             if "drop" in flags:
                 break
+            if "oversize" in flags:
+                update("agent_message_chunk", "x" * (16 * 1024 * 1024))
             if "empty" not in flags:
                 update("agent_message_chunk", authorize() if "ask" in flags else name)
             result = dict(stopReason=next((f for f in flags if f in (

@@ -5,7 +5,7 @@ use nix::{
 };
 use std::{io, process::Stdio, time::Duration};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout, Command},
     time::{timeout, timeout_at},
 };
@@ -114,7 +114,8 @@ impl Selection {
 pub struct Agent {
     child: Child,
     input: ChildStdin,
-    lines: Lines<BufReader<ChildStdout>>,
+    lines: BufReader<ChildStdout>,
+    partial: Vec<u8>,
     seq: u64,
     session: Option<String>,
     allow: bool,
@@ -156,7 +157,8 @@ impl Agent {
         Ok(Self {
             child,
             input,
-            lines: BufReader::new(output).lines(),
+            lines: BufReader::new(output),
+            partial: vec![],
             seq: 0,
             session: None,
             allow: profile["permission"] == "allow",
@@ -175,14 +177,19 @@ impl Agent {
     }
     async fn read(&mut self) -> Result<Value> {
         tokio::task::yield_now().await;
-        let line = self
-            .lines
-            .next_line()
+        // Cancellation can interrupt a read; retain the prefix for the stop handshake.
+        let remaining = (crate::MAX_LINE + 1).saturating_sub(self.partial.len());
+        (&mut self.lines)
+            .take(remaining as u64)
+            .read_until(b'\n', &mut self.partial)
             .await
-            .ok()
-            .flatten()
-            .ok_or(Failure::Lost)?;
-        serde_json::from_str(&line).map_err(|_| Failure::Lost)
+            .map_err(|_| Failure::Lost)?;
+        if self.partial.len() > crate::MAX_LINE && !self.partial.ends_with(b"\n") {
+            return Err(Failure::Lost);
+        }
+        let packet = serde_json::from_slice(&self.partial).map_err(|_| Failure::Lost);
+        self.partial.clear();
+        packet
     }
     fn incoming(&mut self, p: &Value, turn: Option<&mut Turn<'_>>) -> Result<Option<Value>> {
         let params = &p["params"];

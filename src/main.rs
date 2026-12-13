@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 const NAME: &str = "agentic-connector";
+const MAX_LINE: usize = 16 << 20;
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Product {

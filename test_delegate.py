@@ -31,6 +31,19 @@ class Delegation(Sandbox):
         self.assertEqual(row["status"], "invalid_workdir")
         self.assertFalse((self.work / "session-a").exists())
 
+    def test_oversized_agent_line_is_local_to_one_job(self):
+        self.add("a", "oversize")
+        self.add("b")
+        a, b = self.batch("a", "b")
+        self.assertEqual(a["status"], "unknown")
+        self.assertEqual(b["answer"], "b")
+
+    def test_oversized_client_line_is_discarded_before_next_call(self):
+        process = self.user.process
+        print(json.dumps(dict(jsonrpc="2.0", id=3, method="ping", params="x" * (16 * 1024 * 1024))),
+              file=process.stdin, flush=True)
+        self.assertEqual(self.user("agents"), [])
+
     def test_reverse_order_and_independent_failures(self):
         os.mkfifo(self.work / "gate")
         for name in ("first", "second"):

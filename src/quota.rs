@@ -337,6 +337,27 @@ pub async fn report(agents: &Agents) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn stalled_source_times_out_without_losing_a_healthy_report() {
+        let limit = Duration::from_secs(15);
+        let report = r#"{"local_command":"usage","is_error":false,"subtype":"success","num_turns":0,"result":"Current week (all models): 30% used"}"#;
+        let healthy = ["/bin/echo", report];
+        let (stalled, available) = tokio::join!(
+            biased;
+            query("agy", &["python3", "-c", "import signal; signal.pause()"], limit),
+            async {
+                let result = query("claude", &healthy, limit).await;
+                tokio::time::pause();
+                tokio::time::advance(limit).await;
+                result
+            }
+        );
+        assert_eq!(stalled["status"], "unknown");
+        assert_eq!(stalled["reason"], "timeout");
+        assert!(stalled.get("windows").is_none());
+        assert_eq!(available["windows"]["weekly"]["remaining_percent"], 70.);
+    }
+
     #[test]
     fn weekly_reset_crosses_year_and_session_reset_crosses_midnight() {
         for (now, text, expected) in [

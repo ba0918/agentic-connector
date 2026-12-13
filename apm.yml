@@ -5,3 +5,4 @@ author: ba0918
 includes:
   - .apm/skills/agentic-connector
   - .apm/skills/agentic-discussion
+  - .apm/skills/agentic-message

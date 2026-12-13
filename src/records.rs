@@ -1,0 +1,194 @@
+use crate::{NAME, Value, json, storage};
+use sha2::{Digest, Sha256};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const RETENTION: f64 = 90. * 86400.;
+pub fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
+
+// The original digest uses json.dumps(sort_keys=True), including its spaces,
+// ASCII escapes, and signed exponents padded to at least two digits.
+fn canonical(v: &Value) -> String {
+    match v {
+        Value::String(_) => v
+            .to_string()
+            .encode_utf16()
+            .map(|c| {
+                if c >= 127 {
+                    format!("\\u{c:04x}")
+                } else {
+                    String::from(c as u8 as char)
+                }
+            })
+            .collect(),
+        Value::Array(a) => format!(
+            "[{}]",
+            a.iter().map(canonical).collect::<Vec<_>>().join(", ")
+        ),
+        Value::Object(map) => format!(
+            "{{{}}}",
+            map.iter()
+                .map(|(k, v)| format!("{}: {}", canonical(&json!(k)), canonical(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Number(n) if n.is_f64() => {
+            let number = n.as_f64().unwrap_or_default();
+            let scientific = format!("{number:e}");
+            if let Some((base, power)) = scientific.split_once('e')
+                && let Ok(exp) = power.parse::<i32>()
+                && !(-4..16).contains(&exp)
+            {
+                format!("{base}e{exp:+03}")
+            } else {
+                format!("{number:?}")
+            }
+        }
+        _ => v.to_string(),
+    }
+}
+pub fn fingerprint(profile: &Value, entry: &Value) -> String {
+    let mut launch = profile.clone();
+    if let Some(obj) = launch.as_object_mut() {
+        obj.remove("quota");
+    }
+    let settings = json!([launch, entry["allow_unverified"] == true]);
+    Sha256::digest(canonical(&settings))
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+fn latest(row: &Value) -> &Value {
+    row.get("attempt").unwrap_or(row)
+}
+pub fn unresolved(row: &Value) -> Option<&Value> {
+    [latest(row), row]
+        .into_iter()
+        .find(|r| r["status"] == "unknown")
+}
+fn expired(row: &Value, now: f64) -> bool {
+    unresolved(row).is_none()
+        && latest(row)["time"]
+            .as_f64()
+            .is_some_and(|t| t <= now - RETENTION)
+}
+fn root() -> io::Result<PathBuf> {
+    Ok(storage::xdg("XDG_DATA_HOME", ".local/share")?.join(NAME))
+}
+pub fn path(id: &str) -> io::Result<PathBuf> {
+    if id.len() != 32
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    Ok(root()?.join(format!("{id}.json")))
+}
+pub fn delete(id: &str) -> io::Result<&'static str> {
+    let result = path(id).and_then(|p| {
+        let _lock = storage::lock(&p, false)?;
+        fs::remove_file(p)
+    });
+    match result {
+        Ok(()) => Ok("deleted"),
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok("busy"),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok("not_found"),
+        Err(e) => Err(e),
+    }
+}
+pub fn read(path: &Path) -> io::Result<Value> {
+    Ok(serde_json::from_slice(&fs::read(path)?)?)
+}
+pub fn save(path: &Path, row: &Value) -> io::Result<()> {
+    storage::replace(path, &row.to_string())
+}
+pub fn recover(path: &Path, row: &mut Value) -> io::Result<()> {
+    fn interrupted(work: &mut Value) -> bool {
+        if matches!(work["status"].as_str(), Some("starting" | "running")) {
+            work["status"] = json!("unknown");
+            true
+        } else {
+            false
+        }
+    }
+    let changed = interrupted(row);
+    if row.get_mut("attempt").is_some_and(interrupted) || changed {
+        save(path, row)?
+    }
+    Ok(())
+}
+fn inspect(path: &Path, cwd: &Path) -> io::Result<Option<Value>> {
+    let claim = match storage::lock(path, false) {
+        Ok(lock) => Some(lock),
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => None,
+        Err(e) => return Err(e),
+    };
+    let mut row = read(path)?;
+    if row["cwd"].as_str().map(Path::new) != Some(cwd) {
+        return Ok(None);
+    }
+    if claim.is_some() {
+        recover(path, &mut row)?;
+        if expired(&row, now()) {
+            fs::remove_file(path)?;
+            return Ok(None);
+        }
+    }
+    Ok(Some(row))
+}
+pub fn list(cwd: &Path) -> io::Result<Value> {
+    let mut rows = vec![];
+    let base = root()?;
+    if base.try_exists()? {
+        for file in fs::read_dir(base)? {
+            let p = file?.path();
+            if !p.extension().is_some_and(|s| s == "json")
+                || !p
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|id| path(id).is_ok())
+            {
+                continue;
+            }
+            match inspect(&p, cwd) {
+                Ok(Some(row)) => rows.push(row),
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => (),
+            }
+        }
+    }
+    let time = |r: &Value| latest(r)["time"].as_f64().unwrap_or_default();
+    rows.sort_by(|a, b| time(b).total_cmp(&time(a)));
+    Ok(Value::Array(rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn python_profile_hash_survives_unicode_and_float_formatting() {
+        let profile = json!({"args":["日本語😃"],"command":"cmd","idle":1e-5,"total":1e6,"history":"id","permission":"deny"});
+        assert_eq!(
+            fingerprint(&profile, &json!({})),
+            "d8f1af644a2f9067476a50c90d84f29a589c0c48b36cb71919b1809ad793569f"
+        );
+    }
+    #[test]
+    fn retention_counts_from_last_attempt_and_protects_unknown() {
+        let mut row =
+            json!({"status":"answered","time":1,"attempt":{"time":100,"status":"load_failed"}});
+        assert!(!expired(&row, 99. + RETENTION));
+        assert!(expired(&row, 100. + RETENTION));
+        row["attempt"]["status"] = json!("unknown");
+        assert!(!expired(&row, 200. + RETENTION));
+    }
+}

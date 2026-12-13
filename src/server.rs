@@ -19,6 +19,9 @@ async fn call(reg: &Registry, name: &str, args: Value) -> Result<Value> {
     }
     match name {
         "register" => reg.register(args),
+        "consultations" => Ok(crate::records::list(&crate::directory(
+            std::path::Path::new(args["cwd"].as_str().unwrap_or_default()),
+        )?)?),
         "agents" => Ok(Value::Array(reg.agents()?.into_values().collect())),
         _ => Ok(json!({"error":"invalid_arguments"})),
     }

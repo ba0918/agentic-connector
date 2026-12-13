@@ -75,6 +75,9 @@ for line in sys.stdin:
                 continue
             update("user_message_chunk", archive.read_text())
             update("agent_message_chunk", name)
+            if "large-history" in flags:
+                for _ in range(5):
+                    update("agent_message_chunk", "x" * (1 << 20))
             result = dict(models=dict(currentModelId="m", availableModels=[]))
             if "invalid-load" in flags:
                 result = json.loads(flags[flags.index("invalid-load") + 1])
@@ -145,6 +148,10 @@ for line in sys.stdin:
                 break
             if "oversize" in flags:
                 update("agent_message_chunk", "x" * (16 * 1024 * 1024))
+            if "large-answer" in flags:
+                pending = msg["id"]
+                for _ in range(5):
+                    update("agent_message_chunk", "x" * (1 << 20))
             if "empty" not in flags:
                 update("agent_message_chunk", authorize() if "ask" in flags else name)
             result = dict(stopReason=next((f for f in flags if f in (

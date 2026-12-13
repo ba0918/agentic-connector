@@ -42,6 +42,8 @@ Ask the main agent to call `consultations` with the original working directory a
 
 Use an absolute `cwd` for `delegate`. Resolved directory paths must be valid UTF-8. A batch accepts up to 16 jobs. The combined UTF-8 size of `subject` and the resolved `cwd`, multiplied by the job count, must not exceed 4 MiB. Larger batches return `invalid_arguments` before any agent starts. Split the batch or shorten the subject.
 
+Each job or `history` request accepts up to 4 MiB of UTF-8 message text and 16,384 text chunks. At 16 jobs, that allows 64 MiB of text per batch. If either limit is exceeded, the connector returns `reason: message_limit` without partial text. History returns `load_failed`. For a running job, the connector requests cancellation and reports `cancelled` if confirmed, otherwise `unknown`. Other jobs continue.
+
 MCP and ACP input lines are limited to 16 MiB. The connector skips oversized MCP lines and fails only the affected job for oversized ACP lines. Read MCP replies while sending requests: the connection closes on overload and the connector requests cancellation of active work. Each connection supports 128 active requests and 128 queued replies, with a 16 MiB reply budget including the current write. A single larger reply can use the budget alone.
 
 ## Check quota before a review

@@ -129,6 +129,10 @@ async fn run(
     let result = match outcome {
         Ok(value) => value,
         Err(Failure::Expired(reason)) => interruption(reason, agent.cancel().await),
+        Err(Failure::MessageLimit) if agent.sent => {
+            interruption("message_limit", agent.cancel().await)
+        }
+        Err(Failure::MessageLimit) => json!({"status":"load_failed","reason":"message_limit"}),
         Err(Failure::Lost) => json!({"status":"unknown"}),
         Err(Failure::Storage) if agent.sent => interruption("storage_error", agent.cancel().await),
         Err(Failure::Storage) => json!({"status":"storage_error"}),

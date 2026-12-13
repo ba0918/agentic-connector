@@ -48,6 +48,17 @@ class Delegation(Sandbox):
         self.assertEqual(a["status"], "unknown")
         self.assertEqual(b["answer"], "b")
 
+    def test_cumulative_message_limit_is_local_and_never_returns_partial_text(self):
+        self.add("long", "large-answer")
+        self.add("normal", "large-history")
+        long, normal = self.batch("long", "normal")
+        self.assertFalse("answer" in long)
+        self.assertEqual(long["reason"], "message_limit")
+        self.assertEqual(normal["answer"], "normal")
+        history = self.user("history", cwd=str(self.work), id=normal["id"])
+        self.assertFalse("messages" in history)
+        self.assertEqual(history["reason"], "message_limit")
+
     def test_oversized_client_line_is_discarded_before_next_call(self):
         process = self.user.process
         print(json.dumps(dict(jsonrpc="2.0", id=3, method="ping", params="x" * (16 * 1024 * 1024))),

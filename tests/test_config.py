@@ -214,6 +214,19 @@ class Setup(Sandbox):
         self.assertEqual(self.run_cli(*args), "unchanged")
         self.assertIn("https://example.org/*", path.read_text())
 
+    def test_new_server_is_inserted_only_in_the_last_existing_config(self):
+        direct = self.work / "opencode.json"
+        hidden = self.work / ".opencode/opencode.jsonc"
+        hidden.parent.mkdir()
+        direct.write_text('{"other": 1}\n')
+        hidden.write_text('{"other": 2}')
+        args = ["setup", "opencode", "project", "--project", str(self.work)]
+        self.assertEqual(self.run_cli(*args), "added")
+        self.assertEqual(direct.read_text(), '{"other": 1}\n')
+        updated = json.loads(hidden.read_text())
+        self.assertEqual(updated["other"], 2)
+        self.assertIn("agentic-connector", updated["mcp"]["servers"])
+
     def test_project_hidden_config_conflict_with_direct_file(self):
         direct = self.work / "opencode.json"
         direct.write_text("{}")
@@ -258,5 +271,6 @@ class Setup(Sandbox):
             self.assertEqual(json.loads(path.read_bytes()), data)
             self.assertEqual(self.run_cli(*args, "--update"), "updated")
             self.assertEqual(original, path.read_bytes())
-            self.assertEqual(entries(data)["existing"], {})
-            self.assertEqual(data["other"], 1)
+            updated = json.loads(path.read_bytes())
+            self.assertEqual(entries(updated)["existing"], {})
+            self.assertEqual(updated["other"], 1)

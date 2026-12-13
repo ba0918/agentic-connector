@@ -31,16 +31,18 @@ fn edit(text: &mut String, keys: &[&str], entry: &Value) -> Result<()> {
     Ok(())
 }
 
+type KeyPath = &'static [&'static str];
+
 struct Config {
     path: PathBuf,
     text: String,
-    changes: Vec<&'static [&'static str]>,
+    changes: Vec<KeyPath>,
 }
 const SERVERS: &[&str] = &["mcpServers", NAME];
 const NESTED: &[&str] = &["mcp", "servers", NAME];
 const DIRECT: &[&str] = &["mcp", NAME];
 
-fn outside(path: &Path, project: Option<&Path>) -> bool {
+fn link_escapes_project(path: &Path, project: Option<&Path>) -> bool {
     project.is_some_and(|base| {
         path.is_symlink() && !path.canonicalize().is_ok_and(|p| p.starts_with(base))
     })
@@ -49,8 +51,7 @@ fn outside(path: &Path, project: Option<&Path>) -> bool {
 struct Installation {
     paths: Vec<PathBuf>,
     entry: Value,
-    keys: &'static [&'static [&'static str]],
-    jsonc: bool,
+    product: Product,
 }
 
 pub fn install(product: Product, project: Option<&Path>, update: bool) -> Result<&'static str> {
@@ -85,7 +86,7 @@ pub fn install(product: Product, project: Option<&Path>, update: bool) -> Result
                 .unwrap_or(storage::config()?.join("opencode"));
             let mut roots = vec![base.clone()];
             let hidden = base.join(".opencode");
-            if outside(&hidden, project) {
+            if link_escapes_project(&hidden, project) {
                 return Ok("conflict");
             }
             if project.is_some() && hidden.exists() {
@@ -101,12 +102,10 @@ pub fn install(product: Product, project: Option<&Path>, update: bool) -> Result
             (paths, json!({"command":args,"type":"local"}))
         }
     };
-    let jsonc = matches!(product, Product::Opencode);
     let installation = Installation {
         paths,
         entry,
-        jsonc,
-        keys: if jsonc { &[NESTED, DIRECT] } else { &[SERVERS] },
+        product,
     };
     installation.apply(project, update)
 }
@@ -117,31 +116,44 @@ struct Plan {
 }
 
 impl Installation {
+    fn existing_entries<'a>(
+        keys: &'static [KeyPath],
+        data: &'a Value,
+    ) -> impl Iterator<Item = (KeyPath, &'a Value)> {
+        keys.iter().copied().filter_map(move |key| {
+            let value = key.iter().try_fold(data, |v, k| v.get(*k))?;
+            Some((key, value))
+        })
+    }
+
     fn plan(&self, project: Option<&Path>, update: bool) -> Result<Option<Plan>> {
+        let (keys, jsonc): (&[KeyPath], bool) = match self.product {
+            Product::Opencode => (&[NESTED, DIRECT], true),
+            _ => (&[SERVERS], false),
+        };
         let mut configs = Vec::new();
         let mut found = false;
         for path in &self.paths {
-            if outside(path, project) {
+            if link_escapes_project(path, project) {
                 return Ok(None);
             }
             if !path.try_exists()? {
                 continue;
             }
             let text = fs::read_to_string(path)?;
-            let Some(data) = unique(&parse(&text, self.jsonc)?) else {
+            let Some(data) = unique(&parse(&text, jsonc)?) else {
                 return Ok(None);
             };
             let mut changes = vec![];
-            for &key in self.keys {
-                if let Some(old) = key.iter().try_fold(&data, |v, k| v.get(*k)) {
-                    found = true;
-                    if old != &self.entry {
-                        if !update {
-                            return Ok(None);
-                        }
-                        changes.push(key)
-                    }
+            for (key, old) in Self::existing_entries(keys, &data) {
+                found = true;
+                if old == &self.entry {
+                    continue;
                 }
+                if !update {
+                    return Ok(None);
+                }
+                changes.push(key);
             }
             configs.push(Config {
                 path: path.clone(),
@@ -150,23 +162,19 @@ impl Installation {
             });
         }
         if !found {
-            if configs.is_empty() {
-                configs.push(Config {
-                    path: self.paths[0].clone(),
-                    text: "{}".into(),
-                    changes: vec![],
-                })
-            }
-            configs
-                .last_mut()
-                .context("Missing config")?
-                .changes
-                .push(self.keys[0]);
+            let mut target = configs.pop().unwrap_or_else(|| Config {
+                path: self.paths[0].clone(),
+                text: "{}".into(),
+                changes: vec![],
+            });
+            target.changes.push(keys[0]);
+            return Ok(Some(Plan {
+                configs: vec![target],
+                status: "added",
+            }));
         }
         configs.retain(|config| !config.changes.is_empty());
-        let status = if !found {
-            "added"
-        } else if configs.is_empty() {
+        let status = if configs.is_empty() {
             "unchanged"
         } else {
             "updated"

@@ -85,7 +85,7 @@ async fn respond(reg: &Registry, request: &Value, cancel: &watch::Receiver<bool>
     let mut response = json!({"jsonrpc":"2.0","id":request["id"]});
     let result = match request["method"].as_str() {
         Some("initialize") => {
-            json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":NAME,"version":"1"}})
+            json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":NAME,"version":crate::VERSION}})
         }
         Some("ping") => json!({}),
         Some("tools/list") => json!({"tools":*TOOLS}),

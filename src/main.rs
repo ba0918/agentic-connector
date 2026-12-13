@@ -16,7 +16,8 @@ use clap::{CommandFactory, Parser, ValueEnum};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-const NAME: &str = "agentic-connector";
+const NAME: &str = env!("CARGO_PKG_NAME");
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_LINE: usize = 16 << 20;
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -33,6 +34,7 @@ enum Scope {
 
 #[derive(Parser)]
 #[command(
+    version,
     about = "Local MCP connector for Linux and WSL",
     disable_help_subcommand = true
 )]

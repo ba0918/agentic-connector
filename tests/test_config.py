@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -36,7 +37,8 @@ class Sandbox(unittest.TestCase):
             line = proc.stdout.readline()
             self.assertTrue(line, "missing MCP response")
             return json.loads(line)["result"]
-        self.assertIn("tools", rpc("initialize", protocolVersion="2025-06-18")["capabilities"])
+        initialized = rpc("initialize", protocolVersion="2025-06-18")
+        self.assertIn("tools", initialized["capabilities"])
         self.assertIn("register", [t["name"] for t in rpc("tools/list")["tools"]])
 
         def call(tool, **args):
@@ -48,6 +50,7 @@ class Sandbox(unittest.TestCase):
                   file=proc.stdin, flush=True)
         call.start = start
         call.process = proc
+        call.server_info = initialized["serverInfo"]
         return call
 
 
@@ -59,6 +62,15 @@ def profile(*args):
 def registration(name="a", *args):
     return dict(name=name, agent="example", model="m", scope="user",
                 profiles={"read": profile(*args)})
+
+
+class Version(Sandbox):
+    def test_cli_and_mcp_report_the_package_version(self):
+        package = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))["package"]
+        with self.subTest(interface="MCP"):
+            self.assertEqual(self.connect().server_info["version"], package["version"])
+        with self.subTest(interface="CLI"):
+            self.assertEqual(self.run_cli("--version"), f'{package["name"]} {package["version"]}')
 
 
 class Registry(Sandbox):

@@ -46,7 +46,7 @@ async fn codex(child: &mut Child) -> Option<Value> {
     let input = child.stdin.as_mut()?;
     let mut out = BufReader::new(child.stdout.take()?).take(MAX + 1);
     for packet in [
-        json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":crate::NAME,"version":"1"}}}),
+        json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":crate::NAME,"version":crate::VERSION}}}),
         json!({"method":"initialized"}),
         json!({"id":2,"method":"account/rateLimits/read","params":{}}),
     ] {

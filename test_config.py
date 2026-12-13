@@ -106,6 +106,12 @@ class Registry(Sandbox):
 
 
 class Setup(Sandbox):
+    def test_large_integer_survives_setup(self):
+        path = self.root / ".claude.json"
+        path.write_text('{"other":18446744073709551617}')
+        self.run_cli("setup", "claude", "user")
+        self.assertEqual(json.loads(path.read_bytes())["other"], 18446744073709551617)
+
     def test_gemini_user_setup_preserves_other_antigravity_servers(self):
         path = self.root / ".gemini/config/mcp_config.json"
         path.parent.mkdir(parents=True)

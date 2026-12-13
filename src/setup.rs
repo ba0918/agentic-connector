@@ -64,8 +64,8 @@ fn edit(text: &mut String, keys: &[&str], entry: &Value) -> Result<()> {
             .iter()
             .rev()
             .fold(entry.clone(), |v, k| json!({(*k):v}));
-        let comma = if obj.properties.is_empty() { "" } else { "," };
-        text.insert_str(obj.range.start + 1, &format!("\"{key}\":{nested}{comma}"));
+        let comma = if obj.properties.is_empty() { "" } else { ", " };
+        text.insert_str(obj.range.start + 1, &format!("\"{key}\": {nested}{comma}"));
         return Ok(());
     }
     let range = node.range();
@@ -184,10 +184,6 @@ pub fn install(product: Product, project: Option<&Path>, update: bool) -> Result
     for config in configs.iter_mut().filter(|c| !c.changes.is_empty()) {
         for key in &config.changes {
             edit(&mut config.text, key, &entry)?
-        }
-        if config.path.extension().is_some_and(|e| e == "json") {
-            let data = unique(&parse(&config.text, open)?).context("Ambiguous settings")?;
-            config.text = serde_json::to_string_pretty(&data)?;
         }
         changed = true;
     }

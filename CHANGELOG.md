@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-13
+
 ### Added
 
 - Connect DeepSeek Harness across all profiles with `agentic-connector setup dsh user`.
@@ -17,5 +19,6 @@
 - Find consultations by working directory and resume the original session when the agent supports it. The connector keeps recovery metadata without storing prompts or answers. Unconfirmed stops remain `unknown` until you decide how to proceed.
 - Check shared usage limits for Codex, Antigravity CLI, OpenCode Go, and Claude Code from MCP or the command line.
 
-[Unreleased]: https://github.com/ba0918/agentic-connector/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/ba0918/agentic-connector/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/ba0918/agentic-connector/releases/tag/v0.1.1
 [0.1.0]: https://github.com/ba0918/agentic-connector/releases/tag/v0.1.0

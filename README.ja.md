@@ -9,11 +9,11 @@
 x86-64 の Linux または WSL では [mise](https://mise.jdx.dev/) でリリース版をインストールできる。非公開リポジトリの場合は、読み取り権限のあるアカウントで [mise の GitHub 認証](https://mise.jdx.dev/dev-tools/github-tokens.html)を設定する。
 
 ```bash
-mise use -g github:ba0918/agentic-connector@0.1.0
+mise use -g github:ba0918/agentic-connector@0.1.1
 mise x -- agentic-connector --version
 ```
 
-この例では初版に固定している。最新版を追う場合は `@latest` を指定する。mise の既定設定では公開から24時間未満の版は自動選択されないため、初版の公開直後は `@latest` ではインストールできない。
+この例ではバージョンを固定している。最新版を追う場合は `@latest` を指定する。mise の既定設定では公開から24時間未満の版は自動選択されない。
 
 シェルで mise を有効にしていない場合、以下の `agentic-connector` コマンドの先頭に `mise x --` を付ける。
 
@@ -30,7 +30,7 @@ export PATH="$HOME/.local/bin:$PATH"
 agentic-connector setup claude user    # Claude Code
 agentic-connector setup opencode user  # OpenCode
 agentic-connector setup gemini user    # Antigravity CLI（agy）
-agentic-connector setup dsh user       # DeepSeek Harness（未リリース。ソースからビルド）
+agentic-connector setup dsh user       # DeepSeek Harness
 ```
 
 メインを再起動し、「agentic-connector の `agents` で委譲先を一覧にして」と頼む。一覧が空なら、利用する ACP 対応 CLI を用意し、メインに `register` で委譲先と起動設定を登録してもらう。詳しくは[接続と登録](docs/spec/registration.md)を参照。

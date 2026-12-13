@@ -9,11 +9,11 @@ Connect your main agent to multiple local ACP agents through MCP. Send jobs in p
 On x86-64 Linux or WSL, install the release with [mise](https://mise.jdx.dev/). For a private repository, [authenticate mise with GitHub](https://mise.jdx.dev/dev-tools/github-tokens.html) using an account with read access.
 
 ```bash
-mise use -g github:ba0918/agentic-connector@0.1.0
+mise use -g github:ba0918/agentic-connector@0.1.1
 mise x -- agentic-connector --version
 ```
 
-This example pins the first release. To track eligible releases, use `@latest` instead. With mise's default 24-hour minimum release age, `@latest` cannot select the first release during its first day.
+This example pins a specific version. To track eligible releases, use `@latest` instead. By default, mise excludes releases less than 24 hours old from automatic selection.
 
 With mise activated in your shell, run `agentic-connector` directly. Otherwise prefix the commands below with `mise x --`.
 
@@ -30,7 +30,7 @@ Run the command for your main agent. `setup` registers the absolute executable p
 agentic-connector setup claude user    # Claude Code
 agentic-connector setup opencode user  # OpenCode
 agentic-connector setup gemini user    # Antigravity CLI (agy)
-agentic-connector setup dsh user       # DeepSeek Harness (unreleased; build from source)
+agentic-connector setup dsh user       # DeepSeek Harness
 ```
 
 For a project connection, use `agentic-connector setup claude project --project "$PWD"` or replace `claude` with `opencode`. Antigravity CLI and DeepSeek Harness support user scope only. DSH reads `$DSH_HOME/cordis.patch.yml` (default: `~/.dsh/cordis.patch.yml`) across all profiles.

@@ -1,5 +1,5 @@
 name: agentic-connector
-version: 0.1.0
+version: 0.1.1
 description: 外部エージェントへの委譲を判断し、agentic-connector MCP で並列調査やレビューを依頼するスキル
 author: ba0918
 includes:

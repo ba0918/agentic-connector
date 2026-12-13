@@ -1,7 +1,6 @@
-import asyncio
+import json
 import os
 import signal
-from unittest.mock import patch
 
 from test_config import Sandbox, registration
 from test_delegate import job, PEER
@@ -70,32 +69,10 @@ class Recovery(Sandbox):
         self.assertEqual(saved["progress"], row["progress"])
         self.assertEqual([m["text"] for m in history["messages"]], ["task-a", "a"])
 
-    def test_permission_during_load_extends_idle_through_prompt(self):
-        from delegate import worker
-        from records import Records
-
-        item = self.add("a", "ask-load", "empty")
+    def test_permission_during_load_survives_prompt(self):
+        self.add("a", "ask-load", "empty")
         key = self.submit(job("a"))[0]["id"]
-        loading = self.work / "loading"
-
-        class Store(Records):
-            def write(self, record):
-                super().write(record)
-                if record["status"] == "running":
-                    now[0] = 111
-
-        now = [100]
-
-        def clock():
-            return max(now[0], 105) if loading.exists() else now[0]
-
-        async def resume():
-            asyncio.get_running_loop().time = clock
-            request = dict(cwd=self.cwd, batch="resume", subject="topic")
-            return await worker(Store(), {"a": item}, request, dict(id=key, prompt="follow"), False)
-
-        with patch.dict(os.environ, self.env, clear=True):
-            row = asyncio.run(resume())
+        row = self.resume(key)
         self.assertEqual(row["status"], "no_answer")
         self.assertEqual(row["progress"]["kind"], "permission")
         self.assertEqual((self.work / "session-a").read_text(), "follow")
@@ -200,44 +177,35 @@ class Recovery(Sandbox):
         self.assertEqual((self.work / "session-slow").read_text(), "follow")
         self.assertEqual((self.work / "slow").read_text(), "follow")
 
-    def test_history_timeout_never_cancels_unknown_work(self):
-        from delegate import worker
-        from records import Records
-        item = self.add("a", "drop", "stall-load")
+    def test_history_interruption_never_cancels_unknown_work(self):
+        self.add("a", "drop", "stall-load")
         row, = self.submit(job("a"))
         self.assertEqual(row["status"], "unknown")
         os.mkfifo(self.work / "loading")
-        fd = os.open(self.work / "loading", os.O_RDWR | os.O_NONBLOCK)
-        self.addCleanup(os.close, fd)
-
-        async def load():
-            loop = asyncio.get_running_loop()
-            now = [100]
-            loop.time = lambda: now[0]
-            def expire():
-                loop.remove_reader(fd)
-                now[0] = 110
-            loop.add_reader(fd, expire)
-            request = dict(cwd=self.cwd, batch="history", subject="")
-            return await worker(Records(), {"a": item}, request, dict(id=row["id"]), True)
-
-        with patch.dict(os.environ, self.env, clear=True):
-            result = asyncio.run(load())
-        self.assertEqual(result.get("reason"), "idle")
+        signal.alarm(8)
+        self.addCleanup(signal.alarm, 0)
+        main = self.connect()
+        main.start("history", cwd=self.cwd, id=row["id"])
+        (self.work / "loading").read_text()
+        main.process.stdin.close()
+        main.process.wait(5)
         self.assertFalse((self.work / "cancel-a").exists())
         self.assertEqual(self.user("consultations", cwd=self.cwd)[0]["status"], "unknown")
 
+    def age(self, key, days, *, attempt=False):
+        path = self.root / ".local/share/agentic-connector" / f"{key}.json"
+        saved = json.loads(path.read_bytes())
+        work = saved["attempt"] if attempt else saved
+        work["time"] -= days * 86400
+        if "progress" in work:
+            work["progress"]["time"] -= days * 86400
+        path.write_text(json.dumps(saved))
+        return saved
+
     def aged_consultation(self, *flags):
-        from records import Records
         self.add("a", *flags)
         original, = self.submit(job("a"))
-        with patch.dict(os.environ, self.env, clear=True):
-            store = Records()
-        saved = store.read(original["id"])
-        saved["time"] -= 89 * 86400
-        saved["progress"]["time"] -= 89 * 86400
-        store.write(saved)
-        return store, saved
+        return self.age(original["id"], 89)
 
     def pause_resume(self, key):
         os.mkfifo(self.work / "loading")
@@ -249,10 +217,10 @@ class Recovery(Sandbox):
         return main.process
 
     def test_interrupted_resume_attempt(self):
-        store, original = self.aged_consultation("ask-load", "pause-load")
+        original = self.aged_consultation("ask-load", "pause-load")
         key = original["id"]
         process = self.pause_resume(key)
-        active, = store.list(self.cwd, original["time"] + 91 * 86400)
+        active, = self.user("consultations", cwd=self.cwd)
         process.kill()
         process.wait()
         self.assertEqual(active["attempt"]["status"], "starting")
@@ -264,10 +232,11 @@ class Recovery(Sandbox):
         retry = self.resume(key)
         self.assertEqual(retry["status"], "unknown")
         self.assertEqual(retry["progress"], recovered["attempt"]["progress"])
-        self.assertEqual(store.list(self.cwd, original["time"] + 200 * 86400), [recovered])
+        aged = self.age(key, 200, attempt=True)
+        self.assertEqual(self.user("consultations", cwd=self.cwd), [aged])
 
     def test_disconnected_resume_attempt_before_progress(self):
-        store, original = self.aged_consultation("pause-load")
+        original = self.aged_consultation("pause-load")
         process = self.pause_resume(original["id"])
         active, = self.user("consultations", cwd=self.cwd)
         process.stdin.close()
@@ -275,28 +244,30 @@ class Recovery(Sandbox):
         saved, = self.user("consultations", cwd=self.cwd)
         self.assertFalse(saved["attempt"]["stopped"])
         self.assertEqual(saved["attempt"]["status"], "unknown")
-        self.assertEqual(store.list(self.cwd, original["time"] + 200 * 86400), [saved])
+        aged = self.age(original["id"], 200, attempt=True)
+        self.assertEqual(self.user("consultations", cwd=self.cwd), [aged])
         self.assertEqual(active["attempt"]["status"], "starting")
 
     def test_failed_resume_attempt_extends_retention(self):
-        store, original = self.aged_consultation()
+        original = self.aged_consultation()
         (self.work / "session-a").unlink()
         failed = self.resume(original["id"])
         self.assertEqual(failed["status"], "load_failed")
-        end = failed["time"] + 90 * 86400
-        self.assertEqual(len(store.list(self.cwd, original["time"] + 91 * 86400)), 1)
-        self.assertEqual(len(store.list(self.cwd, end - 1)), 1)
-        self.assertEqual(store.list(self.cwd, end), [])
+        self.age(original["id"], 91)
+        aged = self.age(original["id"], 89, attempt=True)
+        self.assertEqual(self.user("consultations", cwd=self.cwd), [aged])
+        self.age(original["id"], 2, attempt=True)
+        self.assertEqual(self.user("consultations", cwd=self.cwd), [])
 
     def test_only_confirmed_records_expire(self):
         self.add("ok")
         self.add("lost", "drop")
-        self.submit(job("ok"), job("lost"))
-        from records import Records
-        with patch.dict(os.environ, self.env, clear=True):
-            store = Records()
-        end = max(r["time"] for r in self.user("consultations", cwd=self.cwd)) + 90 * 86400
-        self.assertEqual(len(store.list(self.cwd, end - 60)), 2)
-        self.assertEqual([r["name"] for r in store.list(self.cwd, end)], ["lost"])
+        rows = self.submit(job("ok"), job("lost"))
+        for row in rows:
+            self.age(row["id"], 89)
+        self.assertEqual(len(self.user("consultations", cwd=self.cwd)), 2)
+        for row in rows:
+            self.age(row["id"], 2)
+        self.assertEqual([r["name"] for r in self.user("consultations", cwd=self.cwd)], ["lost"])
         self.assertTrue((self.work / "session-ok").exists())
         self.assertTrue((self.work / "ok").exists())

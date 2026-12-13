@@ -20,7 +20,24 @@ pub struct Turn<'a> {
     start: Instant,
     state: Progress,
 }
-impl Turn<'_> {
+impl<'a> Turn<'a> {
+    pub fn new(
+        row: &'a mut Value,
+        old: Option<&'a Value>,
+        history: bool,
+        path: &'a Path,
+        profile: &Value,
+    ) -> Self {
+        let seconds = |key: &str| profile[key].as_f64().unwrap_or_default();
+        Self {
+            row,
+            path,
+            old,
+            history,
+            start: Instant::now(),
+            state: Progress::new(seconds("idle"), seconds("total")),
+        }
+    }
     fn elapsed(&self) -> f64 {
         self.start.elapsed().as_secs_f64()
     }
@@ -194,15 +211,7 @@ async fn execute(
         return Ok(());
     }
     *row = candidate;
-    let seconds = |key: &str| profile[key].as_f64().unwrap_or_default();
-    let mut turn = Turn {
-        row,
-        path: &path,
-        old: old.as_ref(),
-        history,
-        start: Instant::now(),
-        state: Progress::new(seconds("idle"), seconds("total")),
-    };
+    let mut turn = Turn::new(row, old.as_ref(), history, &path, profile);
     run(&mut turn, entry, profile, job, cancel)
         .await
         .map_err(|_| io::Error::other("Cannot save consultation"))

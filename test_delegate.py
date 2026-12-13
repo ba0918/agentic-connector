@@ -98,14 +98,6 @@ class Delegation(Sandbox):
                     self.assertEqual(row["status"], "model_mismatch")
                     self.assertFalse((self.work / name).exists())
 
-    def test_invalid_tool_ids_never_authorize(self):
-        from acp import permission
-        for invalid in (1, ["tool"]):
-            request = dict(sessionId="s", toolCall=dict(toolCallId=invalid),
-                           options=[dict(optionId="yes", kind="allow_once", name="Allow")])
-            with self.subTest(invalid=invalid):
-                self.assertEqual(permission(request, "s", "allow"), {"outcome": "cancelled"})
-
     def test_only_one_time_permissions(self):
         self.add("yes", "ask", permission="allow")
         self.add("no", "ask")

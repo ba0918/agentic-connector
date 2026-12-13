@@ -366,7 +366,10 @@ impl Agent {
                 json!({"sessionId":self.session,"prompt":[{"type":"text","text":job["prompt"]}]}),
             )
             .await?;
-        self.stopped = confirmed(&result);
+        self.finish_prompt(t, &result)
+    }
+    fn finish_prompt(&mut self, t: &Turn<'_>, result: &Value) -> Result<Value> {
+        self.stopped = confirmed(result);
         t.deadline()?;
         Ok(match result["stopReason"].as_str().ok_or(Failure::Lost)? {
             "cancelled" => json!({"status":"cancelled"}),
@@ -434,6 +437,34 @@ fn session_error(error: Failure) -> Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(start_paused = true)]
+    async fn expiry_after_session_save_blocks_delivery_and_late_end_only_confirms_stop() {
+        for (idle, total, expected) in [(10, 20, "idle"), (20, 10, "total")] {
+            let dir = tempfile::tempdir_in(".").unwrap();
+            let file = dir.path().join("record.json");
+            let profile = json!({"command":"python3","args":["-B",std::path::Path::new("peer.py").canonicalize().unwrap(),"a"],"idle":idle,"total":total});
+            let mut agent = Agent::launch(&profile, dir.path().to_str().unwrap()).unwrap();
+            agent.session = Some("session-a".into());
+            let mut row = json!({"session":"session-a","status":"running"});
+            let mut turn = Turn::new(&mut row, None, false, &file, &profile);
+            assert!(turn.persist(true).is_ok());
+            tokio::time::advance(Duration::from_secs(10)).await;
+            let sent = agent
+                .rpc(
+                    &mut turn,
+                    "session/prompt",
+                    json!({"sessionId":"session-a","prompt":[{"type":"text","text":"late"}]}),
+                )
+                .await;
+            assert!(matches!(sent,Err(Failure::Expired(reason)) if reason==expected));
+            assert!(!agent.sent);
+            assert!(!dir.path().join("session-a").exists());
+            let late = agent.finish_prompt(&turn, &json!({"stopReason":"end_turn"}));
+            assert!(matches!(late,Err(Failure::Expired(reason)) if reason==expected));
+            assert!(agent.cancel().await);
+            agent.close().await;
+        }
+    }
     #[test]
     fn malformed_tool_ids_never_authorize() {
         for id in [json!(1), json!(["tool"])] {

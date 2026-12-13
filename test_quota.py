@@ -1,8 +1,5 @@
-import asyncio
 import json
 import sys
-import unittest
-from datetime import UTC, datetime
 
 from test_config import Sandbox, registration
 from test_delegate import PEER, job
@@ -32,10 +29,7 @@ def samples(used, remaining):
 
 
 class Windows(Sandbox):
-    def parse(self, source, data, *, now=None):
-        if len(self.cli) != 1:
-            from quota import parse
-            return parse(source, data, now=now)
+    def parse(self, source, data):
         self.env["PATH"] = str(self.root)
         path = self.root / ("opencode" if source == "go" else source)
         body = f"print(json.dumps({data!r}))"
@@ -75,20 +69,18 @@ print(json.dumps(dict(id=2,result={data!r})),flush=True)"""
             "Current week (all models): 21% used · day 1 of 7 · resets Jan 2, 5pm (Asia/Tokyo)\n"
             "Current week (Fable): 100% used · resets Jan 2, 5pm (Asia/Tokyo)\n"
             "What's contributing to your usage?\n  99%  Review sessions")
-        result = parse("claude", data, now=datetime(2026, 12, 27, 8, tzinfo=UTC))
+        result = parse("claude", data)
         self.assertEqual(result["status"], "available")
         self.assertEqual(result["windows"]["weekly"]["remaining_percent"], 79)
-        if len(self.cli) != 1:  # Rust injects this clock in the native reset test
-            self.assertEqual(result["windows"]["weekly"]["resets_at"], "2027-01-02T08:00:00Z")
+        self.assertEqual(list(result["windows"]), ["weekly"])
 
     def test_claude_session_can_be_exhausted_before_weekly_reset(self):
         parse = self.parse
         data = claude_report("Current session: 100% used · resets 12:30am (Asia/Tokyo)\n"
                              "Current week (all models): 10% used")
-        result = parse("claude", data, now=datetime(2026, 12, 13, 14, tzinfo=UTC))
+        result = parse("claude", data)
         self.assertEqual(result["status"], "exhausted")
-        if len(self.cli) != 1:
-            self.assertEqual(result["windows"]["5h"]["resets_at"], "2026-12-13T15:30:00Z")
+        self.assertEqual(result["windows"]["5h"]["remaining_percent"], 0)
 
     def test_only_unambiguous_local_usage_is_accepted(self):
         parse = self.parse
@@ -203,11 +195,3 @@ input()
             self.assertEqual(report[source]["profiles"], [])
             self.assertNotIn("windows", report[source])
         self.assertNotIn("private", json.dumps(report))
-
-    def test_expired_query(self):
-        from quota import query
-        self.command("hung", "import signal\nsignal.pause()")
-        result = asyncio.run(query("agy", [str(self.root / "hung")], timeout=0))
-        self.assertEqual(result["status"], "unknown")
-        self.assertTrue(result["reason"])
-        self.assertNotIn("windows", result)

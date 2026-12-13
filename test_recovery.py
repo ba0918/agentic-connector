@@ -106,6 +106,14 @@ class Recovery(Sandbox):
         self.assertEqual(self.resume(a["id"], model="new")["status"], "load_failed")
         self.assertFalse((self.work / "session-a").exists())
 
+    def test_nonobject_load_cannot_restore_history_or_deliver_prompt(self):
+        for name, value in [("null", "null"), ("scalar", "42")]:
+            self.add(name, "invalid-load", value)
+            key = self.submit(job(name))[0]["id"]
+            self.assertEqual(self.user("history", cwd=self.cwd, id=key)["status"], "load_failed")
+            self.assertEqual(self.resume(key)["status"], "load_failed")
+            self.assertEqual((self.work / ("session-" + name)).read_text(), "task-" + name)
+
     def test_resume_failure_is_distinct_from_original_work(self):
         item = self.add("a", "fixed")
         self.add("b", "unsupported")

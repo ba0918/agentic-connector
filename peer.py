@@ -76,6 +76,8 @@ for line in sys.stdin:
             update("user_message_chunk", archive.read_text())
             update("agent_message_chunk", name)
             result = dict(models=dict(currentModelId="m", availableModels=[]))
+            if "invalid-load" in flags:
+                result = json.loads(flags[flags.index("invalid-load") + 1])
             if "mode-only" in flags:
                 send(method="session/update", params=dict(sessionId=session, update=dict(
                     sessionUpdate="config_option_update",

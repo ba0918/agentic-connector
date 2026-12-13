@@ -281,9 +281,10 @@ impl Agent {
                 )
                 .await
                 .map_err(session_error)?;
-            if opened
-                .get("sessionId")
-                .is_some_and(|id| id != &old["session"])
+            if !opened.is_object()
+                || opened
+                    .get("sessionId")
+                    .is_some_and(|id| id != &old["session"])
             {
                 return Err(Failure::Session);
             }

@@ -6,7 +6,11 @@ agentic-connector は、同じ PC 上でメインに MCP ツールを提供し�
 
 メイン自身が実行できるセットアップコマンドで、指定した製品の MCP 設定にコネクタを追加する。Claude Code と OpenCode はユーザー全体か指定プロジェクトかを選べる。両方に設定がある場合、どの接続を使うかは製品の優先順位に従う。
 
-`python3 connector.py setup gemini user` は Antigravity CLI（`agy`）の `~/.gemini/config/mcp_config.json` に接続を追加する。ユーザー全体のみ対応し、`project` を指定すると設定を変更せずエラーを返す。
+`agentic-connector setup gemini user` は Antigravity CLI（`agy`）の `~/.gemini/config/mcp_config.json` に接続を追加する。ユーザー全体のみ対応し、`project` を指定すると設定を変更せずエラーを返す。
+
+接続先を切り替えるときは、接続元ごとに `setup` に `--update` を付けて実行し、メインを再起動する。起動コマンドには実行ファイルの絶対パスを登録する。引数は `serve` と、プロジェクトの場合は `--project DIR`。委譲先の登録と相談記録は変更しない。
+
+例えば `agentic-connector setup claude user --update` で既存の起動コマンドを変更すると、既定では `~/.claude.json` の `mcpServers.agentic-connector` を更新し、標準出力に `updated` を表示して終了コード 0 を返す。
 
 セットアップに対応していない製品も、同じ MCP ツールを呼び出せればメインになれる。個々の依頼のためにメインが委譲先の CLI コマンドを組み立てる必要はない。
 
@@ -29,7 +33,7 @@ agentic-connector は、同じ PC 上でメインに MCP ツールを提供し�
 
 メインはレビューを依頼する前に MCP の `quota` で利用枠を確認し、参加者を選ぶ。欠席にした場合は理由を伝える。残量が不明というだけで欠席にはしない。コネクタは残量によって依頼を拒否しない。
 
-`python3 connector.py quota` でも同じ情報を確認できる。CLI は既定でユーザー共通の登録を使い、`--project DIR` で接続元を指定できる。起動設定の任意項目 `quota` に、同じアカウント・利用枠を使う照会先を指定する。モデル名からは契約を判断できないので、未設定ならその担当の残量は不明とする。アカウント変更時は登録者が対応を更新する。
+`agentic-connector quota` でも同じ情報を確認できる。CLI は既定でユーザー共通の登録を使い、`--project DIR` で接続元を指定できる。起動設定の任意項目 `quota` に、同じアカウント・利用枠を使う照会先を指定する。モデル名からは契約を判断できないので、未設定ならその担当の残量は不明とする。アカウント変更時は登録者が対応を更新する。
 
 登録の有無にかかわらず、Codex、Antigravity CLI の Gemini 枠、OpenCode Go、Claude Code の利用枠を取得元別に表示し、対応する登録名と起動設定を示す。照会ごとに各取得元へ並列に1回ずつ問い合わせ、結果は保存しない。コネクタは認証情報を直接読まず、アカウント識別子や外部コマンドの生の出力を返さない。
 

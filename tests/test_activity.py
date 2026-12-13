@@ -84,6 +84,32 @@ class Activity(Sandbox):
         self.assertEqual(json.loads(self.run_cli("storage")), before)
         self.assertIn("activity_id", self.batch([job("a")])[0])
 
+    def test_alias_cannot_replace_an_offline_store_reservation(self):
+        first, = self.batch([dict(job("a"), prompt="x" * 200000)])
+        used = json.loads(self.run_cli("storage"))["used"]
+        alias = self.root / "alias"
+        alias.symlink_to(self.store.parent.parent)
+        offline = self.root / "offline"
+        self.store.rename(offline)
+        self.env["XDG_DATA_HOME"] = str(alias)
+        client = self.connect()
+        self.assertFalse(self.store.exists())
+        row, = client("delegate", cwd=self.cwd, subject="offline", jobs=[job("b")])
+        self.assertEqual(row["answer"], "b")
+        self.assertFalse(self.store.exists())
+        self.env["XDG_DATA_HOME"] = str(self.root / "other")
+        self.assertEqual(json.loads(self.run_cli("storage"))["used"], used)
+        self.store.mkdir()
+        self.store.chmod(0o755)
+        client("delegate", cwd=self.cwd, subject="replacement", jobs=[job("b")])
+        self.assertEqual(self.store.stat().st_mode & 0o777, 0o755)
+        self.store.rmdir()
+        self.assertEqual(json.loads(self.run_cli("storage"))["used"], used)
+        offline.rename(self.store)
+        self.env["XDG_DATA_HOME"] = str(alias)
+        self.assertEqual(json.loads(self.run_cli("storage"))["used"], used)
+        self.assertEqual(client("activities", cwd=self.cwd)["items"][0]["id"], first["activity_id"])
+
     def test_moving_account_default_preserves_quota_for_other_stores(self):
         self.env.update(HOME=str(self.root / "account"), XDG_CONFIG_HOME=str(self.root / ".config"))
         default = self.root / "account/.local/share/agentic-connector/activity"

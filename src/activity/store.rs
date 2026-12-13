@@ -95,8 +95,32 @@ pub(super) fn identity(file: &File) -> Result<Identity> {
     Ok((info.dev(), info.ino()))
 }
 
-fn private(path: &Path, expected: Option<Identity>) -> Result<(PathBuf, File)> {
-    let coordinator = path.ends_with(COORDINATOR);
+fn check_reservations(
+    paths: &Index,
+    destination: &Path,
+    pinned_id: Identity,
+    missing: bool,
+) -> Result<()> {
+    for (path, (id, bytes, scratch)) in paths {
+        if *bytes == 0 && *scratch == 0 {
+            continue;
+        }
+        if path == destination {
+            ensure!(!missing && *id == pinned_id, "Unavailable archive");
+        } else {
+            ensure!(
+                *id != pinned_id
+                    && !destination.starts_with(path)
+                    && !path.starts_with(destination),
+                "Overlapping archives"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn private(path: &Path, quota: Option<(&Index, Identity)>) -> Result<(PathBuf, File)> {
+    let coordinator = quota.is_none();
     let excluded = if coordinator { "activity" } else { COORDINATOR };
     ensure!(!within(path, excluded), "Archive overlaps coordinator");
     let (mut file, mut base, tail) = storage::resolve(path, false)?;
@@ -108,10 +132,13 @@ fn private(path: &Path, expected: Option<Identity>) -> Result<(PathBuf, File)> {
         archive_path(&canonical)
     };
     ensure!(valid, "Unsafe archive");
-    ensure!(
-        expected.is_none() || tail.as_os_str().is_empty(),
-        "Unavailable archive"
-    );
+    // Compare the resolved destination even when the last components have
+    // disappeared. A missing reserved directory must not be recreated.
+    if let Some((paths, hub)) = quota {
+        let ancestor = identity(&file)?;
+        ensure!(ancestor != hub, "Archive overlaps coordinator");
+        check_reservations(paths, &canonical, ancestor, !tail.as_os_str().is_empty())?;
+    }
     for part in &tail {
         ensure!(
             pinned(&file).canonicalize()? == base,
@@ -127,13 +154,20 @@ fn private(path: &Path, expected: Option<Identity>) -> Result<(PathBuf, File)> {
         base.push(part);
     }
     let info = file.metadata()?;
+    let actual = (info.dev(), info.ino());
     ensure!(
         pinned(&file).canonicalize()? == canonical
+            && identity(&open_directory(path)?)? == actual
             && info.is_dir()
             && info.uid() == Uid::effective().as_raw()
-            && expected.is_none_or(|id| id == (info.dev(), info.ino())),
+            && quota.is_none_or(|(_, hub)| hub != actual),
         "Unsafe archive"
     );
+    if let Some((paths, _)) = quota
+        && !tail.as_os_str().is_empty()
+    {
+        check_reservations(paths, &canonical, actual, false)?;
+    }
     if info.mode() & 0o077 != 0 {
         file.set_permissions(Permissions::from_mode(0o700))?;
     }
@@ -289,20 +323,15 @@ impl Store {
         let requested = storage::xdg("XDG_DATA_HOME", ".local/share")?
             .join(NAME)
             .join("activity");
-        let lookup = requested
-            .canonicalize()
-            .unwrap_or_else(|_| requested.clone());
-        let expected = paths
-            .get(&lookup)
-            .filter(|(_, size, tmp)| *size > 0 || *tmp > 0)
-            .map(|(id, _, _)| *id);
-        let (root, current) = private(&requested, expected)?;
         let coordinator_id = identity(&lock)?;
-        ensure!(
-            coordinator_id != identity(&current)?,
-            "Archive overlaps coordinator"
-        );
-        paths.insert(root.clone(), (identity(&current)?, 0, 0));
+        let (root, current) = private(&requested, Some((&paths, coordinator_id)))?;
+        let actual = identity(&current)?;
+        ensure!(pinned(&current).canonicalize()? == root, "Archive moved");
+        let reservation = paths.entry(root.clone()).or_insert((actual, 0, 0));
+        if reservation.1 == 0 && reservation.2 == 0 {
+            reservation.0 = actual;
+        }
+        ensure!(reservation.0 == actual, "Archive replaced");
         let mut store = Self {
             _lock: lock,
             root: pinned(&current),

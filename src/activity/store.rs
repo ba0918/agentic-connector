@@ -180,7 +180,33 @@ pub struct Store {
     pub used: u64,
 }
 
+// The /proc paths still need their directory descriptors, but readers
+// never need the quota lock to read immutable metadata or append-only text.
+pub(super) struct View {
+    _roots: Vec<File>,
+    entries: Vec<Entry>,
+}
+
+impl View {
+    pub fn local(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.iter().rev()
+    }
+
+    pub fn find(&self, id: &str) -> Option<&Entry> {
+        self.local().find(|e| e.id() == id)
+    }
+}
+
 impl Store {
+    pub(super) fn into_view(mut self) -> View {
+        drop(self._lock);
+        self.entries.retain(|e| e.dir.parent() == Some(&self.root));
+        View {
+            _roots: self._roots,
+            entries: self.entries,
+        }
+    }
+
     pub fn open() -> Result<Self> {
         Self::scan(false)
     }
@@ -509,6 +535,28 @@ fn atomic(path: &Path, data: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeping_a_view_open_does_not_hold_the_writers_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let lock = File::open(root.path()).unwrap();
+        lock.lock().unwrap();
+        let current = File::open(root.path()).unwrap();
+        let store = Store {
+            _lock: lock,
+            root: pinned(&current),
+            _roots: vec![current],
+            index: Index::new(),
+            indexed: BTreeMap::new(),
+            temporary: 0,
+            entries: vec![],
+            used: 0,
+        };
+        let view = store.into_view();
+        let writer = File::open(root.path()).unwrap();
+        assert!(writer.try_lock().is_ok());
+        drop(view);
+    }
 
     #[test]
     fn an_index_cannot_grant_cleanup_authority_for_arbitrary_directories() {

@@ -9,7 +9,7 @@ use crossterm::{
 };
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     time::Duration,
 };
 use unicode_width::UnicodeWidthChar;
@@ -62,7 +62,7 @@ fn header(row: &Value) -> String {
 }
 
 fn listing() -> Result<Vec<Value>> {
-    let store = Store::open()?;
+    let store = Store::open()?.into_view();
     let mut rows = vec![];
     for entry in store.local() {
         rows.push(summary(entry, &load(&entry.dir)?)?);
@@ -97,7 +97,7 @@ impl View {
         let row = summary(entry, &meta)?;
         let mut items = messages(entry, &meta)?;
         for item in &mut items {
-            if item["kind"] == "conclusion" {
+            if item["kind"] == "conclusion" || item["status"] == "starting" {
                 continue;
             }
             let (path, index) = body_path(entry, item)?;
@@ -109,7 +109,18 @@ impl View {
                 &job["answer_bytes"]
             };
             if exists {
-                let bytes = fs::read(path)?;
+                // A concurrent append can extend the file past the version
+                // advertised by the metadata we just read.
+                let bytes = if item["status"] == "receiving" {
+                    let Some(size) = expected.as_u64() else {
+                        continue;
+                    };
+                    let mut bytes = Vec::new();
+                    fs::File::open(path)?.take(size).read_to_end(&mut bytes)?;
+                    bytes
+                } else {
+                    fs::read(path)?
+                };
                 if expected.as_u64() != Some(bytes.len() as u64) {
                     item["status"] = json!("missing");
                 }
@@ -157,7 +168,7 @@ fn message(item: &Value) -> String {
 
 pub fn show(id: &str) -> Result<()> {
     let mut view = {
-        let store = Store::open()?;
+        let store = Store::open()?.into_view();
         View::read(store.find(id).context("Activity not found")?)?
     };
     view.order_by("time");
@@ -292,7 +303,7 @@ pub fn watch(mut id: Option<String>) -> Result<()> {
         let height = usize::from(rows);
         if let Some(key_id) = &id {
             let mut view = {
-                let store = Store::open()?;
+                let store = Store::open()?.into_view();
                 store.find(key_id).map(View::read).transpose()?
             };
             let mut screen = vec![];

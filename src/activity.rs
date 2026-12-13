@@ -317,6 +317,7 @@ pub fn call(tool: &str, args: &Value) -> Result<Value> {
         persist(&mut store, &dir, &meta)?;
         return Ok(json!({"status":"recorded"}));
     }
+    let store = store.into_view();
     let mut result = json!({});
     if tool == "activity" {
         let Some(entry) = store.find(id) else {

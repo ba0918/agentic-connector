@@ -102,7 +102,9 @@ fn resume_between_listing_and_reading_does_not_report_a_gap() {
     .unwrap();
     let entry = view.local().next().unwrap();
     let (entry, meta) = view.snapshot(entry).unwrap();
-    let items = super::super::messages(&entry, &meta).unwrap();
+    let items = super::super::messages(&entry, &meta, 0)
+        .unwrap()
+        .collect::<Vec<_>>();
     assert_eq!(items[0]["status"], "starting");
 }
 

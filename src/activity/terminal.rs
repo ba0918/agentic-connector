@@ -1,4 +1,4 @@
-use super::{Store, body_path, messages, store, store::Entry, summary};
+use super::{Store, body_file, messages, store, store::Entry, summary};
 use crate::{Value, json};
 use anyhow::{Context, Result};
 use crossterm::{
@@ -101,19 +101,17 @@ impl View {
     fn read(store: &store::View, entry: &Entry) -> Result<Self> {
         let (ref entry, meta) = store.snapshot(entry)?;
         let row = summary(entry, &meta)?;
-        let mut items = messages(entry, &meta)?;
+        let mut items: Vec<_> = messages(entry, &meta, 0)?.collect();
         for item in &mut items {
-            if item["kind"] == "conclusion" || item["status"] == "starting" {
+            if item["kind"] == "conclusion" {
+                item["text"] = meta["text"].clone();
                 continue;
             }
-            let (path, index) = body_path(entry, item)?;
+            if item["status"] == "starting" {
+                continue;
+            }
+            let (path, expected) = body_file(entry, &meta, item)?;
             let exists = path.try_exists()?;
-            let job = &meta["jobs"][index];
-            let expected = if item["kind"] == "request" {
-                &job["request_bytes"]
-            } else {
-                &job["answer_bytes"]
-            };
             if exists {
                 // A concurrent append can extend the file past the version
                 // advertised by the metadata we just read.

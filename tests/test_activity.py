@@ -19,6 +19,33 @@ class Activity(Sandbox):
     def batch(self, jobs, **kw):
         return self.main("delegate", cwd=self.cwd, subject="topic", jobs=jobs, **kw)
 
+    def pages(self, tool, page, **args):
+        seen = set()
+        while True:
+            yield page["items"]
+            cursor = page["next_cursor"]
+            if cursor is None:
+                return
+            self.assertNotIn(cursor, seen, "MCP pagination repeated a cursor")
+            seen.add(cursor)
+            page = self.other(tool, **args, cursor=cursor)
+
+    def test_paged_conclusion_preserves_unicode_and_first_appearance_order(self):
+        rows = self.batch([job("b"), job("a")], discussion="new")
+        key = rows[0]["activity_id"]
+        self.batch([dict(id=rows[0]["id"], prompt="again")], discussion=key)
+        summary, = self.other("activities", cwd=self.cwd)["items"]
+        self.assertEqual(summary["participants"], ["b", "a"])
+        args = dict(cwd=self.cwd, id=key)
+        text = '🐈"猫\n' * 12000
+        self.main("conclude", **args, text=text)
+        page = self.other("activity", **args)
+        self.assertTrue(page["next_cursor"])
+        parts = []
+        for items in self.pages("activity", page, **args):
+            parts.extend(i["text"] for i in items if i["kind"] == "conclusion")
+        self.assertEqual("".join(parts), text)
+
     def test_progress_failure_and_cancellation_keep_scoped_fragments_terminal_only(self):
         self.env["XDG_DATA_HOME"] = self.cwd
         client = self.connect()
@@ -291,11 +318,8 @@ class Activity(Sandbox):
         page = self.other("activity", cwd=self.cwd, id=key)
         self.assertTrue(page["next_cursor"])
         parts = []
-        while True:
-            parts.extend(i["text"] for i in page["items"])
-            if page["next_cursor"] is None:
-                break
-            page = self.other("activity", cwd=self.cwd, id=key, cursor=page["next_cursor"])
+        for items in self.pages("activity", page, cwd=self.cwd, id=key):
+            parts.extend(i["text"] for i in items)
         self.assertEqual("".join(parts), text + "a")
 
     def test_concluding_a_discussion_does_not_move_it_past_a_list_cursor(self):
@@ -305,12 +329,13 @@ class Activity(Sandbox):
                              jobs=[job(name)], discussion="new")
             keys.add(row["activity_id"])
         page = self.other("activities", cwd=self.cwd)
-        seen = [r["id"] for r in page["items"]]
+        self.assertIsNotNone(page["next_cursor"])
+        pages = self.pages("activities", page, cwd=self.cwd)
+        seen = [r["id"] for r in next(pages)]
         for key in keys.difference(seen):
             self.main("conclude", cwd=self.cwd, id=key, text="done")
-        while page["next_cursor"] is not None:
-            page = self.other("activities", cwd=self.cwd, cursor=page["next_cursor"])
-            seen.extend(r["id"] for r in page["items"])
+        for items in pages:
+            seen.extend(r["id"] for r in items)
         self.assertCountEqual(seen, keys)
 
     def test_message_cursor_stays_with_long_prompt_when_other_peer_starts(self):
@@ -332,11 +357,8 @@ class Activity(Sandbox):
         (self.work / "deliver").write_text("go")
         self.main.process.stdout.readline()
         parts = []
-        while True:
-            parts.extend(i["text"] for i in page["items"] if i["to"] == "b" and "text" in i)
-            if page["next_cursor"] is None:
-                break
-            page = self.other("activity", **args, cursor=page["next_cursor"])
+        for items in self.pages("activity", page, **args):
+            parts.extend(i["text"] for i in items if i["to"] == "b" and "text" in i)
         self.assertEqual("".join(parts), text)
 
     def test_unavailable_archive_does_not_repeat_or_lose_delivery(self):

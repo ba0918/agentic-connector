@@ -1,6 +1,7 @@
 name: agentic-connector
 version: 0.1.1
-description: 外部エージェントへの委譲を判断し、agentic-connector MCP で並列調査やレビューを依頼するスキル
+description: agentic-connector MCP で並列調査やレビューを依頼し、複数モデルの議論を進めるスキル
 author: ba0918
 includes:
   - .apm/skills/agentic-connector
+  - .apm/skills/agentic-discussion

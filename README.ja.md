@@ -79,11 +79,13 @@ Claude Code は全モデル共通の週間枠を確認し、5時間枠が表示�
 
 いずれかの期間が制限中または残量ゼロなら `exhausted`、それ以外で最小残量が10%以下なら `low`、10%超なら `available`。メインが参加者を決め、欠席にした場合は「週間枠が残り0%」などの理由を伝える。`unknown` だけでは欠席にしない。残量ゼロでもコネクタは直接の依頼を拒否しない。
 
-## 別のプロジェクトで委譲スキルを使う
+## 別のプロジェクトで委譲・議論スキルを使う
 
 [委譲スキル](.agents/skills/agentic-connector/SKILL.md)には、メインが独立したレビューや並列調査を外部エージェントに任せるか判断するための指針がある。スキルの導入と MCP の接続設定は別々に行う。
 
 この非公開リポジトリを Git で読み取れる環境で、APM または `npx skills` を使って導入する。
+
+[議論スキル](.agents/skills/agentic-discussion/SKILL.md)は、モデル同士の議論を明示的に依頼したときに使う。例えば「通知の重複をどう防ぐか、2社のモデルで議論して。修正案と、まだ意見が割れている点を教えて」と頼む。既定では2モデルが独立に提案し、互いの案を読んで見直す（合計4回の依頼）。メインが根拠を確認し、どの反論で何が変わったかをまとめる。
 
 ### APM
 
@@ -100,7 +102,7 @@ apm install -g ba0918/agentic-connector
 導入先のプロジェクトで実行する。
 
 ```bash
-npx skills add ba0918/agentic-connector --skill agentic-connector
+npx skills add ba0918/agentic-connector --skill agentic-connector agentic-discussion
 ```
 
 ### スキルを読み込む条件

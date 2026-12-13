@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Install the `agentic-discussion` skill alongside `agentic-connector` to have models critique each other's proposals and return a revised recommendation with unresolved disagreements.
+
 ## [0.1.1] - 2026-12-13
 
 ### Added

@@ -75,9 +75,11 @@ Call the MCP `quota` tool before choosing reviewers. The CLI equivalents are `ag
 
 An active limit or zero balance means `exhausted`. Otherwise, the lowest remaining percentage determines `low` (at most 10%) or `available`. Explain any exclusion and do not exclude a reviewer solely because the balance is `unknown`. Quota never blocks a direct request.
 
-## Use the delegation skill in another project
+## Use the delegation and discussion skills in another project
 
 The [skill](.agents/skills/agentic-connector/SKILL.md) helps the main agent decide when to delegate independent reviews and parallel investigations. Install it separately from MCP using a Git account with access to this private repository.
+
+For [discussion](.agents/skills/agentic-discussion/SKILL.md), ask explicitly: “Have models from two providers debate how to prevent duplicate notifications. Give me the revised plan and remaining disagreements.” By default, two models propose independently and then critique each other's proposals and revise their own (four jobs total). The main agent checks the evidence and explains what changed.
 
 ```bash
 apm install -g ba0918/agentic-connector
@@ -86,7 +88,7 @@ apm install -g ba0918/agentic-connector
 Omit `-g` for a project install at its root. APM uses the destination’s `apm.yml` targets. For a first install, append `--target claude`, `--target agent-skills`, or `--target claude,agent-skills`. Alternatively, run this in the destination project:
 
 ```bash
-npx skills add ba0918/agentic-connector --skill agentic-connector
+npx skills add ba0918/agentic-connector --skill agentic-connector agentic-discussion
 ```
 
 To use the skill even when no agent is named, add this line to the project’s `AGENTS.md`:

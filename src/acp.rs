@@ -347,7 +347,7 @@ mod tests {
         for (idle, total, expected) in [(10, 20, "idle"), (20, 10, "total")] {
             let dir = tempfile::tempdir_in(".").unwrap();
             let file = dir.path().join("record.json");
-            let profile = json!({"command":"python3","args":["-B",std::path::Path::new("peer.py").canonicalize().unwrap(),"a"],"idle":idle,"total":total});
+            let profile = json!({"command":"python3","args":["-B",std::path::Path::new("tests/peer.py").canonicalize().unwrap(),"a"],"idle":idle,"total":total});
             let mut agent = Agent::launch(&profile, dir.path().to_str().unwrap()).unwrap();
             agent.session = Some("session-a".into());
             let mut row = json!({"session":"session-a","status":"running"});

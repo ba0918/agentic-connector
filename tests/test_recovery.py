@@ -3,8 +3,8 @@ import fcntl
 import os
 import signal
 
-from test_config import Sandbox, registration
-from test_delegate import job, PEER
+from .test_config import Sandbox, registration
+from .test_delegate import job, PEER
 
 
 class Recovery(Sandbox):

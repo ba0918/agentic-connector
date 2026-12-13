@@ -233,7 +233,7 @@ mod tests {
         let blocker = tokio::task::spawn_blocking(move || release.blocking_recv());
         let dir = tempfile::tempdir_in(".").unwrap();
         let cwd = dir.path().canonicalize().unwrap();
-        let peer = Path::new("peer.py").canonicalize().unwrap();
+        let peer = Path::new("tests/peer.py").canonicalize().unwrap();
         let (_send, rx) = watch::channel(false);
         let worker = |name: &'static str, idle: f64, total: f64, flag: &'static str| {
             let profile = json!({"command":"python3","args":["-B",peer,name,flag]});
@@ -354,7 +354,7 @@ mod tests {
             advance(Duration::from_secs(10)).await;
             turn
         };
-        let profile = json!({"command":"python3","args":["-B",Path::new("peer.py").canonicalize().unwrap(),"a","stall-load"]});
+        let profile = json!({"command":"python3","args":["-B",Path::new("tests/peer.py").canonicalize().unwrap(),"a","stall-load"]});
         let (_tx, rx) = watch::channel(false);
         assert!(
             run(&mut expired, &json!({}), &profile, &json!({}), rx)

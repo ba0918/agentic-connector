@@ -1,8 +1,8 @@
 import json
 import sys
 
-from test_config import Sandbox, registration
-from test_delegate import PEER, job
+from .test_config import Sandbox, registration
+from .test_delegate import PEER, job
 
 
 def claude_report(text):

@@ -2,9 +2,9 @@ import json
 import os
 from pathlib import Path
 
-from test_config import Sandbox, registration
+from .test_config import Sandbox, registration
 
-PEER = str(Path("peer.py").resolve())
+PEER = str(Path(__file__).resolve().with_name("peer.py"))
 
 
 def job(name, **kw):

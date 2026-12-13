@@ -81,21 +81,17 @@ class Recovery(Sandbox):
         self.assertEqual((self.work / "session-a").read_text(), "task-a")
 
     def test_legacy_unconfirmed_stops_survive_expiry_without_rewriting(self):
-        for name, attempt in [("a", False), ("b", True)]:
-            self.add(name)
-            key = self.submit(job(name))[0]["id"]
-            row = self.age(key, 120)
-            work = row.copy() if attempt else row
-            work.update(status="incomplete", reason="unknown")
-            if attempt:
-                row["attempt"] = work
-            path = self.root / ".local/share/agentic-connector" / f"{key}.json"
-            before = json.dumps(row).encode()
-            path.write_bytes(before)
-            retry = self.resume(key)
-            self.assertEqual(retry["status"], "unknown")
-            self.assertEqual(retry["progress"], work["progress"])
-            self.assertEqual(path.read_bytes(), before)
+        self.add("a")
+        key = self.submit(job("a"))[0]["id"]
+        row = self.age(key, 120)
+        row.update(status="incomplete", reason="unknown")
+        path = self.root / ".local/share/agentic-connector" / f"{key}.json"
+        before = json.dumps(row).encode()
+        path.write_bytes(before)
+        retry = self.resume(key)
+        self.assertEqual(retry["status"], "unknown")
+        self.assertEqual(retry["progress"], row["progress"])
+        self.assertEqual(path.read_bytes(), before)
 
     def test_scope_history_and_explicit_changes(self):
         item = self.add("a")

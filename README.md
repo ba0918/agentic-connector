@@ -6,7 +6,16 @@ Connect your main agent to multiple local ACP agents through MCP. Send jobs in p
 
 ## Install and connect
 
-On Linux or WSL, install [rustup](https://rustup.rs/) and run these commands from the repository root. The build requires Rust 1.100.1 or later and uses the toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml). The connector runs without Python.
+On x86-64 Linux or WSL, install the release with [mise](https://mise.jdx.dev/). For a private repository, [authenticate mise with GitHub](https://mise.jdx.dev/dev-tools/github-tokens.html) using an account with read access.
+
+```bash
+mise use -g github:ba0918/agentic-connector@latest
+mise x -- agentic-connector --version
+```
+
+With mise activated in your shell, run `agentic-connector` directly. Otherwise prefix the commands below with `mise x --`.
+
+To build from source instead, install [rustup](https://rustup.rs/) and run these commands from the repository root. The build requires Rust 1.100.1 or later and uses the toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml). The connector runs without Python.
 
 ```bash
 cargo install --locked --path . --root "$HOME/.local"
@@ -27,7 +36,7 @@ Restart the main agent and ask it to list destinations with `agents`. If the lis
 
 ## Upgrade and resume
 
-Repeat the install commands from the updated source. When switching from Python or moving the executable, repeat `setup` with `--update` for **each existing connection**. For example:
+Run `mise upgrade github:ba0918/agentic-connector` or reinstall from updated source. Because `setup` saves an absolute path, repeat it with `--update` for **each existing connection** after changing mise versions, switching from Python or moving the executable. For example:
 
 ```bash
 agentic-connector setup claude user --update

@@ -6,7 +6,16 @@
 
 ## メインに接続する
 
-Linux または WSL で [rustup](https://rustup.rs/) を用意し、このリポジトリのルートで次を実行する。ビルドには Rust 1.100.1 以上が必要で、標準のツールチェーンは [rust-toolchain.toml](rust-toolchain.toml) で固定している。コネクタの実行に Python は不要。
+x86-64 の Linux または WSL では [mise](https://mise.jdx.dev/) でリリース版をインストールできる。非公開リポジトリの場合は、読み取り権限のあるアカウントで [mise の GitHub 認証](https://mise.jdx.dev/dev-tools/github-tokens.html)を設定する。
+
+```bash
+mise use -g github:ba0918/agentic-connector@latest
+mise x -- agentic-connector --version
+```
+
+シェルで mise を有効にしていない場合、以下の `agentic-connector` コマンドの先頭に `mise x --` を付ける。
+
+ソースからビルドする場合は [rustup](https://rustup.rs/) を用意し、このリポジトリのルートで次を実行する。ビルドには Rust 1.100.1 以上が必要で、標準のツールチェーンは [rust-toolchain.toml](rust-toolchain.toml) で固定している。コネクタの実行に Python は不要。
 
 ```bash
 cargo install --locked --path . --root "$HOME/.local"
@@ -27,7 +36,7 @@ agentic-connector setup gemini user    # Antigravity CLI（agy）
 
 ## 更新と再開
 
-新版のソースでインストール手順を再実行する。Python 版からの移行時や実行ファイルの移動時は、接続元ごとに同じ `setup` に `--update` を付けて実行する。
+`mise upgrade github:ba0918/agentic-connector` を実行するか、新版のソースでインストール手順を再実行する。`setup` は絶対パスを登録するため、mise でのコネクタのバージョン変更、Python 版からの移行、実行ファイルの移動後は、接続元ごとに同じ `setup` に `--update` を付けて実行する。
 
 ```bash
 agentic-connector setup claude user --update

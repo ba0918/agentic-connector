@@ -1,68 +1,76 @@
 # agentic-connector
 
-普段使っているエージェントから MCP 経由で、同じ PC 上の複数の ACP 対応エージェントに作業を並列で依頼できる。以前の相談を指定して、元の会話の続きを依頼することもできる。
+[日本語](README.ja.md)
 
-## メインに接続する
+Connect your main agent to multiple local ACP agents through MCP. Send jobs in parallel, then use a consultation ID to continue the original conversation.
 
-Linux または WSL で Python 3.11 以上を使う。このリポジトリのルートで、メインにする製品のコマンドを実行する。
+## Install and connect
+
+On Linux or WSL, install [rustup](https://rustup.rs/) and run these commands from the repository root. The build requires Rust 1.89 or later and uses the toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml). The connector runs without Python.
 
 ```bash
-python3 connector.py setup claude user    # Claude Code
-python3 connector.py setup opencode user  # OpenCode
-python3 connector.py setup gemini user    # Antigravity CLI（agy）
+cargo install --locked --path . --root "$HOME/.local"
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
-メインを再起動し、「agentic-connector の `agents` で委譲先を一覧にして」と頼む。一覧が空なら、利用する ACP 対応 CLI を用意し、メインに `register` で委譲先と起動設定を登録してもらう。詳しくは[接続と登録](docs/spec/registration.md)を参照。
+Run the command for your main agent. `setup` registers the absolute executable path and the `serve` argument.
 
-## レビュー前に利用枠を確認する
+```bash
+agentic-connector setup claude user    # Claude Code
+agentic-connector setup opencode user  # OpenCode
+agentic-connector setup gemini user    # Antigravity CLI (agy)
+```
 
-更新時は、旧版が新しい登録を読み込めないため、先にすべての接続を新版に切り替える。メインに `register` で起動設定ごとに任意の `quota` を指定してもらう。例えば `profiles.review.quota` を `codex` にすると、`review` の担当がローカルの Codex と利用枠を共有していることを示す。
+For a project connection, use `agentic-connector setup claude project --project "$PWD"` or replace `claude` with `opencode`. Antigravity CLI supports user scope only.
 
-| `quota` | 照会に使う CLI |
+Restart the main agent and ask it to list destinations with `agents`. If the list is empty, install an ACP-capable CLI and ask the main agent to use `register` to configure a launch profile. A project registration replaces the entire user registration of the same name. The connection determines which registrations apply, even when a job runs in another worktree.
+
+## Upgrade and resume
+
+Repeat the install commands from the updated source. When switching from Python or moving the executable, repeat `setup` with `--update` for **each existing connection**. For example:
+
+```bash
+agentic-connector setup claude user --update
+agentic-connector setup opencode project --project "$PWD" --update
+```
+
+Different settings produce `conflict` without the flag, `updated` with it, and `unchanged` on a repeat run. Restart each main agent. Existing registrations and consultation records stay in place.
+
+Ask the main agent to call `consultations` with the original working directory as `cwd`, read the agent’s messages with `history`, then pass the ID and a new prompt to `delegate`. For `unknown` work, inspect the workspace before deciding whether to continue. `agentic-connector delete ID` removes only the connector’s metadata.
+
+## Check quota before a review
+
+Set a profile’s optional `quota` field through `register` only if it shares the account and limits of the corresponding local CLI. For example, set `profiles.review.quota` to `codex` for a review profile sharing the local Codex quota. Update this mapping when accounts change. Unmapped profiles appear under `unassigned`.
+
+| `quota` | Source |
 | --- | --- |
 | `codex` | Codex (`codex app-server`) |
-| `agy` | Antigravity CLI (`agy usage` の Gemini 枠) |
+| `agy` | Antigravity CLI (`agy usage`, Gemini limits) |
 | `go` | OpenCode Go (`opencode api get`) |
-| `claude` | Claude Code（`claude --print --no-session-persistence --output-format json /usage`） |
+| `claude` | Claude Code (`claude --print --no-session-persistence --output-format json /usage`) |
 
-Claude Code は全モデル共通の週間枠を確認し、5時間枠が表示されるプランでは両方を使う。Ultra のように週間枠だけの場合も照会できる。Fable などのモデル専用枠は共通枠の判定に含めない。`/usage` の英語表示を解析できない場合は `unknown` になる。
+Claude Code reports the shared weekly limit and, when present, the five-hour limit. Model-specific limits are excluded. Unrecognized `/usage` output returns `unknown`.
 
-同じアカウント・利用枠と確認できる場合だけ指定し、アカウントを変更したら登録も更新する。未指定の担当は `unassigned` にまとまり、残量は不明になる。
+Call the MCP `quota` tool before choosing reviewers. The CLI equivalents are `agentic-connector quota` for user registrations and `agentic-connector quota --project DIR` for effective project registrations. Check `profiles`, `remaining_percent` per window, and `resets_at` in UTC when available.
 
-メインはレビュー依頼の前に MCP の `quota` を呼び、各取得元の `profiles` と期間別の残量（`remaining_percent`）、リセット日時（`resets_at`、取得できた場合は UTC）を確認する。手元では `python3 connector.py quota` で共通登録、`python3 connector.py quota --project DIR` でプロジェクトの有効な登録を確認できる。
+An active limit or zero balance means `exhausted`. Otherwise, the lowest remaining percentage determines `low` (at most 10%) or `available`. Explain any exclusion and do not exclude a reviewer solely because the balance is `unknown`. Quota never blocks a direct request.
 
-いずれかの期間が制限中または残量ゼロなら `exhausted`、それ以外で最小残量が10%以下なら `low`、10%超なら `available`。メインが参加者を決め、欠席にした場合は「週間枠が残り0%」などの理由を伝える。`unknown` だけでは欠席にしない。残量ゼロでもコネクタは直接の依頼を拒否しない。
+## Use the delegation skill in another project
 
-## 別のプロジェクトで委譲スキルを使う
-
-[委譲スキル](.agents/skills/agentic-connector/SKILL.md)には、メインが独立したレビューや並列調査を外部エージェントに任せるか判断するための指針がある。スキルの導入と MCP の接続設定は別々に行う。
-
-この非公開リポジトリを Git で読み取れる環境で、APM または `npx skills` を使って導入する。
-
-### APM
-
-導入先の `apm.yml` に `targets` を設定済みなら、その設定を使う。ユーザー共通で使う場合は `-g` を付ける。特定のプロジェクトだけで使う場合は、導入先のルートで `-g` を外して実行する。
+The [skill](.agents/skills/agentic-connector/SKILL.md) helps the main agent decide when to delegate independent reviews and parallel investigations. Install it separately from MCP using a Git account with access to this private repository.
 
 ```bash
 apm install -g ba0918/agentic-connector
 ```
 
-初回に配置先を指定する場合、Claude Code 用は `--target claude`、共通の `.agents/skills/` 用は `--target agent-skills` を追加する。両方に配置する場合は `--target claude,agent-skills` を使う。
-
-### npx skills
-
-導入先のプロジェクトで実行する。
+Omit `-g` for a project install at its root. APM uses the destination’s `apm.yml` targets. For a first install, append `--target claude`, `--target agent-skills`, or `--target claude,agent-skills`. Alternatively, run this in the destination project:
 
 ```bash
 npx skills add ba0918/agentic-connector --skill agentic-connector
 ```
 
-### スキルを読み込む条件
+To use the skill even when no agent is named, add this line to the project’s `AGENTS.md`:
 
-利用者が委譲先を指定しないときもスキルを参照させるには、導入先の `AGENTS.md` に次の一文を追加する。
+> As the main agent, read the `agentic-connector` skill before deciding how to handle independent reviews, second opinions, or parallel investigations.
 
-```markdown
-独立したレビュー、セカンドオピニオン、並列調査の進め方を決める前に、メインは `agentic-connector` スキルを読む。
-```
-
-このリポジトリでは [AGENTS.md](AGENTS.md) から同梱のスキルを参照している。動作の詳細は[仕様一覧](docs/README.md)を参照。
+See [AGENTS.md](AGENTS.md) and the [specifications](docs/README.md) and [glossary](CONTEXT.md) in Japanese.

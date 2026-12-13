@@ -14,6 +14,7 @@ use std::{
     sync::{Arc, Mutex, mpsc},
 };
 pub use store::Store;
+pub(crate) use store::check_recovery_directory;
 use tokio::task::{self, JoinHandle};
 use uuid::Uuid;
 

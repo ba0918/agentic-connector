@@ -86,7 +86,13 @@ pub fn resolve(path: &Path, follow_leaf: bool) -> io::Result<(File, PathBuf, Pat
     Err(io::ErrorKind::NotFound.into())
 }
 
-pub fn create_tail(mut file: File, mut base: PathBuf, tail: &Path) -> io::Result<File> {
+pub fn create_tail(
+    mut file: File,
+    mut base: PathBuf,
+    tail: &Path,
+    check: impl Fn(&File) -> io::Result<()>,
+) -> io::Result<File> {
+    check(&file)?;
     for part in tail {
         if pinned(&file).canonicalize()? != base {
             return Err(io::ErrorKind::NotFound.into());
@@ -101,6 +107,7 @@ pub fn create_tail(mut file: File, mut base: PathBuf, tail: &Path) -> io::Result
             .read(true)
             .custom_flags(nix::libc::O_DIRECTORY | nix::libc::O_NOFOLLOW)
             .open(&next)?;
+        check(&file)?;
         base.push(part);
     }
     Ok(file)

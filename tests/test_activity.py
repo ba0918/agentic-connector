@@ -81,6 +81,45 @@ class Activity(Sandbox):
         self.assertEqual(saved["status"], "unknown")
         self.assertEqual(json.loads(self.run_cli("storage"))["count"], 1)
 
+    def test_hidden_quota_link_protects_actual_ancestors_and_allows_independent_recovery(self):
+        state = self.root / "account/.local/state"
+        external = self.root / "external/agentic-connector"
+        external.parent.mkdir()
+        (state / "agentic-connector").rename(external)
+        (state / "agentic-connector").symlink_to(external)
+        hub = external / "activity-quota"
+        alias = self.root / "alias"
+        alias.symlink_to(hub)
+        first, = self.batch([job("a")])
+        self.assertIn("activity_id", first)
+        self.addCleanup(state.chmod, 0o700)
+        state.chmod(0)
+
+        existing = hub / "existing/agentic-connector"
+        existing.mkdir(parents=True)
+        for data in (alias, hub / "nested", existing.parent, existing / "missing"):
+            with self.subTest(data=data):
+                before = list(hub.rglob("*"))
+                self.env["XDG_DATA_HOME"] = str(data)
+                client = self.connect()
+                client.start("delegate", cwd=self.cwd, subject="overlap", jobs=[job("b")])
+                self.assertIn("error", json.loads(client.process.stdout.readline()))
+                self.assertCountEqual(list(hub.rglob("*")), before)
+
+        self.env["XDG_DATA_HOME"] = str(self.root / "independent")
+        client = self.connect()
+        row, = client("delegate", cwd=self.cwd, subject="new", jobs=[job("b")])
+        self.assertEqual(row["answer"], "b")
+        self.assertEqual(row["activity"], "unavailable")
+        saved, = self.connect()("consultations", cwd=self.cwd)
+        self.assertEqual(saved["id"], row["id"])
+        existing.rmdir()
+        existing.parent.rmdir()
+        state.chmod(0o700)
+        del self.env["XDG_DATA_HOME"]
+        self.assertEqual(json.loads(self.run_cli("storage"))["count"], 1)
+        self.assertIn("activity_id", self.batch([job("a")])[0])
+
     def test_inaccessible_quota_directory_preserves_independent_recovery(self):
         data = self.root / "independent"
         data.mkdir()

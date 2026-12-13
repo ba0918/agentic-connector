@@ -5,7 +5,7 @@ use nix::unistd::Uid;
 use std::{
     collections::BTreeMap,
     fs::{self, File, Permissions},
-    io::{Read, Write},
+    io::{self, Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -96,6 +96,84 @@ pub(super) fn identity(file: &File) -> Result<Identity> {
     Ok((info.dev(), info.ino()))
 }
 
+// The version and directory identity are in the name. Exclusive creation
+// publishes the entire marker at once, even at the byte limit.
+fn marker_path(base: &Path, info: &fs::Metadata) -> PathBuf {
+    base.join(format!(
+        ".agentic-connector-quota-v1-{}-{}",
+        info.dev(),
+        info.ino()
+    ))
+}
+
+fn has_marker(path: &Path) -> io::Result<bool> {
+    let marker = match path.symlink_metadata() {
+        Ok(marker) => marker,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if !marker.is_file()
+        || marker.uid() != Uid::effective().as_raw()
+        || marker.mode() & 0o077 != 0
+        || marker.nlink() != 1
+        || marker.len() != 0
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(true)
+}
+
+fn mark_coordinator(lock: &File) -> Result<()> {
+    let path = marker_path(&pinned(lock), &lock.metadata()?);
+    if !has_marker(&path)? {
+        File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(nix::libc::O_NOFOLLOW)
+            .open(&path)?;
+        ensure!(has_marker(&path)?, "Invalid quota marker");
+    }
+    Ok(())
+}
+
+fn is_coordinator(base: &Path, info: &fs::Metadata) -> io::Result<bool> {
+    if info.uid() != Uid::effective().as_raw() {
+        return Ok(false);
+    }
+    if has_marker(&marker_path(base, info))? {
+        return Ok(true);
+    }
+    // Before the first successful upgrade, only the validated private
+    // index identifies a coordinator at its former on-disk location.
+    if !fs::read_link(base)?.ends_with(Path::new(NAME).join(COORDINATOR)) {
+        return Ok(false);
+    }
+    let index = base.join(".stores");
+    Ok(index.symlink_metadata().is_ok_and(|m| m.is_file()) && read_index(&index).is_ok())
+}
+
+pub(crate) fn check_recovery_directory(directory: &File) -> io::Result<()> {
+    let mut current = directory.try_clone()?;
+    let mut info = current.metadata()?;
+    loop {
+        let base = pinned(&current);
+        if is_coordinator(&base, &info)? {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let parent = File::options()
+            .read(true)
+            .custom_flags(nix::libc::O_DIRECTORY | nix::libc::O_PATH | nix::libc::O_NOFOLLOW)
+            .open(base.join(".."))?;
+        let above = parent.metadata()?;
+        if (info.dev(), info.ino()) == (above.dev(), above.ino()) {
+            return Ok(());
+        }
+        current = parent;
+        info = above;
+    }
+}
+
 fn check_reservations(
     paths: &Index,
     destination: &Path,
@@ -138,7 +216,7 @@ fn private(path: &Path, quota: Option<(&Index, Identity, &Path)>) -> Result<(Pat
         ensure!(ancestor != hub, "Archive overlaps coordinator");
         check_reservations(paths, &canonical, ancestor, !tail.as_os_str().is_empty())?;
     }
-    let file = storage::create_tail(file, base, &tail)?;
+    let file = storage::create_tail(file, base, &tail, |_| Ok(()))?;
     let info = file.metadata()?;
     let actual = (info.dev(), info.ino());
     ensure!(
@@ -289,6 +367,7 @@ impl Store {
         let hub = pinned(&lock);
         let index = hub.join(".stores");
         let mut paths = read_index(&index)?;
+        mark_coordinator(&lock)?;
         let mut coordinator_bytes = 0u64;
         for file in fs::read_dir(&hub)? {
             let file = file?;

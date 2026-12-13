@@ -30,9 +30,10 @@ Run the command for your main agent. `setup` registers the absolute executable p
 agentic-connector setup claude user    # Claude Code
 agentic-connector setup opencode user  # OpenCode
 agentic-connector setup gemini user    # Antigravity CLI (agy)
+agentic-connector setup dsh user       # DeepSeek Harness (unreleased; build from source)
 ```
 
-For a project connection, use `agentic-connector setup claude project --project "$PWD"` or replace `claude` with `opencode`. Antigravity CLI supports user scope only.
+For a project connection, use `agentic-connector setup claude project --project "$PWD"` or replace `claude` with `opencode`. Antigravity CLI and DeepSeek Harness support user scope only. DSH reads `$DSH_HOME/cordis.patch.yml` (default: `~/.dsh/cordis.patch.yml`) across all profiles.
 
 Restart the main agent and ask it to list destinations with `agents`. If the list is empty, install an ACP-capable CLI and ask the main agent to use `register` to configure a launch profile. A project registration replaces the entire user registration of the same name. The connection determines which registrations apply, even when a job runs in another worktree.
 

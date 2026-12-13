@@ -8,6 +8,8 @@ agentic-connector は、同じ PC 上でメインに MCP ツールを提供し�
 
 `agentic-connector setup gemini user` は Antigravity CLI（`agy`）の `~/.gemini/config/mcp_config.json` に接続を追加する。ユーザー全体のみ対応し、`project` を指定すると設定を変更せずエラーを返す。
 
+`agentic-connector setup dsh user` は DeepSeek Harness の全プロファイル共通の `$DSH_HOME/cordis.patch.yml`（既定は `~/.dsh/cordis.patch.yml`）に `@deepseek-ai/dsh-mcp-client` を追加する。`project` は書き込み前に拒否する。既存のコメントや `!!js` 式は保持する。`--update` で更新できるのはセットアップが生成した形式の起動コマンドだけで、同名の別設定や安全に編集できない YAML は `conflict` として変更しない。
+
 接続先を切り替えるときは、接続元ごとに `setup` に `--update` を付けて実行し、メインを再起動する。起動コマンドには実行ファイルの絶対パスを登録する。引数は `serve` と、プロジェクトの場合は `--project DIR`。委譲先の登録と相談記録は変更しない。
 
 例えば `agentic-connector setup claude user --update` で既存の起動コマンドを変更すると、既定では `~/.claude.json` の `mcpServers.agentic-connector` を更新し、標準出力に `updated` を表示して終了コード 0 を返す。

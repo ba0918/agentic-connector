@@ -1,3 +1,5 @@
+mod dsh;
+
 use crate::json_input::{parse, unique};
 use crate::{NAME, Product, Value, json, storage};
 use anyhow::{Context, Result};
@@ -51,13 +53,14 @@ struct Installation {
     jsonc: bool,
 }
 
-fn installation(product: Product, project: Option<&Path>) -> Result<Option<Installation>> {
+pub fn install(product: Product, project: Option<&Path>, update: bool) -> Result<&'static str> {
     let exe = env::current_exe()?;
     let mut args = vec![json!("serve")];
     if let Some(dir) = project {
         args.extend([json!("--project"), json!(dir)])
     }
     let (paths, entry) = match product {
+        Product::Dsh => return dsh::install(&exe, update),
         Product::Claude => {
             let path = match project {
                 Some(base) => base.join(".mcp.json"),
@@ -83,7 +86,7 @@ fn installation(product: Product, project: Option<&Path>) -> Result<Option<Insta
             let mut roots = vec![base.clone()];
             let hidden = base.join(".opencode");
             if outside(&hidden, project) {
-                return Ok(None);
+                return Ok("conflict");
             }
             if project.is_some() && hidden.exists() {
                 let hidden = hidden.canonicalize()?;
@@ -99,12 +102,13 @@ fn installation(product: Product, project: Option<&Path>) -> Result<Option<Insta
         }
     };
     let jsonc = matches!(product, Product::Opencode);
-    Ok(Some(Installation {
+    let installation = Installation {
         paths,
         entry,
         jsonc,
         keys: if jsonc { &[NESTED, DIRECT] } else { &[SERVERS] },
-    }))
+    };
+    installation.apply(project, update)
 }
 
 struct Plan {
@@ -169,28 +173,25 @@ impl Installation {
         };
         Ok(Some(Plan { configs, status }))
     }
-}
 
-pub fn install(product: Product, project: Option<&Path>, update: bool) -> Result<&'static str> {
-    let Some(installation) = installation(product, project)? else {
-        return Ok("conflict");
-    };
-    let _lock = storage::lock(&installation.paths[0])?;
-    let Some(Plan {
-        mut configs,
-        status,
-    }) = installation.plan(project, update)?
-    else {
-        return Ok("conflict");
-    };
-    // Validate every edit before replacing the first configuration file.
-    for config in &mut configs {
-        for key in &config.changes {
-            edit(&mut config.text, key, &installation.entry)?
+    fn apply(&self, project: Option<&Path>, update: bool) -> Result<&'static str> {
+        let _lock = storage::lock(&self.paths[0])?;
+        let Some(Plan {
+            mut configs,
+            status,
+        }) = self.plan(project, update)?
+        else {
+            return Ok("conflict");
+        };
+        // Validate every edit before replacing the first configuration file.
+        for config in &mut configs {
+            for key in &config.changes {
+                edit(&mut config.text, key, &self.entry)?
+            }
         }
+        for config in &configs {
+            storage::replace(&config.path, &config.text)?;
+        }
+        Ok(status)
     }
-    for config in &configs {
-        storage::replace(&config.path, &config.text)?;
-    }
-    Ok(status)
 }

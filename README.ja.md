@@ -30,11 +30,12 @@ export PATH="$HOME/.local/bin:$PATH"
 agentic-connector setup claude user    # Claude Code
 agentic-connector setup opencode user  # OpenCode
 agentic-connector setup gemini user    # Antigravity CLI（agy）
+agentic-connector setup dsh user       # DeepSeek Harness（未リリース。ソースからビルド）
 ```
 
 メインを再起動し、「agentic-connector の `agents` で委譲先を一覧にして」と頼む。一覧が空なら、利用する ACP 対応 CLI を用意し、メインに `register` で委譲先と起動設定を登録してもらう。詳しくは[接続と登録](docs/spec/registration.md)を参照。
 
-プロジェクトだけに接続する場合は `agentic-connector setup claude project --project "$PWD"` を使う。OpenCode は `claude` を `opencode` に置き換える。Antigravity CLI はユーザー全体のみ対応する。
+プロジェクトだけに接続する場合は `agentic-connector setup claude project --project "$PWD"` を使う。OpenCode は `claude` を `opencode` に置き換える。Antigravity CLI と DeepSeek Harness はユーザー全体のみ対応する。DSH は全プロファイルで `$DSH_HOME/cordis.patch.yml`（既定は `~/.dsh/cordis.patch.yml`）を読み込む。
 
 ## 更新と再開
 

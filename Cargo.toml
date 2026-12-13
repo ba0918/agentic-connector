@@ -18,6 +18,7 @@ tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["rt", "macros", "time", "process", "io-util", "io-std", "sync"] }
 toml = "1.2.3"
 uuid = { version = "1.29.3", features = ["v4"] }
+yaml-rust2 = { version = "0.13.2", default-features = false }
 
 [lints.rust]
 unsafe_code = "forbid"

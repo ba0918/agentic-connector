@@ -25,6 +25,7 @@ enum Product {
     Claude,
     Opencode,
     Gemini,
+    Dsh,
 }
 #[derive(Clone, Copy, ValueEnum)]
 enum Scope {
@@ -51,7 +52,7 @@ enum Cli {
         #[arg(long)]
         project: Option<PathBuf>,
     },
-    /// Configure MCP (gemini: Antigravity CLI, user scope only)
+    /// Configure MCP (gemini: Antigravity CLI and dsh: DeepSeek Harness are user scope only)
     Setup {
         product: Product,
         scope: Scope,
@@ -95,8 +96,12 @@ async fn main() -> Result<()> {
             project,
             update,
         } => {
-            if matches!((product, scope), (Product::Gemini, Scope::Project)) {
-                usage("gemini (Antigravity CLI) supports user scope only")
+            if matches!(scope, Scope::Project) {
+                match product {
+                    Product::Gemini => usage("gemini (Antigravity CLI) supports user scope only"),
+                    Product::Dsh => usage("dsh (DeepSeek Harness) supports user scope only"),
+                    Product::Claude | Product::Opencode => {}
+                }
             }
             if matches!(scope, Scope::Project) != project.is_some() {
                 usage("--project DIR is required only for project scope")

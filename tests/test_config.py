@@ -118,6 +118,47 @@ class Registry(Sandbox):
 
 
 class Setup(Sandbox):
+    def test_dsh_installs_once_and_updates_only_its_own_command(self):
+        path = self.root / ".dsh/cordis.patch.yml"
+        path.parent.mkdir()
+        original = "# 日本語\n- id: other\n  config:\n    cwd: !!js process.cwd() # keep\n"
+        path.write_text(original)
+        args = ["setup", "dsh", "user"]
+        self.assertEqual(self.run_cli(*args), "added")
+        installed = path.read_text()
+        self.assertTrue(installed.startswith(original))
+        self.assertIn("@deepseek-ai/dsh-mcp-client", installed)
+        self.assertIn(self.cli[0], installed)
+        self.assertEqual(self.run_cli(*args), "unchanged")
+        stale = installed.replace(self.cli[0], "/old/bin")
+        path.write_text(stale)
+        self.assertEqual(self.run_cli(*args), "conflict")
+        self.assertEqual(path.read_text(), stale)
+        self.assertEqual(self.run_cli(*args, "--update"), "updated")
+        self.assertEqual(path.read_text(), installed)
+
+    def test_dsh_respects_home_and_refuses_ambiguous_edits(self):
+        self.env["DSH_HOME"] = str(self.root / "custom")
+        path = self.root / "custom/cordis.patch.yml"
+        args = ["setup", "dsh", "user"]
+        self.assertEqual(self.run_cli(*args), "added")
+        installed = path.read_text()
+        for text in [installed * 2, "- id: agentic-connector\n  name: other\n",
+                     "- id: other\n  config: {serverName: agentic-connector}\n",
+                     "- invalid: ["]:
+            with self.subTest(text=text):
+                path.write_text(text)
+                self.assertEqual(self.run_cli(*args, "--update"), "conflict")
+                self.assertEqual(path.read_text(), text)
+        self.assertFalse((self.root / ".dsh").exists())
+
+    def test_dsh_rejects_project_scope_before_writing(self):
+        result = subprocess.run(self.cli + ["setup", "dsh", "project", "--project", str(self.work)],
+                                cwd=self.work, env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("user scope only", result.stderr)
+        self.assertFalse((self.root / ".dsh").exists())
+
     def test_large_integer_survives_setup(self):
         path = self.root / ".claude.json"
         path.write_text('{"other":18446744073709551617}')

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Connect DeepSeek Harness across all profiles with `agentic-connector setup dsh user`.
+
 ## [0.1.0] - 2026-12-13
 
 ### Added

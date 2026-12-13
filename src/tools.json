@@ -168,6 +168,46 @@
     }
   },
   {
+    "name": "activities",
+    "description": "Find archived locations, or list activities at a recorded absolute cwd. Pass next_cursor as cursor with the same filters.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "cwd": {"type": "string", "minLength": 1},
+        "cursor": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "activity",
+    "description": "Read archived requests, complete answers and conclusions by activity ID. Join text parts with the same index in page order.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "cwd": {"type": "string", "minLength": 1},
+        "id": {"type": "string", "minLength": 1},
+        "cursor": {"type": "string", "minLength": 1}
+      },
+      "required": ["cwd", "id"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "conclude",
+    "description": "Record the main agent's conclusion and close the discussion using its activity ID.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "cwd": {"type": "string", "minLength": 1},
+        "id": {"type": "string", "minLength": 1},
+        "text": {"type": "string", "minLength": 1}
+      },
+      "required": ["cwd", "id", "text"],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "delegate",
     "description": "Run jobs concurrently in an existing absolute cwd. New: name, profile, prompt. Resume: id, prompt; explicitly specify profile and/or model to accept changes, continue_unknown=true only after checking the workspace. Results in input order.",
     "inputSchema": {
@@ -181,6 +221,7 @@
           "type": "string",
           "minLength": 1
         },
+        "discussion": {"type": "string", "minLength": 1, "description": "new for round one; otherwise the open discussion's activity_id. All requests and answers are archived across connections."},
         "jobs": {
           "type": "array",
           "minItems": 1,

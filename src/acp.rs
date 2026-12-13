@@ -127,6 +127,14 @@ impl Agent {
                     t.observe_update(update)?;
                 }
                 if self.sent || t.history {
+                    if self.sent
+                        && update["sessionUpdate"] == "agent_message_chunk"
+                        && update["content"]["type"] == "text"
+                        && let Some(text) = update["content"]["text"].as_str()
+                        && let Some(recorder) = &t.recorder
+                    {
+                        recorder.chunk(text);
+                    }
                     self.transcript.collect(update, !self.sent)?;
                 }
             }
@@ -146,7 +154,12 @@ impl Agent {
             .map_err(|_| Failure::Expired(reason))?
             .map_err(|_| Failure::Lost)?;
         if method == "session/prompt" {
-            self.sent = true
+            self.sent = true;
+            if let Some(recorder) = &turn.recorder
+                && let Some(text) = params["prompt"][0]["text"].as_str()
+            {
+                recorder.sent(text)
+            }
         }
         loop {
             let (deadline, reason) = turn.deadline()?;

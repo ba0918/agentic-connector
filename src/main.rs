@@ -1,4 +1,5 @@
 mod acp;
+mod activity;
 mod delegate;
 mod json_input;
 mod progress;
@@ -78,6 +79,7 @@ fn directory(path: &Path) -> Result<PathBuf> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
+    let _ = activity::Store::open();
     match Cli::parse() {
         Cli::Quota { project } => {
             let agents = registry::Registry::new(project.as_deref())?.agents()?;

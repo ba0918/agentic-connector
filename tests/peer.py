@@ -111,6 +111,9 @@ for line in sys.stdin:
             assert params["sessionId"] == session
             text = params["prompt"][0]["text"]
             archive.write_text(text)
+            if "count" in flags:
+                with open("deliveries", "a") as out:
+                    out.write("1")
             if "duplicate-permission" in flags:
                 field = flags[flags.index("duplicate-permission") + 1]
                 request = json.dumps(dict(jsonrpc="2.0", id=77, method="session/request_permission",

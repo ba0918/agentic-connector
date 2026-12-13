@@ -49,6 +49,11 @@ async fn call(
         return Ok(json!({"error":"invalid_arguments"}));
     }
     match name {
+        "activity" | "activities" | "conclude" => {
+            let name = name.to_owned();
+            let args = args.clone();
+            tokio::task::spawn_blocking(move || crate::activity::call(&name, &args)).await?
+        }
         "register" => {
             let mut rx = cancel.clone();
             tokio::select! {

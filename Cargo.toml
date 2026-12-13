@@ -10,7 +10,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 futures-util = "0.3.34"
 jiff = "1.1.1"
 jsonc-parser = "0.34.2"
-nix = { version = "0.32.0", features = ["signal"] }
+nix = { version = "0.32.0", features = ["signal", "user", "fs"] }
 regex-lite = "0.1.9"
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 sha2 = "0.11.3"

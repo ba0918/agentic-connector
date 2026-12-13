@@ -47,6 +47,9 @@ async fn run(
         }
         Err(Failure::Rejected) => json!({"status":"agent_error"}),
     };
+    if let Some(recorder) = &t.recorder {
+        recorder.end(result["status"] == "answered");
+    }
     let saved = t.finish(agent.sent, result);
     agent.close().await;
     if saved.is_err() && agent.sent && t.row["status"] == "unknown" {
@@ -122,6 +125,7 @@ async fn execute(
     agents: &Agents,
     job: &Value,
     history: bool,
+    recorder: Option<crate::activity::Recorder>,
     cancel: watch::Receiver<bool>,
 ) -> io::Result<()> {
     let path = records::path(row["id"].as_str().unwrap_or_default())?;
@@ -160,6 +164,7 @@ async fn execute(
     let (entry, profile) = (launch.entry, launch.profile);
     launch.record(row);
     let mut turn = Turn::new(row, old.as_ref(), history, &path, profile);
+    turn.recorder = recorder;
     run(&mut turn, entry, profile, job, cancel)
         .await
         .map_err(|_| io::Error::other("Cannot save consultation"))
@@ -194,8 +199,21 @@ pub async fn delegate(
     if let Some(path) = &cwd {
         records::recover_and_prune(path)?;
     }
-    let mut results = join_all(jobs.iter().map(|job| async {
-        let Some(path) = &cwd else {
+    let archive = if !history && let Some(path) = cwd.clone() {
+        let input = args.clone();
+        match tokio::task::spawn_blocking(move || crate::activity::begin(&path, &input)).await {
+            Ok(Ok(None)) => return Ok(json!({"error":"invalid_discussion"})),
+            Ok(Ok(batch)) => batch,
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let recording = archive.as_ref();
+    let cwd = &cwd;
+    let batch = &batch;
+    let mut results = join_all(jobs.iter().enumerate().map(|(index, job)| async move {
+        let Some(path) = cwd else {
             return json!({"status":"invalid_workdir"});
         };
         let mut row = json!({
@@ -203,7 +221,16 @@ pub async fn delegate(
             "name": job["name"], "subject": subject, "batch": batch,
             "cwd": path, "status": "starting"
         });
-        if let Err(error) = execute(&mut row, agents, job, history, cancel.clone()).await {
+        if let Err(error) = execute(
+            &mut row,
+            agents,
+            job,
+            history,
+            recording.map(|b| b.job(index)),
+            cancel.clone(),
+        )
+        .await
+        {
             row["status"] = json!(match error.kind() {
                 io::ErrorKind::WouldBlock => "busy",
                 io::ErrorKind::NotFound => "not_found",
@@ -213,6 +240,13 @@ pub async fn delegate(
         row
     }))
     .await;
+    if let Some(batch) = archive {
+        batch.finish(&mut results).await
+    } else if !history {
+        for row in &mut results {
+            row["activity"] = json!("unavailable");
+        }
+    }
     Ok(if history {
         results.remove(0)
     } else {

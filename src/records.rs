@@ -33,7 +33,7 @@ fn expired(row: &Value, now: f64) -> bool {
 fn root() -> io::Result<PathBuf> {
     Ok(storage::xdg("XDG_DATA_HOME", ".local/share")?.join(NAME))
 }
-fn valid_id(id: &str) -> bool {
+pub fn valid_id(id: &str) -> bool {
     id.len() == 32
         && id
             .bytes()

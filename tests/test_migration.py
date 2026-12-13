@@ -76,6 +76,7 @@ class Migration(Sandbox):
         self.assertEqual(client("history", cwd=cwd, id=key)["messages"][0]["text"], "task-共通")
         row, = client("delegate", cwd=cwd, subject="next", jobs=[dict(id=key, prompt="続き")])
         expected = json.loads(self.fixture("follow.json"))
+        self.assertTrue(row.pop("activity_id"))
         for result in (row, expected):
             result.pop("batch")
             result.pop("time")

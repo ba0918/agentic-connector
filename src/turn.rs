@@ -21,6 +21,7 @@ pub enum Failure {
     Storage,
 }
 pub struct Turn<'a> {
+    pub recorder: Option<crate::activity::Recorder>,
     pub row: &'a mut Value,
     pub old: Option<&'a Value>,
     pub history: bool,
@@ -38,6 +39,7 @@ impl<'a> Turn<'a> {
     ) -> Self {
         let seconds = |key: &str| profile[key].as_f64().unwrap_or_default();
         Self {
+            recorder: None,
             row,
             path,
             old,

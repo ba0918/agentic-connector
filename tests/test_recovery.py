@@ -27,7 +27,7 @@ class Recovery(Sandbox):
     def test_truncated_record_does_not_block_another_job(self):
         self.add("a")
         directory = self.root / ".local/share/agentic-connector"
-        directory.mkdir(parents=True)
+        directory.mkdir(parents=True, exist_ok=True)
         damaged = directory / ("a" * 32 + ".json")
         damaged.write_bytes(b'{"id":')
         self.assertEqual(self.submit(job("a"))[0]["answer"], "a")
@@ -210,7 +210,7 @@ class Recovery(Sandbox):
             self.assertEqual(self.resume(key, model="next")["status"], expected)
             self.assertEqual((self.work / flag).read_text(), "task-" + flag)
 
-    def test_crash_preserves_only_metadata_and_never_resends(self):
+    def test_crash_preserves_only_metadata_outside_activity_and_never_resends(self):
         self.add("fast", "signal")
         self.add("slow", "hold")
         self.add("pending", "initializing")
@@ -239,7 +239,7 @@ class Recovery(Sandbox):
         self.assertEqual(self.resume(slow)["status"], "unknown")
         self.assertEqual(self.user("history", cwd=self.cwd, id=slow)["messages"][0]["text"], "task-slow")
         for path in (self.root / ".local").rglob("*"):
-            if path.is_file():
+            if path.is_file() and "activity" not in path.relative_to(self.root).parts:
                 for text in (b"partial-private", b"task-slow", b"task-fast"):
                     self.assertNotIn(text, path.read_bytes())
         self.assertEqual(self.resume(slow, continue_unknown=True)["answer"], "slow")

@@ -9,8 +9,9 @@ Keep these constraints in mind across modules:
 - A timeout or disconnect does not prove the agent stopped. Preserve
   unresolved work. Never retry automatically or silently start a new
   session when resume fails.
-- Never persist prompts or answers in the connector or echo their text
-  in progress updates or errors. Fetch history from the original agent.
+- Keep message bodies in the bounded [activity archive](docs/spec/activity.md)
+  only, never in recovery records, progress updates or errors. `history`
+  still reads from the original agent. Observing work must not interrupt it.
 - Preserve compatibility with existing registrations and recovery records.
   When changing serialization or fingerprints, verify that an old session
   still resumes without rewriting its fixtures.

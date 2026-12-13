@@ -2,12 +2,26 @@
 import json
 import os
 import signal
+import select
 
 from test_config import Sandbox, registration
 from test_delegate import job, PEER
 
 
 class Interrupt(Sandbox):
+    def test_blocked_stdout_does_not_prevent_disconnect(self):
+        process = self.waiting({"a": "respond"})
+        ping = dict(jsonrpc="2.0", method="ping", id="x" * (256 * 1024))
+        print(json.dumps(ping), file=process.stdin, flush=True)
+        self.assertTrue(select.select([process.stdout], [], [], 5)[0])
+        process.stdin.close()
+        try:
+            process.wait(5)
+        finally:
+            process.stdout.close()
+        row, = self.connect()("consultations", cwd=str(self.work))
+        self.assertEqual(row["status"], "cancelled")
+
     def waiting(self, agents):
         client = self.connect()
         signal.alarm(8)

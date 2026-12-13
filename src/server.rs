@@ -4,11 +4,14 @@ use crate::{
 };
 use anyhow::Result;
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use std::collections::HashMap;
-use tokio::{
-    io::{self, AsyncBufReadExt, AsyncWriteExt, BufReader},
-    sync::watch,
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{self, BufRead, Write},
+    os::fd::AsFd,
+    thread,
 };
+use tokio::sync::{mpsc, watch};
 
 async fn call(
     reg: &Registry,
@@ -85,14 +88,32 @@ async fn respond(reg: &Registry, request: &Value, cancel: &watch::Receiver<bool>
     response
 }
 pub async fn serve(reg: &Registry) -> Result<()> {
-    let mut lines = BufReader::new(io::stdin()).lines();
-    let mut output = io::stdout();
+    // Tokio waits for blocking stdio workers at shutdown. Either pipe may stay blocked
+    // after the other disconnects, so keep both outside the runtime and its shutdown.
+    let (input_tx, mut lines) = mpsc::channel(8);
+    thread::Builder::new().spawn(move || {
+        for line in io::stdin().lock().lines().map_while(Result::ok) {
+            if input_tx.blocking_send(line).is_err() {
+                break;
+            }
+        }
+    })?;
+    let mut stdout = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    let (output, mut replies) = mpsc::channel::<Value>(32);
+    thread::Builder::new().spawn(move || {
+        while let Some(reply) = replies.blocking_recv() {
+            if stdout.write_all(format!("{reply}\n").as_bytes()).is_err() {
+                break;
+            }
+        }
+    })?;
     let mut tasks = FuturesUnordered::new();
     let mut active = HashMap::<String, watch::Sender<bool>>::new();
     loop {
         tokio::select! {
-            input=lines.next_line()=>{
-                let Ok(Some(line))=input else{break};
+            _=output.closed()=>break,
+            input=lines.recv()=>{
+                let Some(line)=input else{break};
                 let Ok(req)=serde_json::from_str::<Value>(&line) else{continue};
                 if let Some(id)=req.get("id"){
                     let key=id.to_string();
@@ -108,7 +129,7 @@ pub async fn serve(reg: &Registry) -> Result<()> {
             }
             Some((key,result,rx))=tasks.next(),if !tasks.is_empty()=>{
                 active.remove(&key);
-                if !*rx.borrow() && (output.write_all(format!("{result}\n").as_bytes()).await.is_err()||output.flush().await.is_err()){break}
+                if !*rx.borrow() && output.try_send(result).is_err(){break}
             }
         }
     }

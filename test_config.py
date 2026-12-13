@@ -62,6 +62,16 @@ def registration(name="a", *args):
 
 
 class Registry(Sandbox):
+    def test_equivalent_timeouts_preserve_registration(self):
+        client = self.connect()
+        item = registration()
+        client("register", **item)
+        registry = self.root / ".config/agentic-connector/agents.toml"
+        before = registry.read_bytes()
+        item["profiles"]["read"].update(idle=10.0, total=20.0)
+        self.assertEqual(client("register", update=True, **item), "unchanged")
+        self.assertEqual(registry.read_bytes(), before)
+
     def test_invalid_xdg_paths_use_home_defaults(self):
         for value in ("", "relative"):
             with self.subTest(value=value):

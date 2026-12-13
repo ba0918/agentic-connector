@@ -105,7 +105,7 @@ impl Registry {
         let _lock = storage::lock(&self.path, true)?;
         let mut data = self.read()?;
         let status = match data[scope].get(&name) {
-            Some(old) if old == &item => return Ok(json!("unchanged")),
+            Some(old) if equivalent(old, &item) => return Ok(json!("unchanged")),
             Some(_) if !update => return Ok(json!("conflict")),
             Some(_) => "updated",
             None => "added",
@@ -114,4 +114,25 @@ impl Registry {
         storage::replace(&self.path, &toml::to_string(&data)?)?;
         Ok(json!(status))
     }
+}
+
+fn equivalent(old: &Value, item: &Value) -> bool {
+    let mut candidate = item.clone();
+    if let Some(profiles) = candidate["profiles"].as_object_mut() {
+        for (name, profile) in profiles {
+            for key in ["idle", "total"] {
+                let previous = &old["profiles"][name][key];
+                let current = &profile[key];
+                let equal = |integer: &Value, float: &Value| {
+                    integer.as_u64().zip(float.as_f64()).is_some_and(|(i, f)| {
+                        float.is_f64() && f.fract() == 0. && f as u128 == u128::from(i)
+                    })
+                };
+                if equal(previous, current) || equal(current, previous) {
+                    profile[key] = previous.clone();
+                }
+            }
+        }
+    }
+    old == &candidate
 }

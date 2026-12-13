@@ -1,32 +1,28 @@
 mod permission;
 mod selection;
 mod transcript;
+mod transport;
 
 use crate::{
     Value, json,
     turn::{Failure, Turn},
 };
-use nix::{
-    sys::signal::{Signal, kill},
-    unistd::Pid,
-};
 use permission::{matches_session, permission};
 use selection::Selection;
-use std::{io, process::Stdio, time::Duration};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout, Command},
-    time::{timeout, timeout_at},
-};
+use std::{io, time::Duration};
+use tokio::time::{timeout, timeout_at};
 use transcript::Transcript;
+use transport::Transport;
 
 type Result<T> = std::result::Result<T, Failure>;
 
+enum Phase<'a, 'b> {
+    Active(&'a mut Turn<'b>),
+    Stopping(Option<&'a crate::activity::Recorder>),
+}
+
 pub struct Agent {
-    child: Child,
-    input: ChildStdin,
-    lines: BufReader<ChildStdout>,
-    partial: Vec<u8>,
+    transport: Transport,
     seq: u64,
     session: Option<String>,
     allow: bool,
@@ -43,33 +39,8 @@ fn confirmed(result: &Value) -> bool {
 }
 impl Agent {
     pub fn launch(profile: &Value, cwd: &str) -> io::Result<Self> {
-        let mut child = Command::new(profile["command"].as_str().unwrap_or_default())
-            .args(
-                profile["args"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str),
-            )
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()?;
-        let input = child
-            .stdin
-            .take()
-            .ok_or_else(|| io::Error::other("Missing agent stdin"))?;
-        let output = child
-            .stdout
-            .take()
-            .ok_or_else(|| io::Error::other("Missing agent stdout"))?;
         Ok(Self {
-            child,
-            input,
-            lines: BufReader::new(output),
-            partial: vec![],
+            transport: Transport::launch(profile, cwd)?,
             seq: 0,
             session: None,
             allow: profile["permission"] == "allow",
@@ -79,42 +50,11 @@ impl Agent {
             stopped: false,
         })
     }
-    async fn write(&mut self, mut packet: Value) -> Result<()> {
-        packet["jsonrpc"] = json!("2.0");
-        self.input
-            .write_all(format!("{packet}\n").as_bytes())
-            .await
-            .map_err(|_| Failure::Lost)
-    }
-    async fn read(&mut self) -> Result<Value> {
-        tokio::task::yield_now().await;
-        // Cancellation can interrupt a read; retain the prefix for the stop handshake.
-        let remaining = (crate::MAX_LINE + 1).saturating_sub(self.partial.len());
-        (&mut self.lines)
-            .take(remaining as u64)
-            .read_until(b'\n', &mut self.partial)
-            .await
-            .map_err(|_| Failure::Lost)?;
-        if self.partial.len() > crate::MAX_LINE && !self.partial.ends_with(b"\n") {
-            return Err(Failure::Lost);
-        }
-        let packet = std::str::from_utf8(&self.partial)
-            .ok()
-            .and_then(crate::json_input::strict_json)
-            .ok_or(Failure::Lost);
-        self.partial.clear();
-        packet
-    }
-    fn incoming(
-        &mut self,
-        p: &Value,
-        turn: Option<&mut Turn<'_>>,
-        stopping: Option<&crate::activity::Recorder>,
-    ) -> Result<Option<Value>> {
+    fn incoming(&mut self, p: &Value, phase: Phase<'_, '_>) -> Result<Option<Value>> {
         let params = &p["params"];
         let scoped = matches_session(params, self.session.as_deref());
         if p["method"] == "session/request_permission" {
-            if scoped && let Some(t) = turn {
+            if scoped && let Phase::Active(t) = phase {
                 t.observe_permission(&p["id"], self.sent)?
             }
             let choice = permission(params, self.session.as_deref(), self.allow);
@@ -126,48 +66,51 @@ impl Agent {
             ));
         }
         if scoped && p["method"] == "session/update" {
-            let update = &params["update"];
-            if self.sent {
-                let collected = self.transcript.collect(update, false);
-                if update["sessionUpdate"] == "agent_message_chunk"
-                    && update["content"]["type"] == "text"
-                    && let Some(recorder) =
-                        turn.as_ref().and_then(|t| t.recorder.as_ref()).or(stopping)
-                {
-                    if let Some(text) = update["content"]["text"]
-                        .as_str()
-                        .filter(|_| collected.is_ok())
-                    {
-                        recorder.chunk(text);
-                    } else {
-                        recorder.gap();
-                    }
-                }
-                // During cancellation only the original stop acknowledgement
-                // matters. Neither progress nor a transcript limit may abort it.
-                if let Some(t) = turn {
-                    t.observe_update(update)?;
-                    collected?;
-                }
-            } else if turn.is_some_and(|t| t.history) {
-                self.transcript.collect(update, true)?;
-            }
-            if update["sessionUpdate"] == "config_option_update" {
-                self.selection.apply(update);
-            }
+            self.session_update(&params["update"], phase)?;
         }
         Ok(None)
     }
+
+    fn session_update(&mut self, update: &Value, phase: Phase<'_, '_>) -> Result<()> {
+        if self.sent {
+            let recorder = match &phase {
+                Phase::Active(turn) => turn.recorder.as_ref(),
+                Phase::Stopping(recorder) => *recorder,
+            };
+            let collected = self.transcript.collect(update, false);
+            if update["sessionUpdate"] == "agent_message_chunk"
+                && update["content"]["type"] == "text"
+                && let Some(recorder) = recorder
+            {
+                match update["content"]["text"].as_str() {
+                    Some(text) if collected.is_ok() => recorder.chunk(text),
+                    _ => recorder.gap(),
+                }
+            }
+            // During cancellation only the original stop acknowledgement
+            // matters. Neither progress nor a transcript limit may abort it.
+            if let Phase::Active(turn) = phase {
+                turn.observe_update(update)?;
+                collected?;
+            }
+        } else if matches!(phase, Phase::Active(turn) if turn.history) {
+            self.transcript.collect(update, true)?;
+        }
+        if update["sessionUpdate"] == "config_option_update" {
+            self.selection.apply(update);
+        }
+        Ok(())
+    }
+
     async fn send_request(&mut self, turn: &Turn<'_>, method: &str, params: Value) -> Result<()> {
         self.seq += 1;
         let mut packet = json!({"jsonrpc":"2.0","id":self.seq,"method":method});
         packet["params"] = params;
         let payload = format!("{packet}\n");
         let (deadline, reason) = turn.deadline()?;
-        timeout_at(deadline, self.input.write_all(payload.as_bytes()))
+        timeout_at(deadline, self.transport.send(&payload))
             .await
-            .map_err(|_| Failure::Expired(reason))?
-            .map_err(|_| Failure::Lost)?;
+            .map_err(|_| Failure::Expired(reason))??;
         if method == "session/prompt" {
             self.sent = true;
             if let Some(recorder) = &turn.recorder
@@ -183,13 +126,13 @@ impl Agent {
         self.send_request(turn, method, params).await?;
         loop {
             let (deadline, reason) = turn.deadline()?;
-            let mut packet = timeout_at(deadline, self.read())
+            let mut packet = timeout_at(deadline, self.transport.read())
                 .await
                 .map_err(|_| Failure::Expired(reason))??;
             if packet.get("method").is_some() {
-                if let Some(reply) = self.incoming(&packet, Some(turn), None)? {
+                if let Some(reply) = self.incoming(&packet, Phase::Active(turn))? {
                     let (deadline, reason) = turn.deadline()?;
-                    timeout_at(deadline, self.write(reply))
+                    timeout_at(deadline, self.transport.write(reply))
                         .await
                         .map_err(|_| Failure::Expired(reason))??;
                 }
@@ -330,13 +273,14 @@ impl Agent {
         })
     }
     async fn request_stop(&mut self, recorder: Option<&crate::activity::Recorder>) -> Result<bool> {
-        self.write(json!({"method":"session/cancel","params":{"sessionId":self.session}}))
+        self.transport
+            .write(json!({"method":"session/cancel","params":{"sessionId":self.session}}))
             .await?;
         loop {
-            let p = self.read().await?;
+            let p = self.transport.read().await?;
             if p.get("method").is_some() {
-                if let Some(reply) = self.incoming(&p, None, recorder)? {
-                    self.write(reply).await?
+                if let Some(reply) = self.incoming(&p, Phase::Stopping(recorder))? {
+                    self.transport.write(reply).await?
                 }
             } else if p["id"] == self.seq {
                 return Ok(confirmed(&p["result"]));
@@ -352,16 +296,7 @@ impl Agent {
                 )
     }
     pub async fn close(&mut self) {
-        if let Some(id) = self.child.id() {
-            let _ = kill(Pid::from_raw(id as i32), Signal::SIGTERM);
-        }
-        let _ = self.input.shutdown().await;
-        if timeout(Duration::from_millis(500), self.child.wait())
-            .await
-            .is_err()
-        {
-            let _ = self.child.start_kill();
-        }
+        self.transport.close().await;
     }
 }
 

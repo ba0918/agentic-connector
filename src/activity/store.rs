@@ -44,6 +44,42 @@ fn pinned(file: &File) -> PathBuf {
 }
 
 type Identity = (u64, u64);
+type Index = BTreeMap<PathBuf, Identity>;
+
+fn archive_path(path: &Path) -> bool {
+    path.is_absolute()
+        && path.ends_with(Path::new(NAME).join("activity"))
+        && !path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+}
+
+fn read_index(path: &Path) -> Result<Index> {
+    let file = match File::options()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_PATH)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Index::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let info = file.metadata()?;
+    ensure!(
+        info.is_file()
+            && info.uid() == Uid::effective().as_raw()
+            && info.nlink() == 1
+            && info.mode() & 0o077 == 0
+            && info.len() <= TEMP,
+        "Unsafe archive index"
+    );
+    let index: Index = serde_json::from_slice(&fs::read(pinned(&file))?)?;
+    ensure!(
+        index.keys().all(|path| archive_path(path)),
+        "Invalid archive location"
+    );
+    Ok(index)
+}
 
 pub(super) fn identity(file: &File) -> Result<Identity> {
     let info = file.metadata()?;
@@ -54,14 +90,15 @@ fn private(path: &Path) -> Result<(PathBuf, File)> {
     DirBuilder::new().recursive(true).mode(0o700).create(path)?;
     let file = open_directory(path)?;
     let info = file.metadata()?;
+    let canonical = pinned(&file).canonicalize()?;
     ensure!(
-        info.is_dir() && info.uid() == Uid::effective().as_raw(),
+        archive_path(&canonical) && info.is_dir() && info.uid() == Uid::effective().as_raw(),
         "Unsafe archive"
     );
     if info.mode() & 0o077 != 0 {
         file.set_permissions(Permissions::from_mode(0o700))?;
     }
-    Ok((pinned(&file).canonicalize()?, file))
+    Ok((canonical, file))
 }
 
 pub struct Entry {
@@ -141,22 +178,10 @@ impl Store {
                 .join("activity"),
         )?;
         let index = pinned(&lock).join(".stores");
-        let mut paths: BTreeMap<PathBuf, Option<Identity>> = if index.try_exists()? {
-            let data = fs::read(&index)?;
-            if data.first() == Some(&b'[') {
-                serde_json::from_slice::<Vec<PathBuf>>(&data)?
-                    .into_iter()
-                    .map(|path| (path, None))
-                    .collect()
-            } else {
-                serde_json::from_slice(&data)?
-            }
-        } else {
-            BTreeMap::new()
-        };
+        let mut paths = read_index(&index)?;
         let prior = paths.clone();
-        paths.insert(hub.clone(), Some(identity(&lock)?));
-        paths.insert(root.clone(), Some(identity(&current)?));
+        paths.insert(hub.clone(), identity(&lock)?);
+        paths.insert(root.clone(), identity(&current)?);
         let mut store = Self {
             _lock: lock,
             root: pinned(&current),
@@ -197,7 +222,7 @@ impl Store {
                 let actual = identity(&file)?;
                 let base = pinned(&file);
                 if info.uid() != Uid::effective().as_raw()
-                    || expected.is_some_and(|id| id != actual)
+                    || expected != actual
                     || base.canonicalize()? != path
                 {
                     paths.remove(&path);
@@ -208,7 +233,6 @@ impl Store {
                 if info.mode() & 0o077 != 0 {
                     fs::set_permissions(&base, Permissions::from_mode(0o700))?;
                 }
-                paths.insert(path.clone(), Some(actual));
                 store._roots.push(file);
                 base
             };
@@ -360,6 +384,31 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_index_cannot_grant_cleanup_authority_for_arbitrary_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("unrelated");
+        fs::create_dir(&target).unwrap();
+        let id = identity(&File::open(&target).unwrap()).unwrap();
+        let index = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        for data in [json!([target]), json!({target.to_str().unwrap(): id})] {
+            fs::write(index.path(), data.to_string()).unwrap();
+            assert!(read_index(index.path()).is_err());
+        }
+    }
+
+    #[test]
+    fn linked_or_publicly_writable_index_is_not_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        fs::write(file.path(), "{}").unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(file.path(), &link).unwrap();
+        assert!(read_index(&link).is_err());
+        fs::set_permissions(file.path(), Permissions::from_mode(0o666)).unwrap();
+        assert!(read_index(file.path()).is_err());
+    }
 
     #[test]
     fn suspended_observer_cannot_hold_up_delegation_past_the_lock_budget() {

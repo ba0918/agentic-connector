@@ -21,12 +21,12 @@ pub enum Failure {
 }
 type Result<T> = std::result::Result<T, Failure>;
 
-fn matches(params: &Value, session: Option<&str>) -> bool {
+fn matches_session(params: &Value, session: Option<&str>) -> bool {
     session.is_some_and(|s| !s.is_empty() && params["sessionId"] == s)
 }
 fn permission(params: &Value, session: Option<&str>, allow: bool) -> Value {
     let allow = allow
-        && matches(params, session)
+        && matches_session(params, session)
         && params["toolCall"]["toolCallId"]
             .as_str()
             .is_some_and(|s| !s.is_empty());
@@ -34,15 +34,21 @@ fn permission(params: &Value, session: Option<&str>, allow: bool) -> Value {
         .as_array()
         .filter(|a| a.iter().all(Value::is_object))
     {
+        let mut counts = std::collections::HashMap::new();
+        for option in options {
+            if let Some(id) = option["optionId"].as_str() {
+                *counts.entry(id).or_insert(0usize) += 1;
+            }
+        }
         for kind in ["allow_once", "reject_once"] {
             if kind == "allow_once" && !allow {
                 continue;
             }
             for choice in options {
-                let id = &choice["optionId"];
                 if choice["kind"] == kind
-                    && id.as_str().is_some_and(|s| !s.is_empty())
-                    && options.iter().filter(|v| v["optionId"] == *id).count() == 1
+                    && let Some(id) = choice["optionId"].as_str()
+                    && !id.is_empty()
+                    && counts.get(id) == Some(&1)
                 {
                     return json!({"outcome":"selected","optionId":id});
                 }
@@ -203,7 +209,7 @@ impl Agent {
     }
     fn incoming(&mut self, p: &Value, turn: Option<&mut Turn<'_>>) -> Result<Option<Value>> {
         let params = &p["params"];
-        let scoped = matches(params, self.session.as_deref());
+        let scoped = matches_session(params, self.session.as_deref());
         if p["method"] == "session/request_permission" {
             if scoped && let Some(t) = turn {
                 t.observe_permission(&p["id"], self.sent)?
@@ -481,6 +487,18 @@ mod tests {
             assert!(agent.cancel().await);
             agent.close().await;
         }
+    }
+    #[test]
+    fn duplicate_permission_ids_are_ambiguous_even_across_kinds() {
+        let params = json!({"sessionId":"s","toolCall":{"toolCallId":"t"},"options":[
+            {"kind":"allow_once","optionId":"shared"},
+            {"kind":"allow_always","optionId":"shared"},
+            {"kind":"reject_once","optionId":"no"}
+        ]});
+        assert_eq!(
+            permission(&params, Some("s"), true),
+            json!({"outcome":"selected","optionId":"no"})
+        );
     }
     #[test]
     fn malformed_tool_ids_never_authorize() {

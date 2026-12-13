@@ -135,7 +135,7 @@ async fn execute(
     let fresh = job.get("id").is_none();
     let path = records::path(row["id"].as_str().unwrap_or_default(), fresh)?;
     let _claim = storage::claim(path.checked()?, fresh)?;
-    let old = if job.get("id").is_some() {
+    let old = if !fresh {
         let mut old = records::read(&path)?;
         if old["cwd"] != row["cwd"] {
             row["status"] = json!("wrong_workdir");
@@ -205,11 +205,10 @@ pub async fn delegate(
         records::recover_and_prune(path)?;
     }
     let archive = if !history && let Some(path) = cwd.clone() {
-        let input = args.clone();
-        match tokio::task::spawn_blocking(move || crate::activity::begin(&path, &input)).await {
-            Ok(Ok(None)) => return Ok(json!({"error":"invalid_discussion"})),
-            Ok(Ok(batch)) => batch,
-            _ => None,
+        match crate::activity::begin(path, args, jobs).await {
+            Ok(None) => return Ok(json!({"error":"invalid_discussion"})),
+            Ok(batch) => batch,
+            Err(_) => None,
         }
     } else {
         None

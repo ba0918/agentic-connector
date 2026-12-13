@@ -158,9 +158,10 @@ impl Agent {
         }
         Ok(None)
     }
-    async fn rpc(&mut self, turn: &mut Turn<'_>, method: &str, params: Value) -> Result<Value> {
+    async fn send_request(&mut self, turn: &Turn<'_>, method: &str, params: Value) -> Result<()> {
         self.seq += 1;
-        let packet = json!({"jsonrpc":"2.0","id":self.seq,"method":method,"params":params});
+        let mut packet = json!({"jsonrpc":"2.0","id":self.seq,"method":method});
+        packet["params"] = params;
         let payload = format!("{packet}\n");
         let (deadline, reason) = turn.deadline()?;
         timeout_at(deadline, self.input.write_all(payload.as_bytes()))
@@ -170,11 +171,16 @@ impl Agent {
         if method == "session/prompt" {
             self.sent = true;
             if let Some(recorder) = &turn.recorder
-                && let Some(text) = params["prompt"][0]["text"].as_str()
+                && let Some(text) = packet["params"]["prompt"][0]["text"].as_str()
             {
                 recorder.sent(text)
             }
         }
+        Ok(())
+    }
+
+    async fn rpc(&mut self, turn: &mut Turn<'_>, method: &str, params: Value) -> Result<Value> {
+        self.send_request(turn, method, params).await?;
         loop {
             let (deadline, reason) = turn.deadline()?;
             let mut packet = timeout_at(deadline, self.read())

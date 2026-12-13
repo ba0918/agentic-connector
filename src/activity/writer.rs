@@ -189,9 +189,44 @@ impl Batch {
     }
 }
 
-pub fn begin(cwd: &Path, args: &Value) -> Result<Option<Batch>> {
+struct Participant {
+    consultation: Option<String>,
+    name: Value,
+}
+
+impl Participant {
+    fn resolve(self, cwd: &Path) -> Value {
+        self.consultation
+            .as_deref()
+            .and_then(|id| records::read(&records::path(id, false).ok()?).ok())
+            .filter(|r| r["cwd"].as_str() == cwd.to_str())
+            .and_then(|mut r| r.get_mut("name").map(Value::take))
+            .unwrap_or(self.name)
+    }
+}
+
+// Only delivery can publish prompt text. The blocking setup task needs identities alone.
+pub async fn begin(cwd: std::path::PathBuf, args: &Value, jobs: &[Value]) -> Result<Option<Batch>> {
+    let participants = jobs
+        .iter()
+        .map(|job| Participant {
+            consultation: job["id"].as_str().map(str::to_owned),
+            name: job["name"].clone(),
+        })
+        .collect();
+    let discussion = args["discussion"].as_str().map(str::to_owned);
+    let subject = args["subject"].clone();
+    task::spawn_blocking(move || start_round(&cwd, discussion.as_deref(), &subject, participants))
+        .await?
+}
+
+fn start_round(
+    cwd: &Path,
+    discussion: Option<&str>,
+    subject: &Value,
+    participants: Vec<Participant>,
+) -> Result<Option<Batch>> {
     let mut store = Store::writing()?;
-    let discussion = args["discussion"].as_str();
     let (dir, mut meta) = match discussion {
         Some(id) if id != "new" => {
             let Some(existing) = open_discussion(&store, id, cwd.to_str().context("Invalid cwd")?)?
@@ -206,7 +241,7 @@ pub fn begin(cwd: &Path, args: &Value) -> Result<Option<Batch>> {
             fs::DirBuilder::new().mode(0o700).create(&dir)?;
             (
                 dir,
-                json!({"id":id,"subject":args["subject"],"cwd":cwd,"round":0,
+                json!({"id":id,"subject":subject,"cwd":cwd,"round":0,
                 "conclusion":discussion.map(|_|"pending"),"jobs":[]}),
             )
         }
@@ -217,13 +252,8 @@ pub fn begin(cwd: &Path, args: &Value) -> Result<Option<Batch>> {
     meta["round"] = json!(round);
     let jobs = meta["jobs"].as_array_mut().context("Invalid archive")?;
     let first = jobs.len();
-    for job in args["jobs"].as_array().context("No jobs")? {
-        let name = job["id"]
-            .as_str()
-            .and_then(|id| records::read(&records::path(id, false).ok()?).ok())
-            .filter(|r| r["cwd"].as_str() == cwd.to_str())
-            .and_then(|mut r| r.get_mut("name").map(Value::take))
-            .unwrap_or_else(|| job["name"].clone());
+    for participant in participants {
+        let name = participant.resolve(cwd);
         jobs.push(json!({"name":name,"round":round,"status":"starting","updated":now()}));
     }
     let count = jobs.len() - first;

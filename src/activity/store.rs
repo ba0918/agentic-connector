@@ -16,6 +16,7 @@ use std::{
 pub const LIMIT: u64 = 256 << 20;
 pub const TEMP: u64 = 64 << 20;
 pub const DAYS: u64 = 30;
+const COORDINATOR: &str = "activity-quota";
 
 fn acquire(file: &File, budget: Duration) -> Result<()> {
     let start = Instant::now();
@@ -47,9 +48,15 @@ type Identity = (u64, u64);
 // Directory identity, main bytes, and scratch bytes reserved before a write.
 type Index = BTreeMap<PathBuf, (Identity, u64, u64)>;
 
+fn within(path: &Path, leaf: &str) -> bool {
+    let suffix = Path::new(NAME).join(leaf);
+    path.ancestors().any(|p| p.ends_with(&suffix))
+}
+
 fn archive_path(path: &Path) -> bool {
     path.is_absolute()
         && path.ends_with(Path::new(NAME).join("activity"))
+        && !within(path, COORDINATOR)
         && !path
             .components()
             .any(|c| c == std::path::Component::ParentDir)
@@ -101,14 +108,22 @@ pub(super) fn identity(file: &File) -> Result<Identity> {
 }
 
 fn private(path: &Path, expected: Option<Identity>) -> Result<(PathBuf, File)> {
+    let coordinator = path.ends_with(COORDINATOR);
+    let excluded = if coordinator { "activity" } else { COORDINATOR };
+    ensure!(!within(path, excluded), "Archive overlaps coordinator");
     if expected.is_none() {
         DirBuilder::new().recursive(true).mode(0o700).create(path)?;
     }
     let file = open_directory(path)?;
     let info = file.metadata()?;
     let canonical = pinned(&file).canonicalize()?;
-    ensure!(
+    let valid = if coordinator {
+        canonical.ends_with(Path::new(NAME).join(COORDINATOR)) && !within(&canonical, "activity")
+    } else {
         archive_path(&canonical)
+    };
+    ensure!(
+        valid
             && info.is_dir()
             && info.uid() == Uid::effective().as_raw()
             && expected.is_none_or(|id| id == (info.dev(), info.ino())),
@@ -216,15 +231,29 @@ impl Store {
     }
 
     fn scan(writing: bool) -> Result<Self> {
-        // HOME and XDG_DATA_HOME may both vary between clients.
+        // HOME and XDG_DATA_HOME may both vary between clients. Moving even
+        // the default archive must not move the lock or its reservations.
         let user = User::from_uid(Uid::effective())?.context("No account directory")?;
-        let (hub, lock) = private(
-            &user.dir.join(".local/share").join(NAME).join("activity"),
+        let (_, lock) = private(
+            &user.dir.join(".local/state").join(NAME).join(COORDINATOR),
             None,
         )?;
         acquire(&lock, Duration::from_millis(100))?;
-        let index = pinned(&lock).join(".stores");
+        let hub = pinned(&lock);
+        let index = hub.join(".stores");
         let mut paths = read_index(&index)?;
+        let mut coordinator_bytes = 0u64;
+        for file in fs::read_dir(&hub)? {
+            let file = file?;
+            ensure!(file.file_type()?.is_file(), "Invalid coordinator file");
+            if file.file_name() == ".tmp" {
+                fs::remove_file(file.path())?;
+            } else {
+                coordinator_bytes = coordinator_bytes
+                    .checked_add(file.metadata()?.len())
+                    .context("Invalid coordinator size")?;
+            }
+        }
         let prior = paths.clone();
         let requested = storage::xdg("XDG_DATA_HOME", ".local/share")?
             .join(NAME)
@@ -237,7 +266,11 @@ impl Store {
             .filter(|(_, size, tmp)| *size > 0 || *tmp > 0)
             .map(|(id, _, _)| *id);
         let (root, current) = private(&requested, expected)?;
-        paths.insert(hub.clone(), (identity(&lock)?, 0, 0));
+        let coordinator_id = identity(&lock)?;
+        ensure!(
+            coordinator_id != identity(&current)?,
+            "Archive overlaps coordinator"
+        );
         paths.insert(root.clone(), (identity(&current)?, 0, 0));
         let mut store = Self {
             _lock: lock,
@@ -247,15 +280,13 @@ impl Store {
             indexed: BTreeMap::new(),
             temporary: 0,
             entries: vec![],
-            used: 0,
+            used: coordinator_bytes,
         };
         for (path, (expected, reserved, scratch)) in paths {
             // Count and delete relative to the same verified inode, even if
             // another user replaces a writable ancestor during this scan.
             let base = if path == root {
                 store.root.clone()
-            } else if path == hub {
-                pinned(&store._lock)
             } else {
                 // O_PATH pins metadata without requesting read access to a
                 // replacement directory owned by another account.
@@ -284,6 +315,7 @@ impl Store {
                 let actual = identity(&file)?;
                 let base = pinned(&file);
                 if info.uid() != Uid::effective().as_raw()
+                    || actual == coordinator_id
                     || expected != actual
                     || base.canonicalize()? != path
                 {
@@ -314,7 +346,7 @@ impl Store {
                 }
             }
             let bytes = store.used - before;
-            if path != hub && (bytes > 0 || writing && path == root) {
+            if bytes > 0 || writing && path == root {
                 store.indexed.insert(base, path.clone());
                 store.index.insert(path, (expected, bytes, 0));
             }

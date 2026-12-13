@@ -69,6 +69,26 @@ class Activity(Sandbox):
         self.env["XDG_DATA_HOME"] = str(self.root / "other")
         self.assertLess(json.loads(self.run_cli("storage"))["used"], len(text))
 
+    def test_moving_account_default_preserves_quota_for_other_stores(self):
+        self.env.update(HOME=str(self.root / "account"), XDG_CONFIG_HOME=str(self.root / ".config"))
+        default = self.root / "account/.local/share/agentic-connector/activity"
+        offline = self.root / "offline"
+        text = "x" * 200000
+        self.connect()("delegate", cwd=self.cwd, subject="default", jobs=[dict(job("a"), prompt=text)])
+        self.env["XDG_DATA_HOME"] = str(self.root / "other")
+        client = self.connect()
+        args = dict(cwd=self.cwd, subject="other", jobs=[job("b")])
+        client("delegate", **args)
+        used = json.loads(self.run_cli("storage"))["used"]
+        self.assertGreaterEqual(used, len(text))
+        default.rename(offline)
+        self.assertEqual(json.loads(self.run_cli("storage"))["used"], used)
+        self.assertFalse(default.exists())
+        self.assertIn("activity_id", client("delegate", **args)[0])
+        reserved = json.loads(self.run_cli("storage"))["used"]
+        offline.rename(default)
+        self.assertEqual(json.loads(self.run_cli("storage"))["used"], reserved)
+
     def test_replaced_store_is_not_pruned_from_another_connection(self):
         self.batch([job("a")])
         self.env["XDG_DATA_HOME"] = str(self.root / "other")

@@ -62,7 +62,7 @@ agentic-connector setup opencode project --project "$PWD" --update
 
 MCP では `activities {}` で作業場所、`activities {cwd}` で閲覧IDを探し、`activity {cwd, id}` で発言を読む。ディレクトリの削除後も記録時の絶対パスを指定する。`next_cursor` が null になるまで同じ条件で `cursor` に渡し、同じ `index` の本文を連結する。生成途中や中断した回答の断片は端末だけで読める。閲覧に `history` は使わない。
 
-所有ユーザー専用の保存先は `$XDG_DATA_HOME/agentic-connector/activity/`（既定は `~/.local/share/agentic-connector/activity/`）。OSアカウントの既定の保存先に各保存先の索引を置く。`agentic-connector storage` でその場所の件数とユーザー全体の使用量（本体256 MiB、一時領域64 MiBまで）を確認できる。実行中を除き、最終更新から30日経過した記録を削除する。容量不足時は期限前でも古い順に削除する。
+所有ユーザー専用の保存先は `$XDG_DATA_HOME/agentic-connector/activity/`（既定は `~/.local/share/agentic-connector/activity/`）。容量管理の索引とロックは、OSアカウントのホームにある `.local/state/agentic-connector/activity-quota/` に分けて置く。保存先が一時的に見えなくなっても予約済みの容量は維持する。`agentic-connector storage` でその場所の件数とユーザー全体の使用量（索引込みで本体256 MiB、一時領域64 MiBまで）を確認できる。実行中を除き、最終更新から30日経過した記録を削除する。容量不足時は期限前でも古い順に削除する。
 
 `agentic-connector prune --id 閲覧ID` または `agentic-connector prune --cwd /記録時の絶対パス` で対象件数を確認し、`--apply` を付けて実行中を除く対象を削除する。復旧記録と委譲先の履歴は残る。
 

@@ -2,6 +2,7 @@ import json
 import math
 import tomllib
 
+from quota import COMMANDS
 from storage import locked, replace, setting, xdg_home
 
 
@@ -13,9 +14,8 @@ def obj(required="", **fields):
 TEXT = {"type": "string", "minLength": 1}
 BOOL = {"type": "boolean"}
 SECONDS = {"type": "number", "exclusiveMinimum": 0, "description": "Seconds"}
-SOURCES = ("codex", "agy", "go", "claude")
 PROFILE = obj("command args history permission idle total", command=TEXT,
-              quota=dict(TEXT, enum=SOURCES, description="Local CLI sharing this profile's quota"),
+              quota=dict(TEXT, enum=list(COMMANDS), description="Local CLI sharing this profile's quota"),
               args=dict(type="array", items=dict(type="string")),
               history=dict(TEXT, description="Same ID only for identical agent, account and history store"),
               permission=dict(TEXT, enum=["allow", "deny"]), idle=SECONDS, total=SECONDS)

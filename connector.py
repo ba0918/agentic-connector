@@ -47,11 +47,19 @@ def main():
     install.add_argument("--project")
     install.add_argument("--update", action="store_true")
     commands.add_parser("serve", help="Serve MCP over stdio").add_argument("--project")
+    commands.add_parser("quota", help="Show remaining quota by source and profile").add_argument("--project")
     commands.add_parser("delete", help="Remove connector metadata only").add_argument("id")
     args = parser.parse_args()
     if args.action == "delete":
         from records import Records
         print(Records().delete(args.id))
+        return
+    if args.action == "quota":
+        import asyncio
+        from quota import quota
+        from registry import Registry
+        registry = Registry(directory(args.project) if args.project else None)
+        print(json.dumps(asyncio.run(quota(registry.agents())), ensure_ascii=False, indent=2))
         return
     if args.action == "serve":
         import asyncio

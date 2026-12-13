@@ -1,0 +1,164 @@
+"""Read local CLI quotas without retaining account data."""
+import asyncio
+import json
+import os
+import signal
+from contextlib import suppress
+from datetime import UTC, datetime
+from decimal import Decimal
+
+COMMANDS = {
+    "codex": ("codex", "app-server"),
+    "agy": ("agy", "usage", "--json"),
+    "go": ("opencode", "api", "get", "/api/experimental/usage/limits"),
+    "claude": ("codexbar", "usage", "--provider", "claude", "--source", "cli",
+               "--format", "json", "--json-only"),
+}
+
+
+def unknown(reason):
+    return {"status": "unknown", "reason": reason}
+
+
+def window(value, reset, *, fraction=False, milliseconds=False):
+    if type(value) not in (int, float) or not 0 <= value <= (1 if fraction else 100):
+        raise ValueError
+    amount = Decimal(str(value))
+    result = {"remaining_percent": float(amount * 100 if fraction else 100 - amount)}
+    if reset is not None:
+        if isinstance(reset, str):
+            date = datetime.fromisoformat(reset)
+            if date.tzinfo is None:
+                raise ValueError
+        elif type(reset) in (int, float):
+            date = datetime.fromtimestamp(reset / (1000 if milliseconds else 1), UTC)
+        else:
+            raise ValueError
+        result["resets_at"] = date.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    return result
+
+
+def periods(source, data):
+    if source == "agy":
+        buckets = {}
+        for group in data["command"]["data"]["groups"]:
+            for bucket in group["buckets"]:
+                key = bucket["id"]
+                if key in ("gemini-5h", "gemini-weekly"):
+                    if key in buckets:
+                        raise ValueError
+                    buckets[key] = window(bucket["remaining_fraction"], bucket.get("reset_time"),
+                                          fraction=True)
+        return {"5h": buckets["gemini-5h"], "weekly": buckets["gemini-weekly"]}, False
+    windows = {}
+    limited = False
+    if source == "go":
+        for key in ("rolling", "weekly", "monthly"):
+            item = data["data"]["go"][key]
+            if type(item["limited"]) is not bool:
+                raise ValueError
+            limited |= item["limited"]
+            windows[key] = window(item["percent"], item.get("resetsAt"), milliseconds=True)
+        return windows, limited
+    if source == "codex":
+        usage = data["rateLimitsByLimitId"]["codex"]
+        allowed = data.get("ordinaryUsageAllowed", usage.get("ordinaryUsageAllowed", True))
+        if type(allowed) is not bool:
+            raise ValueError
+        limited = not allowed
+    else:
+        account, = data
+        usage = account["usage"]
+    for key, label in (("primary", "5h"), ("secondary", "weekly")):
+        item = usage[key]
+        if source == "codex" and key == "secondary" and item is None:
+            continue
+        minutes = item.get("windowDurationMins")
+        if minutes is not None:
+            if type(minutes) is not int or minutes <= 0:
+                raise ValueError
+            label = {300: "5h", 10080: "weekly"}.get(minutes, f"{minutes}m")
+        if label in windows:
+            raise ValueError
+        windows[label] = window(item["usedPercent"], item.get("resetsAt"))
+    return windows, limited
+
+
+def parse(source, data):
+    try:
+        windows, limited = periods(source, data)
+    except (KeyError, TypeError, AttributeError, ValueError, OverflowError, OSError):
+        return unknown("invalid_response")
+    left = min(w["remaining_percent"] for w in windows.values())
+    status = "exhausted" if limited or left == 0 else "low" if left <= 10 else "available"
+    return {"status": status, "windows": windows}
+
+
+async def codex_limits(proc):
+    async def send(**packet):
+        proc.stdin.write((json.dumps(packet) + "\n").encode())
+        await proc.stdin.drain()
+
+    async def response(seq):
+        while line := await proc.stdout.readline():
+            message = json.loads(line)
+            if message.get("id") == seq:
+                return message["result"]
+        raise ValueError
+
+    await send(id=1, method="initialize",
+               params=dict(clientInfo=dict(name="agentic-connector", version="1")))
+    await response(1)
+    await send(method="initialized")
+    await send(id=2, method="account/rateLimits/read", params={})
+    return await response(2)
+
+
+async def query(source, command, timeout=15):
+    pipe = asyncio.subprocess.PIPE
+    discard = asyncio.subprocess.DEVNULL
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *command, stdin=pipe if source == "codex" else discard,
+            stdout=pipe, stderr=discard, start_new_session=True, limit=1 << 20)
+    except FileNotFoundError:
+        return unknown("not_installed")
+    except OSError:
+        return unknown("command_failed")
+    try:
+        async with asyncio.timeout(timeout):
+            if source == "codex":
+                data = await codex_limits(proc)
+            else:
+                output, _ = await proc.communicate()
+                if proc.returncode:
+                    return unknown("command_failed")
+                data = json.loads(output)
+            return parse(source, data)
+    except TimeoutError:
+        return unknown("timeout")
+    except OSError:
+        return unknown("command_failed")
+    except (KeyError, AttributeError, ValueError, RecursionError):
+        return unknown("invalid_response")
+    finally:
+        # A wrapper can exit while a child still holds stdout open.
+        with suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        if proc.stdin:
+            proc.stdin.close()
+        with suppress(TimeoutError):
+            await asyncio.wait_for(proc.wait(), 0.5)
+
+
+async def quota(agents):
+    results = await asyncio.gather(*(query(key, cmd) for key, cmd in COMMANDS.items()))
+    report = {key: dict(result, profiles=[]) for key, result in zip(COMMANDS, results)}
+    for name, entry in agents.items():
+        for profile, settings in entry["profiles"].items():
+            source = settings.get("quota")
+            if source is None:
+                source = "unassigned"
+                report.setdefault(source, dict(unknown("not_configured"), profiles=[]))
+            report[source]["profiles"].append(dict(name=name, profile=profile))
+    return report

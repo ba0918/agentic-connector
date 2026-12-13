@@ -4,6 +4,7 @@ import sys
 
 from registry import Registry, REGISTER, TEXT, BOOL, obj, valid
 from delegate import delegate
+from quota import quota
 from records import Records
 from storage import directory
 
@@ -14,6 +15,7 @@ TOOLS = {
     "register": ("Register an ACP agent for user or connected project. Set update=true "
                  "to replace conflicts. allow_unverified permits missing model reports only.", REGISTER),
     "agents": ("List effective agents and their launch profiles.", obj()),
+    "quota": ("Check remaining quota by period and shared profiles before choosing reviewers.", obj()),
     "consultations": ("List consultations for cwd with Unix timestamps.", obj("cwd", cwd=TEXT)),
     "history": ("Load messages from the original agent without sending a prompt.",
                 obj("cwd id", cwd=TEXT, id=TEXT, profile=TEXT)),
@@ -30,6 +32,8 @@ async def call(registry, name, arguments):
         return {"error": "invalid_arguments"}
     if name == "register":
         return registry.register(**arguments)
+    if name == "quota":
+        return await quota(registry.agents())
     if name == "delegate":
         return await delegate(registry.agents(), **arguments)
     if name == "consultations":

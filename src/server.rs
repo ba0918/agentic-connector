@@ -9,9 +9,31 @@ use std::{
     fs::File,
     io::{self, BufRead, Read, Write},
     os::fd::AsFd,
+    sync::Arc,
     thread,
 };
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
+
+const MAX_PENDING: usize = 128;
+const REPLY_BUDGET: usize = 16 << 20;
+
+struct Reply {
+    line: String,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl Reply {
+    fn reserve(value: &Value, budget: &Arc<Semaphore>) -> Option<Self> {
+        let line = format!("{value}\n");
+        // A single large answer can use the entire budget without truncation.
+        let cost = line.len().min(REPLY_BUDGET) as u32;
+        let permit = budget.clone().try_acquire_many_owned(cost).ok()?;
+        Some(Self {
+            line,
+            _permit: permit,
+        })
+    }
+}
 
 async fn call(
     reg: &Registry,
@@ -114,10 +136,11 @@ pub async fn serve(reg: &Registry) -> Result<()> {
         }
     })?;
     let mut stdout = File::from(io::stdout().as_fd().try_clone_to_owned()?);
-    let (output, mut replies) = mpsc::channel::<Value>(32);
+    let budget = Arc::new(Semaphore::new(REPLY_BUDGET));
+    let (output, mut replies) = mpsc::channel::<Reply>(MAX_PENDING);
     thread::Builder::new().spawn(move || {
         while let Some(reply) = replies.blocking_recv() {
-            if stdout.write_all(format!("{reply}\n").as_bytes()).is_err() {
+            if stdout.write_all(reply.line.as_bytes()).is_err() {
                 break;
             }
         }
@@ -131,25 +154,26 @@ pub async fn serve(reg: &Registry) -> Result<()> {
                 let Some(line)=input else{break};
                 let Ok(req)=serde_json::from_slice::<Value>(&line) else{continue};
                 if let Some(id)=req.get("id"){
+                    if tasks.len() >= MAX_PENDING { break; }
                     let key=id.to_string();
-                    let (tx,mut rx)=watch::channel(false);
+                    let (tx,rx)=watch::channel(false);
                     active.insert(key.clone(),tx);
-                    let writer = &output;
                     tasks.push(async move{
                         let result=respond(reg,&req,&rx).await;
-                        tokio::select! {
-                            biased;
-                            _=rx.wait_for(|v|*v)=>(),
-                            _=writer.send(result)=>(),
-                        }
-                        key
+                        (key,result,rx)
                     });
                 }else if req["method"]=="notifications/cancelled" && let Some(tx)=active.get(&req["params"]["requestId"].to_string()){
                     let _=tx.send(true);
                 }
             }
-            Some(key)=tasks.next(),if !tasks.is_empty()=>{
+            Some((key,result,rx))=tasks.next(),if !tasks.is_empty()=>{
                 active.remove(&key);
+                if *rx.borrow() { continue; }
+                // Waiting here would stall cancellation; waiting inside each task
+                // would make those tasks an unbounded second queue. On overload
+                // disconnect rather than silently dropping individual responses.
+                let Some(reply) = Reply::reserve(&result, &budget) else { break };
+                if output.try_send(reply).is_err() { break; }
             }
         }
     }

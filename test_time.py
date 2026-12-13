@@ -45,6 +45,23 @@ class Interrupt(Sandbox):
         self.assertCountEqual([json.loads(process.stdout.readline())["id"] for _ in range(102)],
                               [*ids, 100])
 
+    def test_sustained_unread_replies_disconnect_and_cancel_active_work(self):
+        process = self.waiting({"a": "respond"})
+        try:
+            for seq in range(200):
+                ping = dict(jsonrpc="2.0", method="ping", id=str(seq) + "x" * 65536)
+                try:
+                    print(json.dumps(ping), file=process.stdin, flush=True)
+                except BrokenPipeError:
+                    break
+            process.wait(5)
+        finally:
+            process.stdin.close()
+            process.stdout.close()
+        row, = self.connect()("consultations", cwd=str(self.work))
+        self.assertEqual(row["status"], "cancelled")
+        self.assertEqual((self.work / "cancel-a").read_text(), row["session"])
+
     def waiting(self, agents):
         client = self.connect()
         signal.alarm(8)

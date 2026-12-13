@@ -127,6 +127,12 @@ class Delegation(Sandbox):
                     self.assertEqual(row["status"], "model_mismatch")
                     self.assertFalse((self.work / name).exists())
 
+    def test_duplicate_permission_fields_cannot_authorize(self):
+        for field in ("kind", "sessionId"):
+            self.add(field, "duplicate-permission", field, permission="allow")
+        for row in self.batch("kind", "sessionId"):
+            self.assertEqual(row["status"], "unknown")
+
     def test_only_one_time_permissions(self):
         self.add("yes", "ask", permission="allow")
         self.add("no", "ask")

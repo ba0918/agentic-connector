@@ -187,7 +187,10 @@ impl Agent {
         if self.partial.len() > crate::MAX_LINE && !self.partial.ends_with(b"\n") {
             return Err(Failure::Lost);
         }
-        let packet = serde_json::from_slice(&self.partial).map_err(|_| Failure::Lost);
+        let packet = std::str::from_utf8(&self.partial)
+            .ok()
+            .and_then(crate::setup::strict_json)
+            .ok_or(Failure::Lost);
         self.partial.clear();
         packet
     }

@@ -108,6 +108,14 @@ for line in sys.stdin:
             assert params["sessionId"] == session
             text = params["prompt"][0]["text"]
             archive.write_text(text)
+            if "duplicate-permission" in flags:
+                field = flags[flags.index("duplicate-permission") + 1]
+                request = json.dumps(dict(jsonrpc="2.0", id=77, method="session/request_permission",
+                    params=dict(sessionId=session, toolCall=dict(toolCallId="task"),
+                                options=[dict(optionId="yes", kind="allow_once", name="Allow")])))
+                print(request.replace(f'"{field}":', f'"{field}":"other","{field}":'), flush=True)
+                choice = json.loads(input())["result"]["outcome"]
+                update("agent_message_chunk", choice.get("optionId", "cancelled"))
             if "barrier" in flags:
                 with open("gate", "r" if name == "first" else "w") as gate:
                     if name == "first":

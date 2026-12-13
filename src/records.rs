@@ -35,7 +35,7 @@ fn root(create: bool) -> io::Result<Option<(fs::File, PathBuf)>> {
     let (file, base, tail) = storage::resolve(&requested, true)?;
     let mut root = base.clone();
     root.extend(&tail);
-    if storage::within(&root, storage::COORDINATOR) {
+    if storage::overlaps_coordinator(&file, &root)? {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     if !create && !tail.as_os_str().is_empty() {

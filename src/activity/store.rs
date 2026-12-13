@@ -1,7 +1,7 @@
-use crate::storage::{COORDINATOR, pinned, within};
+use crate::storage::{COORDINATOR, pinned};
 use crate::{NAME, Value, json, records, storage};
 use anyhow::{Context, Result, ensure};
-use nix::unistd::{Uid, User};
+use nix::unistd::Uid;
 use std::{
     collections::BTreeMap,
     fs::{self, File, Permissions},
@@ -44,7 +44,6 @@ type Index = BTreeMap<PathBuf, (Identity, u64, u64)>;
 fn archive_path(path: &Path) -> bool {
     path.is_absolute()
         && path.ends_with(Path::new(NAME).join("activity"))
-        && !within(path, COORDINATOR)
         && !path
             .components()
             .any(|c| c == std::path::Component::ParentDir)
@@ -81,8 +80,10 @@ fn read_index(path: &Path) -> Result<Index> {
                 .collect()
         }
     };
+    let hub = path.parent().context("Invalid index")?.canonicalize()?;
     ensure!(
         index.iter().all(|(path, (_, size, tmp))| archive_path(path)
+            && !path.starts_with(&hub)
             && (*size <= LIMIT || *size == u64::MAX)
             && *tmp <= TEMP),
         "Invalid archive location"
@@ -119,22 +120,20 @@ fn check_reservations(
     Ok(())
 }
 
-fn private(path: &Path, quota: Option<(&Index, Identity)>) -> Result<(PathBuf, File)> {
-    let coordinator = quota.is_none();
-    let excluded = if coordinator { "activity" } else { COORDINATOR };
-    ensure!(!within(path, excluded), "Archive overlaps coordinator");
+fn private(path: &Path, quota: Option<(&Index, Identity, &Path)>) -> Result<(PathBuf, File)> {
     let (file, base, tail) = storage::resolve(path, false)?;
     let mut canonical = base.clone();
     canonical.extend(&tail);
-    let valid = if coordinator {
-        canonical.ends_with(Path::new(NAME).join(COORDINATOR)) && !within(&canonical, "activity")
+    let valid = if let Some((_, _, hub)) = quota {
+        archive_path(&canonical) && !canonical.starts_with(hub) && !hub.starts_with(&canonical)
     } else {
-        archive_path(&canonical)
+        canonical.ends_with(Path::new(NAME).join(COORDINATOR))
+            && !canonical.ancestors().any(archive_path)
     };
     ensure!(valid, "Unsafe archive");
     // Compare the resolved destination even when the last components have
     // disappeared. A missing reserved directory must not be recreated.
-    if let Some((paths, hub)) = quota {
+    if let Some((paths, hub, _)) = quota {
         let ancestor = identity(&file)?;
         ensure!(ancestor != hub, "Archive overlaps coordinator");
         check_reservations(paths, &canonical, ancestor, !tail.as_os_str().is_empty())?;
@@ -147,10 +146,10 @@ fn private(path: &Path, quota: Option<(&Index, Identity)>) -> Result<(PathBuf, F
             && identity(&open_directory(path)?)? == actual
             && info.is_dir()
             && info.uid() == Uid::effective().as_raw()
-            && quota.is_none_or(|(_, hub)| hub != actual),
+            && quota.is_none_or(|(_, hub, _)| hub != actual),
         "Unsafe archive"
     );
-    if let Some((paths, _)) = quota
+    if let Some((paths, _, _)) = quota
         && !tail.as_os_str().is_empty()
     {
         check_reservations(paths, &canonical, actual, false)?;
@@ -285,11 +284,7 @@ impl Store {
     fn scan(writing: bool) -> Result<Self> {
         // HOME and XDG_DATA_HOME may both vary between clients. Moving even
         // the default archive must not move the lock or its reservations.
-        let user = User::from_uid(Uid::effective())?.context("No account directory")?;
-        let (_, lock) = private(
-            &user.dir.join(".local/state").join(NAME).join(COORDINATOR),
-            None,
-        )?;
+        let (location, lock) = private(&storage::coordinator()?, None)?;
         acquire(&lock, Duration::from_millis(100))?;
         let hub = pinned(&lock);
         let index = hub.join(".stores");
@@ -311,7 +306,7 @@ impl Store {
             .join(NAME)
             .join("activity");
         let coordinator_id = identity(&lock)?;
-        let (root, current) = private(&requested, Some((&paths, coordinator_id)))?;
+        let (root, current) = private(&requested, Some((&paths, coordinator_id, &location)))?;
         let actual = identity(&current)?;
         ensure!(pinned(&current).canonicalize()? == root, "Archive moved");
         let reservation = paths.entry(root.clone()).or_insert((actual, 0, 0));

@@ -81,6 +81,23 @@ class Activity(Sandbox):
         self.assertEqual(saved["status"], "unknown")
         self.assertEqual(json.loads(self.run_cli("storage"))["count"], 1)
 
+    def test_unrelated_quota_suffix_allows_recovery_and_archive(self):
+        first, = self.batch([job("a")])
+        data = self.root / "other/agentic-connector/activity-quota"
+        (data / "agentic-connector").mkdir(parents=True)
+        record = self.store.parent / (first["id"] + ".json")
+        record.rename(data / "agentic-connector" / record.name)
+        self.env["XDG_DATA_HOME"] = str(data)
+        client = self.connect()
+        saved, = client("consultations", cwd=self.cwd)
+        self.assertEqual(saved["id"], first["id"])
+        row, = client("delegate", cwd=self.cwd, subject="resume",
+                      jobs=[dict(id=first["id"], prompt="again")])
+        self.assertEqual(row["status"], "answered")
+        self.assertEqual(row["session"], first["session"])
+        self.assertIn("activity_id", row)
+        self.assertEqual(self.run_cli("delete", first["id"]), "deleted")
+
     def test_alias_into_quota_directory_cannot_break_other_stores(self):
         self.batch([job("a")])
         before = json.loads(self.run_cli("storage"))

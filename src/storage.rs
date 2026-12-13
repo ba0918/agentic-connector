@@ -12,9 +12,38 @@ use tempfile::NamedTempFile;
 
 pub const COORDINATOR: &str = "activity-quota";
 
-pub fn within(path: &Path, leaf: &str) -> bool {
-    let suffix = Path::new(crate::NAME).join(leaf);
-    path.ancestors().any(|p| p.ends_with(&suffix))
+pub fn coordinator() -> io::Result<PathBuf> {
+    use nix::unistd::{Uid, User};
+    let account = User::from_uid(Uid::effective())?
+        .ok_or_else(|| io::Error::other("No account directory"))?;
+    Ok(account
+        .dir
+        .join(".local/state")
+        .join(crate::NAME)
+        .join(COORDINATOR))
+}
+
+pub fn overlaps_coordinator(directory: &File, destination: &Path) -> io::Result<bool> {
+    // Recovery also works when the account has no usable archive. A failed
+    // coordinator lookup must not disable unrelated consultation records.
+    let Ok(path) = coordinator() else {
+        return Ok(false);
+    };
+    let (hub, mut location, tail) = match resolve(&path, true) {
+        Ok(resolved) => resolved,
+        Err(e) if e.kind() == io::ErrorKind::NotADirectory => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    location.extend(&tail);
+    if destination.starts_with(location) {
+        return Ok(true);
+    }
+    if !tail.as_os_str().is_empty() {
+        return Ok(false);
+    }
+    let root = hub.metadata()?;
+    let parent = directory.metadata()?;
+    Ok((root.dev(), root.ino()) == (parent.dev(), parent.ino()))
 }
 
 pub fn pinned(file: &File) -> PathBuf {

@@ -39,10 +39,15 @@ fn root(create: bool) -> io::Result<Option<(fs::File, PathBuf)>> {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     if !create && !tail.as_os_str().is_empty() {
-        crate::activity::check_recovery_directory(&file)?;
+        storage::archive::check_recovery_directory(&file)?;
         return Ok(None);
     }
-    let file = storage::create_tail(file, base, &tail, crate::activity::check_recovery_directory)?;
+    let file = storage::create_tail(
+        file,
+        base,
+        &tail,
+        storage::archive::check_recovery_directory,
+    )?;
     if storage::pinned(&file).canonicalize()? != root {
         return Err(io::ErrorKind::NotFound.into());
     }

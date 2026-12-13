@@ -1,5 +1,6 @@
 mod store;
 pub mod terminal;
+use crate::storage::archive::identity;
 use crate::{
     Value, json,
     records::{self, now},
@@ -14,7 +15,6 @@ use std::{
     sync::{Arc, Mutex, mpsc},
 };
 pub use store::Store;
-pub(crate) use store::check_recovery_directory;
 use tokio::task::{self, JoinHandle};
 use uuid::Uuid;
 
@@ -127,7 +127,7 @@ impl Writer {
         let mut store = Store::open()?;
         let dir = store.root.join(&self.id);
         ensure!(
-            self.identity == store::identity(&File::open(&dir)?)?,
+            self.identity == identity(&File::open(&dir)?)?,
             "Archive changed"
         );
         for (index, change) in pending {
@@ -288,7 +288,7 @@ pub fn begin(cwd: &Path, args: &Value) -> Result<Option<Batch>> {
     let (tx, rx) = mpsc::sync_channel(1);
     let backlog = Backlog::default();
     let writer = Writer {
-        identity: store::identity(&lease)?,
+        identity: identity(&lease)?,
         id: id.clone(),
         meta,
     };

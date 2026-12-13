@@ -1,3 +1,4 @@
+pub(crate) mod archive;
 use std::{
     env,
     fs::{self, DirBuilder, File},

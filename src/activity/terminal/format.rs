@@ -1,4 +1,4 @@
-use super::{View, clean, field, line, line_starts, time};
+use super::{View, clean, field, line_breaks, time};
 use crate::Value;
 use crossterm::style::{Color, ContentStyle, Stylize};
 use std::{fmt::Write, ops::Range};
@@ -52,7 +52,10 @@ impl Text {
     }
 
     pub fn clipped(&self, width: usize, color: bool) -> String {
-        let len = line(&self.text, &line_starts(&self.text, width), 0).len();
+        let end = line_breaks(&self.text, width)
+            .next()
+            .unwrap_or(self.text.len());
+        let len = self.text[..end].trim_end_matches('\n').len();
         self.render(0, len, color)
     }
 

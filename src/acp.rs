@@ -171,7 +171,7 @@ impl Agent {
         }
         loop {
             let (deadline, reason) = turn.deadline()?;
-            let packet = timeout_at(deadline, self.read())
+            let mut packet = timeout_at(deadline, self.read())
                 .await
                 .map_err(|_| Failure::Expired(reason))??;
             if packet.get("method").is_some() {
@@ -185,7 +185,10 @@ impl Agent {
                 if packet.get("error").is_some() {
                     return Err(Failure::Rejected);
                 }
-                return packet.get("result").cloned().ok_or(Failure::Lost);
+                return packet
+                    .get_mut("result")
+                    .map(Value::take)
+                    .ok_or(Failure::Lost);
             }
         }
     }
@@ -274,7 +277,9 @@ impl Agent {
             } else {
                 old["status"].clone()
             };
-            return Ok(json!({"status":"loaded","messages":self.messages,"work_status":status}));
+            let mut loaded = json!({"status":"loaded","work_status":status});
+            loaded["messages"] = Value::Array(std::mem::take(&mut self.messages));
+            return Ok(loaded);
         }
         let model = &entry["model"];
         let mut require = false;
@@ -310,7 +315,11 @@ impl Agent {
         Ok(match result["stopReason"].as_str().ok_or(Failure::Lost)? {
             "cancelled" => json!({"status":"cancelled"}),
             "end_turn" if self.answer.is_empty() => json!({"status":"no_answer"}),
-            "end_turn" => json!({"status":"answered","answer":self.answer}),
+            "end_turn" => {
+                let mut result = json!({"status":"answered"});
+                result["answer"] = Value::String(std::mem::take(&mut self.answer));
+                result
+            }
             reason if self.stopped => json!({"status":"incomplete","reason":reason}),
             _ => return Err(Failure::Lost),
         })

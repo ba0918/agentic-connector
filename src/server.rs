@@ -104,7 +104,10 @@ async fn respond(reg: &Registry, request: &Value, cancel: &watch::Receiver<bool>
                     json!({"code":-32603,"message":"Connector error; check settings and storage"});
                 return response;
             };
-            json!({"content":[{"type":"text","text":value.to_string()}],"isError":value.get("error").is_some()})
+            let mut result =
+                json!({"content":[{"type":"text"}],"isError":value.get("error").is_some()});
+            result["content"][0]["text"] = Value::String(value.to_string());
+            result
         }
         _ => {
             response["error"] =

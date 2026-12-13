@@ -91,16 +91,17 @@ impl<'a> Turn<'a> {
         let change = self.state.update(self.elapsed(), event);
         self.advance(change, true)
     }
-    pub fn finish(&mut self, sent: bool, result: &Value) -> Result<(), Failure> {
+    pub fn finish(&mut self, sent: bool, mut result: Value) -> Result<(), Failure> {
         for key in ["status", "reason", "stopped"] {
-            if let Some(value) = result.get(key) {
-                self.row[key] = value.clone()
+            if let Some(value) = result.get_mut(key) {
+                self.row[key] = value.take()
             }
         }
+        // The remaining payload is for the caller only, never the recovery file.
         self.persist(sent)?;
         for key in ["answer", "messages", "work_status"] {
-            if let Some(value) = result.get(key) {
-                self.row[key] = value.clone()
+            if let Some(value) = result.get_mut(key) {
+                self.row[key] = value.take()
             }
         }
         Ok(())

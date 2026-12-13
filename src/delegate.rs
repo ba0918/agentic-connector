@@ -27,7 +27,7 @@ async fn run(
     }
     t.persist(false)?;
     let Ok(mut agent) = Agent::launch(profile, t.row["cwd"].as_str().unwrap_or_default()) else {
-        return t.finish(false, &json!({"status":"launch_failed"}));
+        return t.finish(false, json!({"status":"launch_failed"}));
     };
     let outcome = tokio::select! {
         biased;
@@ -50,9 +50,9 @@ async fn run(
         }
         Err(Failure::Rejected) => json!({"status":"agent_error"}),
     };
-    let saved = t.finish(agent.sent, &result);
+    let saved = t.finish(agent.sent, result);
     agent.close().await;
-    if saved.is_err() && agent.sent && result["status"] == "unknown" {
+    if saved.is_err() && agent.sent && t.row["status"] == "unknown" {
         // The durable running record will recover as unknown, too.
         t.row["reason"] = json!("storage_error");
         return Ok(());

@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -12,7 +13,8 @@ class Sandbox(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.env = {"HOME": temp.name, "PATH": "/usr/bin:/bin"}
-        self.cli = [sys.executable, "-B", str(Path("connector.py").resolve())]
+        self.cli = ([str(Path(os.environ["CONNECTOR"]).resolve())] if "CONNECTOR" in os.environ
+                    else [sys.executable, "-B", str(Path("connector.py").resolve())])
         self.work = self.root / "work"
         self.work.mkdir()
 
@@ -20,8 +22,8 @@ class Sandbox(unittest.TestCase):
         return subprocess.check_output(self.cli + list(args), env=self.env,
                                        cwd=self.work, text=True).strip()
 
-    def connect(self, project=None):
-        cmd = self.cli + ["serve"]
+    def connect(self, project=None, command=None):
+        cmd = command or self.cli + ["serve"]
         if project:
             cmd += ["--project", str(project)]
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -109,7 +111,7 @@ class Setup(Sandbox):
         servers = json.loads(path.read_text())["mcpServers"]
         self.assertEqual(servers["existing"], other)
         self.assertEqual(servers["agentic-connector"], {
-            "command": sys.executable, "args": [self.cli[-1], "serve"], "disabled": False})
+            "command": self.cli[0], "args": [*self.cli[2:], "serve"], "disabled": False})
         self.assertEqual(self.run_cli(*args), "unchanged")
         servers["agentic-connector"]["disabled"] = True
         path.write_text(json.dumps({"mcpServers": servers}))

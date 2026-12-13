@@ -1,0 +1,71 @@
+mod setup;
+mod storage;
+
+use anyhow::Result;
+use clap::{CommandFactory, Parser, ValueEnum};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+const NAME: &str = "agentic-connector";
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Product {
+    Claude,
+    Opencode,
+    Gemini,
+}
+#[derive(Clone, Copy, ValueEnum)]
+enum Scope {
+    User,
+    Project,
+}
+
+#[derive(Parser)]
+#[command(
+    about = "Local MCP connector for Linux and WSL",
+    disable_help_subcommand = true
+)]
+enum Cli {
+    /// Configure MCP (gemini: Antigravity CLI, user scope only)
+    Setup {
+        product: Product,
+        scope: Scope,
+        #[arg(long)]
+        project: Option<PathBuf>,
+        #[arg(long)]
+        update: bool,
+    },
+}
+
+fn usage(message: &str) -> ! {
+    Cli::command()
+        .error(clap::error::ErrorKind::ArgumentConflict, message)
+        .exit()
+}
+
+fn directory(path: &Path) -> Result<PathBuf> {
+    let path = path.canonicalize()?;
+    anyhow::ensure!(path.is_dir(), "Expected a directory");
+    Ok(path)
+}
+
+fn main() -> Result<()> {
+    match Cli::parse() {
+        Cli::Setup {
+            product,
+            scope,
+            project,
+            update,
+        } => {
+            if matches!((product, scope), (Product::Gemini, Scope::Project)) {
+                usage("gemini (Antigravity CLI) supports user scope only")
+            }
+            if matches!(scope, Scope::Project) != project.is_some() {
+                usage("--project DIR is required only for project scope")
+            }
+            let project = project.as_deref().map(directory).transpose()?;
+            println!("{}", setup::install(product, project.as_deref(), update)?);
+        }
+    }
+    Ok(())
+}

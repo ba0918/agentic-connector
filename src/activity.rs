@@ -58,6 +58,7 @@ struct Pending {
     start: Option<f64>,
     latest: f64,
     text: String,
+    gap: bool,
     end: Option<bool>,
 }
 
@@ -92,7 +93,14 @@ impl Recorder {
         self.send(|job, time| job.prompt = Some((time, text.into())))
     }
     pub fn chunk(&self, text: &str) {
-        self.send(|job, time| job.chunk(time, text))
+        self.send(|job, time| {
+            if !job.gap {
+                job.chunk(time, text)
+            }
+        })
+    }
+    pub fn gap(&self) {
+        self.send(|job, _| job.gap = true)
     }
     pub fn end(&mut self, answered: bool) {
         self.ended = true;
@@ -148,6 +156,9 @@ impl Writer {
                     job["answer_bytes"] =
                         json!(job["answer_bytes"].as_u64().unwrap_or(0) + text.len() as u64);
                 }
+            }
+            if change.gap {
+                job["status"] = json!("missing");
             }
             if let Some(done) = change.end
                 && job["status"] != "missing"

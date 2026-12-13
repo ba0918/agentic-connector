@@ -105,7 +105,12 @@ impl Agent {
         self.partial.clear();
         packet
     }
-    fn incoming(&mut self, p: &Value, turn: Option<&mut Turn<'_>>) -> Result<Option<Value>> {
+    fn incoming(
+        &mut self,
+        p: &Value,
+        turn: Option<&mut Turn<'_>>,
+        stopping: Option<&crate::activity::Recorder>,
+    ) -> Result<Option<Value>> {
         let params = &p["params"];
         let scoped = matches_session(params, self.session.as_deref());
         if p["method"] == "session/request_permission" {
@@ -122,21 +127,30 @@ impl Agent {
         }
         if scoped && p["method"] == "session/update" {
             let update = &params["update"];
-            if let Some(t) = turn {
-                if self.sent {
-                    t.observe_update(update)?;
-                }
-                if self.sent || t.history {
-                    if self.sent
-                        && update["sessionUpdate"] == "agent_message_chunk"
-                        && update["content"]["type"] == "text"
-                        && let Some(text) = update["content"]["text"].as_str()
-                        && let Some(recorder) = &t.recorder
+            if self.sent {
+                let collected = self.transcript.collect(update, false);
+                if update["sessionUpdate"] == "agent_message_chunk"
+                    && update["content"]["type"] == "text"
+                    && let Some(recorder) =
+                        turn.as_ref().and_then(|t| t.recorder.as_ref()).or(stopping)
+                {
+                    if let Some(text) = update["content"]["text"]
+                        .as_str()
+                        .filter(|_| collected.is_ok())
                     {
                         recorder.chunk(text);
+                    } else {
+                        recorder.gap();
                     }
-                    self.transcript.collect(update, !self.sent)?;
                 }
+                // During cancellation only the original stop acknowledgement
+                // matters. Neither progress nor a transcript limit may abort it.
+                if let Some(t) = turn {
+                    t.observe_update(update)?;
+                    collected?;
+                }
+            } else if turn.is_some_and(|t| t.history) {
+                self.transcript.collect(update, true)?;
             }
             if update["sessionUpdate"] == "config_option_update" {
                 self.selection.apply(update);
@@ -167,7 +181,7 @@ impl Agent {
                 .await
                 .map_err(|_| Failure::Expired(reason))??;
             if packet.get("method").is_some() {
-                if let Some(reply) = self.incoming(&packet, Some(turn))? {
+                if let Some(reply) = self.incoming(&packet, Some(turn), None)? {
                     let (deadline, reason) = turn.deadline()?;
                     timeout_at(deadline, self.write(reply))
                         .await
@@ -309,13 +323,13 @@ impl Agent {
             _ => return Err(Failure::Lost),
         })
     }
-    async fn request_stop(&mut self) -> Result<bool> {
+    async fn request_stop(&mut self, recorder: Option<&crate::activity::Recorder>) -> Result<bool> {
         self.write(json!({"method":"session/cancel","params":{"sessionId":self.session}}))
             .await?;
         loop {
             let p = self.read().await?;
             if p.get("method").is_some() {
-                if let Some(reply) = self.incoming(&p, None)? {
+                if let Some(reply) = self.incoming(&p, None, recorder)? {
                     self.write(reply).await?
                 }
             } else if p["id"] == self.seq {
@@ -323,11 +337,11 @@ impl Agent {
             }
         }
     }
-    pub async fn cancel(&mut self) -> bool {
+    pub async fn cancel(&mut self, recorder: Option<&crate::activity::Recorder>) -> bool {
         self.stopped
             || self.sent
                 && matches!(
-                    timeout(Duration::from_secs(1), self.request_stop()).await,
+                    timeout(Duration::from_secs(1), self.request_stop(recorder)).await,
                     Ok(Ok(true))
                 )
     }
@@ -379,7 +393,7 @@ mod tests {
             assert!(!dir.path().join("session-a").exists());
             let late = agent.finish_prompt(&turn, &json!({"stopReason":"end_turn"}));
             assert!(matches!(late,Err(Failure::Expired(reason)) if reason==expected));
-            assert!(agent.cancel().await);
+            assert!(agent.cancel(None).await);
             agent.close().await;
         }
     }

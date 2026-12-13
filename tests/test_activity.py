@@ -19,6 +19,17 @@ class Activity(Sandbox):
     def batch(self, jobs, **kw):
         return self.main("delegate", cwd=self.cwd, subject="topic", jobs=jobs, **kw)
 
+    def test_progress_failure_and_cancellation_keep_scoped_fragments_terminal_only(self):
+        self.env["XDG_DATA_HOME"] = self.cwd
+        client = self.connect()
+        client("register", **registration("late", PEER, "late", "progress-fault"))
+        row, = client("delegate", cwd=self.cwd, subject="progress", jobs=[job("late")])
+        self.assertEqual(row["status"], "cancelled")
+        self.assertNotIn("answer", row)
+        key = row["activity_id"]
+        self.assertIn("before-cancel-during-cancel", self.run_cli("show", key))
+        self.assertNotIn("text", client("activity", cwd=self.cwd, id=key)["items"][-1])
+
     def test_temporarily_permissive_store_stays_in_user_wide_usage(self):
         text = "x" * 100000
         first, = self.batch([dict(job("a"), prompt=text)])

@@ -33,13 +33,17 @@ async fn run(
     };
     let result = match outcome {
         Ok(value) => value,
-        Err(Failure::Expired(reason)) => interruption(reason, agent.cancel().await),
+        Err(Failure::Expired(reason)) => {
+            interruption(reason, agent.cancel(t.recorder.as_ref()).await)
+        }
         Err(Failure::MessageLimit) if agent.sent => {
-            interruption("message_limit", agent.cancel().await)
+            interruption("message_limit", agent.cancel(t.recorder.as_ref()).await)
         }
         Err(Failure::MessageLimit) => json!({"status":"load_failed","reason":"message_limit"}),
         Err(Failure::Lost) => json!({"status":"unknown"}),
-        Err(Failure::Storage) if agent.sent => interruption("storage_error", agent.cancel().await),
+        Err(Failure::Storage) if agent.sent => {
+            interruption("storage_error", agent.cancel(t.recorder.as_ref()).await)
+        }
         Err(Failure::Storage) => json!({"status":"storage_error"}),
         Err(Failure::Unsupported) => json!({"status":"load_unsupported"}),
         Err(Failure::Session) => {

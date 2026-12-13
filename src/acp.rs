@@ -1,5 +1,7 @@
 mod permission;
 mod selection;
+mod transcript;
+
 use crate::{
     Value, json,
     turn::{Failure, Turn},
@@ -16,6 +18,7 @@ use tokio::{
     process::{Child, ChildStdin, ChildStdout, Command},
     time::{timeout, timeout_at},
 };
+use transcript::Transcript;
 
 type Result<T> = std::result::Result<T, Failure>;
 
@@ -28,10 +31,7 @@ pub struct Agent {
     session: Option<String>,
     allow: bool,
     selection: Selection,
-    messages: Vec<Value>,
-    answer: String,
-    chunks: usize,
-    message_bytes: usize,
+    transcript: Transcript,
     pub sent: bool,
     stopped: bool,
 }
@@ -74,10 +74,7 @@ impl Agent {
             session: None,
             allow: profile["permission"] == "allow",
             selection: Selection::default(),
-            messages: vec![],
-            answer: String::new(),
-            chunks: 0,
-            message_bytes: 0,
+            transcript: Transcript::default(),
             sent: false,
             stopped: false,
         })
@@ -125,34 +122,16 @@ impl Agent {
         }
         if scoped && p["method"] == "session/update" {
             let update = &params["update"];
-            let collect = turn.as_ref().is_some_and(|t| t.history || self.sent);
-            if self.sent
-                && let Some(t) = turn
-            {
-                t.observe_update(update)?
-            }
-            match update["sessionUpdate"].as_str() {
-                Some(kind @ ("agent_message_chunk" | "user_message_chunk"))
-                    if collect && update["content"]["type"] == "text" =>
-                {
-                    let text = update["content"]["text"].as_str().ok_or(Failure::Lost)?;
-                    self.message_bytes += text.len();
-                    self.chunks += 1;
-                    if self.message_bytes > 4 << 20 || self.chunks > 16_384 {
-                        return Err(Failure::MessageLimit);
-                    }
-                    let agent = kind == "agent_message_chunk";
-                    if self.sent {
-                        if agent {
-                            self.answer.push_str(text);
-                        }
-                    } else {
-                        let role = if agent { "agent" } else { "user" };
-                        self.messages.push(json!({"role":role,"text":text}));
-                    }
+            if let Some(t) = turn {
+                if self.sent {
+                    t.observe_update(update)?;
                 }
-                Some("config_option_update") => self.selection.apply(update),
-                _ => (),
+                if self.sent || t.history {
+                    self.transcript.collect(update, !self.sent)?;
+                }
+            }
+            if update["sessionUpdate"] == "config_option_update" {
+                self.selection.apply(update);
             }
         }
         Ok(None)
@@ -278,7 +257,7 @@ impl Agent {
                 old["status"].clone()
             };
             let mut loaded = json!({"status":"loaded","work_status":status});
-            loaded["messages"] = Value::Array(std::mem::take(&mut self.messages));
+            loaded["messages"] = self.transcript.take_history();
             return Ok(loaded);
         }
         let model = &entry["model"];
@@ -314,12 +293,7 @@ impl Agent {
         t.deadline()?;
         Ok(match result["stopReason"].as_str().ok_or(Failure::Lost)? {
             "cancelled" => json!({"status":"cancelled"}),
-            "end_turn" if self.answer.is_empty() => json!({"status":"no_answer"}),
-            "end_turn" => {
-                let mut result = json!({"status":"answered"});
-                result["answer"] = Value::String(std::mem::take(&mut self.answer));
-                result
-            }
+            "end_turn" => self.transcript.finish_answer(),
             reason if self.stopped => json!({"status":"incomplete","reason":reason}),
             _ => return Err(Failure::Lost),
         })

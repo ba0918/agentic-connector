@@ -33,7 +33,11 @@ pub fn valid(value: &Value, schema: &Value) -> bool {
                 })
         }),
         Some("array") => value.as_array().is_some_and(|items| {
-            items.len() >= min("minItems") && items.iter().all(|v| valid(v, &schema["items"]))
+            items.len() >= min("minItems")
+                && schema["maxItems"]
+                    .as_u64()
+                    .is_none_or(|max| items.len() as u64 <= max)
+                && items.iter().all(|v| valid(v, &schema["items"]))
         }),
         Some("number") => value.as_f64().is_some_and(|n| n > 0. && n.is_finite()),
         Some("boolean") => value.is_boolean(),

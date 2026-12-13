@@ -38,6 +38,12 @@ agentic-connector setup opencode project --project "$PWD" --update
 
 元の作業場所を `cwd` に指定して `consultations` で ID を探す。`history` で委譲先の履歴を読み、`delegate` に同じ ID と次の指示を渡す。`unknown` の場合は作業場所を確認してから続行を判断する。`agentic-connector delete ID` はコネクタの記録だけを削除する。[相談の復旧](docs/spec/recovery.md)も参照。
 
+## 依頼の上限
+
+`delegate` の `cwd` には絶対パスを指定する。シンボリックリンクの解決後も UTF-8 で表せるディレクトリを使う。一括依頼は16件まで。`subject` と解決後の `cwd` の UTF-8 バイト数の合計に依頼件数を掛けた値は 4 MiB まで。どちらかを超えると、全員の起動前に `invalid_arguments` を返す。依頼を分割するか、件名を短くする。
+
+MCP と ACP の入力は1行 16 MiB まで。上限を超えた場合、MCP ではその行を読み飛ばし、ACP では該当する担当だけが失敗する。MCP のリクエストを連続で送るときは、並行して応答も読み取る。1接続につき処理中のリクエストは128件、送信待ちの応答は128件まで。応答の合計は送信中の分を含めて 16 MiB までで、それより大きい応答は単独で送信できる。上限に収まらないときは接続を閉じ、実行中の全担当に中断を要求する。
+
 ## レビュー前に利用枠を確認する
 
 メインに `register` で起動設定ごとに任意の `quota` を指定してもらう。例えば `profiles.review.quota` を `codex` にすると、`review` の担当がローカルの Codex と利用枠を共有していることを示す。

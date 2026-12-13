@@ -70,6 +70,14 @@ class Delegation(Sandbox):
             self.assertEqual(row["answer"], row["name"])
             self.assertEqual((self.work / row["name"]).read_text(), "task-" + row["name"])
 
+    def test_excessive_batch_is_rejected_before_launch(self):
+        self.add("a")
+        for count, subject in [(17, "topic"), (5, "x" * (1 << 20))]:
+            result = self.user("delegate", cwd=str(self.work), subject=subject,
+                               jobs=[job("a")] * count)
+            self.assertEqual(result["error"], "invalid_arguments")
+            self.assertFalse((self.work / "session-a").exists())
+
     def test_incomplete_reasons_survive_reconnection(self):
         reasons = ["max_tokens", "max_turn_requests", "refusal"]
         for reason in reasons:

@@ -249,6 +249,11 @@ pub async fn delegate(
     let cwd = (history || requested.is_absolute())
         .then(|| crate::directory(requested).ok())
         .flatten();
+    let subject = args["subject"].as_str().unwrap_or_default();
+    let shared = subject.len() + cwd.as_ref().map_or(0, |path| path.as_os_str().len());
+    if shared.saturating_mul(jobs.len()) > 4 << 20 {
+        return Ok(json!({"error":"invalid_arguments"}));
+    }
     let batch = id();
     if let Some(path) = &cwd {
         records::list(path)?;
@@ -256,7 +261,7 @@ pub async fn delegate(
     let mut results=join_all(jobs.iter().map(|job|async{
         let Some(path)=&cwd else{return json!({"status":"invalid_workdir"})};
         let key=job.get("id").cloned().unwrap_or_else(||json!(id()));
-        let mut row=json!({"id":key,"name":job["name"],"subject":args["subject"].as_str().unwrap_or_default(),"batch":batch,"cwd":path,"status":"starting"});
+        let mut row=json!({"id":key,"name":job["name"],"subject":subject,"batch":batch,"cwd":path,"status":"starting"});
         if let Err(error)=execute(&mut row,agents,job,history,cancel.clone()).await{
             row["status"]=json!(match error.kind(){
                 io::ErrorKind::WouldBlock=>"busy",

@@ -38,12 +38,12 @@ impl Reply {
 async fn call(
     reg: &Registry,
     name: &str,
-    args: Value,
+    args: &Value,
     cancel: &watch::Receiver<bool>,
 ) -> Result<Value> {
     if !TOOLS
         .iter()
-        .any(|t| t["name"] == name && valid(&args, &t["inputSchema"]))
+        .any(|t| t["name"] == name && valid(args, &t["inputSchema"]))
     {
         return Ok(json!({"error":"invalid_arguments"}));
     }
@@ -53,7 +53,7 @@ async fn call(
             tokio::select! {
                 biased;
                 _=rx.wait_for(|v|*v)=>Ok(Value::Null),
-                result=reg.register(args)=>result,
+                result=reg.register(args.clone())=>result,
             }
         }
         "quota" => {
@@ -69,7 +69,7 @@ async fn call(
         )?)?),
         "agents" => Ok(Value::Array(reg.agents()?.into_values().collect())),
         "history" | "delegate" => {
-            crate::delegate::delegate(&reg.agents()?, &args, name == "history", cancel).await
+            crate::delegate::delegate(&reg.agents()?, args, name == "history", cancel).await
         }
         _ => Ok(json!({"error":"invalid_arguments"})),
     }
@@ -89,10 +89,8 @@ async fn respond(reg: &Registry, request: &Value, cancel: &watch::Receiver<bool>
         Some("ping") => json!({}),
         Some("tools/list") => json!({"tools":*TOOLS}),
         Some("tools/call") if params["name"].is_string() => {
-            let args = params
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
+            let empty = json!({});
+            let args = params.get("arguments").unwrap_or(&empty);
             let Ok(value) = call(
                 reg,
                 params["name"].as_str().unwrap_or_default(),

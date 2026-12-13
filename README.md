@@ -38,6 +38,12 @@ Different settings produce `conflict` without the flag, `updated` with it, and `
 
 Ask the main agent to call `consultations` with the original working directory as `cwd`, read the agent’s messages with `history`, then pass the ID and a new prompt to `delegate`. For `unknown` work, inspect the workspace before deciding whether to continue. `agentic-connector delete ID` removes only the connector’s metadata.
 
+## Request limits
+
+Use an absolute `cwd` for `delegate`. Resolved directory paths must be valid UTF-8. A batch accepts up to 16 jobs. The combined UTF-8 size of `subject` and the resolved `cwd`, multiplied by the job count, must not exceed 4 MiB. Larger batches return `invalid_arguments` before any agent starts. Split the batch or shorten the subject.
+
+MCP and ACP input lines are limited to 16 MiB. The connector skips oversized MCP lines and fails only the affected job for oversized ACP lines. Read MCP replies while sending requests: the connection closes on overload and the connector requests cancellation of active work. Each connection supports 128 active requests and 128 queued replies, with a 16 MiB reply budget including the current write. A single larger reply can use the budget alone.
+
 ## Check quota before a review
 
 Set a profile’s optional `quota` field through `register` only if it shares the account and limits of the corresponding local CLI. For example, set `profiles.review.quota` to `codex` for a review profile sharing the local Codex quota. Update this mapping when accounts change. Unmapped profiles appear under `unassigned`.

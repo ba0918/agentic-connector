@@ -338,8 +338,9 @@ impl Store {
             .mode(0o600)
             .append(true)
             .open(path)?;
-        file.write_all(text.as_bytes())?;
+        // A partial write also consumes space for the rest of this batch.
         self.used += size;
+        file.write_all(text.as_bytes())?;
         Ok(())
     }
 }

@@ -6,15 +6,32 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Arc, Mutex, mpsc},
 };
 pub use store::Store;
 use tokio::task::{self, JoinHandle};
 use uuid::Uuid;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_fragments_keep_the_first_and_latest_times_and_exact_text() {
+        let mut pending = Pending::default();
+        pending.chunk(1., "先頭");
+        pending.chunk(2., "中間");
+        pending.chunk(3., "末尾");
+        assert_eq!(pending.start, Some(1.));
+        assert_eq!(pending.latest, 3.);
+        assert_eq!(pending.text, "先頭中間末尾");
+    }
+}
 
 fn load(dir: &Path) -> Result<Value> {
     Ok(records::read(&dir.join("meta"))?)
@@ -35,30 +52,51 @@ fn reserve(meta: &mut Value, jobs: usize) -> Result<()> {
     Ok(())
 }
 
-enum Event {
-    Sent(String),
-    Chunk(String),
-    End(bool),
+#[derive(Default)]
+struct Pending {
+    prompt: Option<(f64, String)>,
+    start: Option<f64>,
+    latest: f64,
+    text: String,
+    end: Option<bool>,
 }
+
+impl Pending {
+    fn chunk(&mut self, time: f64, text: &str) {
+        self.start.get_or_insert(time);
+        self.latest = time;
+        self.text.push_str(text);
+    }
+}
+
+// The batch and ACP transcript already bound the number of jobs and bytes.
+// Coalesce in place, with a single wakeup and no disk I/O under this mutex.
+type Backlog = Arc<Mutex<BTreeMap<usize, Pending>>>;
 
 pub struct Recorder {
     index: usize,
     ended: bool,
-    tx: mpsc::Sender<(usize, f64, Event)>,
+    tx: mpsc::SyncSender<()>,
+    backlog: Backlog,
 }
 impl Recorder {
-    fn send(&self, event: Event) {
-        let _ = self.tx.send((self.index, now(), event));
+    fn send(&self, update: impl FnOnce(&mut Pending, f64)) {
+        if let Ok(mut jobs) = self.backlog.lock() {
+            let job = jobs.entry(self.index).or_default();
+            job.latest = now();
+            update(job, job.latest);
+        }
+        let _ = self.tx.try_send(());
     }
     pub fn sent(&self, text: &str) {
-        self.send(Event::Sent(text.into()))
+        self.send(|job, time| job.prompt = Some((time, text.into())))
     }
     pub fn chunk(&self, text: &str) {
-        self.send(Event::Chunk(text.into()))
+        self.send(|job, time| job.chunk(time, text))
     }
     pub fn end(&mut self, answered: bool) {
         self.ended = true;
-        self.send(Event::End(answered))
+        self.send(|job, _| job.end = Some(answered))
     }
 }
 
@@ -76,17 +114,16 @@ struct Writer {
     meta: Value,
 }
 impl Writer {
-    fn update(&mut self, index: usize, time: f64, event: Event) -> Result<()> {
-        let job = &mut self.meta["jobs"][index];
+    fn update(&mut self, pending: BTreeMap<usize, Pending>) -> Result<()> {
         let mut store = Store::open()?;
         let dir = store.root.join(&self.id);
         ensure!(
             self.identity == store::identity(&File::open(&dir)?)?,
             "Archive changed"
         );
-        let answer = dir.join(format!("{index}.answer"));
-        match event {
-            Event::Sent(prompt) => {
+        for (index, change) in pending {
+            let job = &mut self.meta["jobs"][index];
+            if let Some((time, prompt)) = change.prompt {
                 job["sent"] = json!(time);
                 job["request_bytes"] = json!(prompt.len());
                 job["status"] = json!("receiving");
@@ -97,10 +134,11 @@ impl Writer {
                     job["request_missing"] = json!(true);
                 }
             }
-            Event::Chunk(text) => {
-                if job["status"] == "missing" {
-                    return Ok(());
-                }
+            if let Some(time) = change.start
+                && job["status"] != "missing"
+            {
+                let text = change.text;
+                let answer = dir.join(format!("{index}.answer"));
                 if job["start"].is_null() {
                     job["start"] = json!(time)
                 }
@@ -111,27 +149,31 @@ impl Writer {
                         json!(job["answer_bytes"].as_u64().unwrap_or(0) + text.len() as u64);
                 }
             }
-            Event::End(done) => {
-                if job["status"] != "missing" {
-                    job["status"] = json!(if job["sent"].is_null() {
-                        "unsent"
-                    } else if done {
-                        "answered"
-                    } else {
-                        "interrupted"
-                    });
-                }
+            if let Some(done) = change.end
+                && job["status"] != "missing"
+            {
+                job["status"] = json!(if job["sent"].is_null() {
+                    "unsent"
+                } else if done {
+                    "answered"
+                } else {
+                    "interrupted"
+                });
             }
+            job["updated"] = json!(change.latest);
         }
-        job["updated"] = json!(time);
         persist(&mut store, &dir, &self.meta)
     }
 
-    fn record(mut self, rx: mpsc::Receiver<(usize, f64, Event)>) -> bool {
-        for (index, time, event) in rx {
+    fn record(mut self, rx: mpsc::Receiver<()>, backlog: &Backlog) -> bool {
+        for () in rx {
+            let pending = match backlog.lock() {
+                Ok(mut jobs) => std::mem::take(&mut *jobs),
+                Err(_) => return false,
+            };
             // Never resume writing after a gap: a later End must not convert
             // the saved prefix into a complete answer.
-            if self.update(index, time, event).is_err() {
+            if !pending.is_empty() && self.update(pending).is_err() {
                 return false;
             }
         }
@@ -146,7 +188,8 @@ pub struct Batch {
     id: String,
     round: Option<u64>,
     first: usize,
-    tx: mpsc::Sender<(usize, f64, Event)>,
+    tx: mpsc::SyncSender<()>,
+    backlog: Backlog,
     task: JoinHandle<bool>,
 }
 impl Batch {
@@ -155,6 +198,7 @@ impl Batch {
             index: self.first + index,
             ended: false,
             tx: self.tx.clone(),
+            backlog: self.backlog.clone(),
         }
     }
     pub async fn finish(self, results: &mut [Value]) {
@@ -229,7 +273,8 @@ pub fn begin(cwd: &Path, args: &Value) -> Result<Option<Batch>> {
         return Err(e);
     }
     let id = meta["id"].as_str().context("Invalid archive")?.to_owned();
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(1);
+    let backlog = Backlog::default();
     let writer = Writer {
         identity: store::identity(&lease)?,
         id: id.clone(),
@@ -241,7 +286,8 @@ pub fn begin(cwd: &Path, args: &Value) -> Result<Option<Batch>> {
         round: discussion.map(|_| round),
         first,
         tx,
-        task: task::spawn_blocking(move || writer.record(rx)),
+        backlog: backlog.clone(),
+        task: task::spawn_blocking(move || writer.record(rx, &backlog)),
     }))
 }
 

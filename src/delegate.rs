@@ -342,24 +342,22 @@ mod tests {
         assert!(matches!(turn.deadline(), Err(Failure::Expired("total"))));
     }
     #[tokio::test(start_paused = true)]
-    async fn history_timeout_preserves_unknown_work() {
+    async fn history_expired_before_initialization_preserves_unknown_work() {
         let dir = tempfile::tempdir_in(".").unwrap();
         let path = dir.path().join("saved.json");
         let old = json!({"session":"original","status":"unknown"});
         records::save(&path, &old).unwrap();
         let mut row = json!({"status":"starting","cwd":dir.path()});
-        let mut turn = Turn::new(
-            &mut row,
-            Some(&old),
-            true,
-            &path,
-            &json!({"idle":10.,"total":20.}),
-        );
+        let mut expired = {
+            let limits = json!({"idle":10.,"total":20.});
+            let turn = Turn::new(&mut row, Some(&old), true, &path, &limits);
+            advance(Duration::from_secs(10)).await;
+            turn
+        };
         let profile = json!({"command":"python3","args":["-B",Path::new("peer.py").canonicalize().unwrap(),"a","stall-load"]});
         let (_tx, rx) = watch::channel(false);
-        advance(Duration::from_secs(10)).await;
         assert!(
-            run(&mut turn, &json!({}), &profile, &json!({}), rx)
+            run(&mut expired, &json!({}), &profile, &json!({}), rx)
                 .await
                 .is_ok()
         );

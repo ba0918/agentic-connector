@@ -312,8 +312,12 @@ mod tests {
             Poll::Pending => batch.await,
         };
         assert_eq!(a["status"], "cancelled");
+        assert_eq!(a["reason"], "idle");
+        assert_eq!(a["stopped"], true);
+        assert_eq!(b["status"], "cancelled");
         assert_eq!(b["reason"], "total");
         assert_eq!(b["stopped"], true);
+        assert!(a.get("answer").is_none() && b.get("answer").is_none());
         assert_eq!(c["answer"], "c");
         assert!(!cwd.join("cancel-c").exists());
     }
@@ -366,15 +370,5 @@ mod tests {
         assert_eq!(row["stopped"], false);
         assert_eq!(records::read(&path).unwrap(), old);
         assert!(!dir.path().join("cancel-a").exists());
-    }
-    #[test]
-    fn late_stop_confirms_cancellation_not_success() {
-        for reason in ["idle", "total"] {
-            let row = interruption(reason, true);
-            assert_eq!(
-                row,
-                json!({"status":"cancelled","stopped":true,"reason":reason})
-            );
-        }
     }
 }

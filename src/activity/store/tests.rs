@@ -1,4 +1,43 @@
 use super::*;
+use crate::{
+    NAME,
+    storage::archive::{identity, read_index},
+};
+use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+
+#[test]
+fn making_room_skips_live_and_protected_entries_and_stops_at_the_limit() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut store = Store {
+        lock: File::open(root.path())?,
+        _roots: vec![],
+        index: Index::new(),
+        indexed: BTreeMap::new(),
+        temporary: 0,
+        root: root.path().to_owned(),
+        entries: vec![],
+        used: LIMIT,
+    };
+    for name in ["live", "old", "protected", "older", "new"] {
+        let dir = root.path().join(name);
+        fs::create_dir(&dir)?;
+        store.entries.push(Entry {
+            dir,
+            updated: store.entries.len() as f64,
+            running: name == "live",
+            size: 10,
+        });
+    }
+    store.room(20, &root.path().join("protected"))?;
+    assert_eq!(store.used, LIMIT - 20);
+    assert_eq!(
+        store.entries.iter().map(Entry::id).collect::<Vec<_>>(),
+        ["live", "protected", "new"]
+    );
+    assert!(!root.path().join("old").exists());
+    assert!(!root.path().join("older").exists());
+    Ok(())
+}
 
 #[test]
 fn a_committed_conclusion_survives_failure_to_release_its_reservation() {
@@ -9,7 +48,7 @@ fn a_committed_conclusion_survives_failure_to_release_its_reservation() {
     fs::create_dir_all(&dir).unwrap();
     let id = identity(&File::open(&root).unwrap()).unwrap();
     let mut store = Store {
-        _lock: File::open(hub.path()).unwrap(),
+        lock: File::open(hub.path()).unwrap(),
         _roots: vec![],
         index: Index::from([(root.clone(), (id, 0, 0))]),
         indexed: BTreeMap::from([(root.clone(), root.clone())]),
@@ -43,7 +82,7 @@ fn resume_between_listing_and_reading_does_not_report_a_gap() {
     let lock = File::open(root.path()).unwrap();
     lock.lock().unwrap();
     let view = Store {
-        _lock: lock,
+        lock,
         _roots: vec![],
         index: Index::new(),
         indexed: BTreeMap::new(),
@@ -74,7 +113,7 @@ fn keeping_a_view_open_does_not_hold_the_writers_lock() {
     lock.lock().unwrap();
     let current = File::open(root.path()).unwrap();
     let store = Store {
-        _lock: lock,
+        lock,
         root: pinned(&current),
         _roots: vec![current],
         index: Index::new(),
@@ -129,7 +168,7 @@ fn suspended_observer_cannot_hold_up_delegation_past_the_lock_budget() {
 fn expiry_includes_the_boundary_but_skips_live_work() {
     let root = tempfile::tempdir().unwrap();
     let mut store = Store {
-        _lock: File::open(root.path()).unwrap(),
+        lock: File::open(root.path()).unwrap(),
         _roots: vec![],
         index: Index::new(),
         indexed: BTreeMap::new(),

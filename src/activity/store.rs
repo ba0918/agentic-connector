@@ -1,18 +1,15 @@
 use crate::storage::{
-    archive::{
-        Identity, Index, LIMIT, TEMP, identity, mark_coordinator, open_private_directory,
-        read_index,
-    },
+    archive::{Index, LIMIT, TEMP},
     pinned,
 };
-use crate::{NAME, Value, json, records, storage};
+use crate::{Value, json};
 use anyhow::{Context, Result, ensure};
-use nix::unistd::Uid;
+mod scan;
 use std::{
     collections::BTreeMap,
-    fs::{self, File, Permissions},
+    fs::{self, File},
     io::{Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -88,14 +85,14 @@ impl Entry {
 // All namespace changes and byte reservations happen under one lock. The
 // directory lease above outlives this transaction, including between chunks.
 pub struct Store {
-    _lock: File,
+    lock: File,
     _roots: Vec<File>,
     index: Index,
     indexed: BTreeMap<PathBuf, PathBuf>,
     temporary: u64,
     pub root: PathBuf,
-    pub entries: Vec<Entry>,
-    pub used: u64,
+    entries: Vec<Entry>,
+    used: u64,
 }
 
 // The /proc paths still need their directory descriptors, but readers
@@ -138,10 +135,10 @@ impl View {
 
 impl Store {
     pub(super) fn into_view(mut self) -> Result<View> {
-        self._lock.unlock()?;
+        self.lock.unlock()?;
         self.entries.retain(|e| e.dir.parent() == Some(&self.root));
         Ok(View {
-            coordinator: self._lock,
+            coordinator: self.lock,
             _roots: self._roots,
             entries: self.entries,
         })
@@ -155,165 +152,15 @@ impl Store {
         Self::scan(true)
     }
 
-    fn scan(writing: bool) -> Result<Self> {
-        // HOME and XDG_DATA_HOME may both vary between clients. Moving even
-        // the default archive must not move the lock or its reservations.
-        let (location, lock) = open_private_directory(&storage::coordinator()?, None)?;
-        acquire(&lock, Duration::from_millis(100))?;
-        let hub = pinned(&lock);
-        let index = hub.join(".stores");
-        let mut paths = read_index(&index)?;
-        mark_coordinator(&lock)?;
-        let mut coordinator_bytes = 0u64;
-        for file in fs::read_dir(&hub)? {
-            let file = file?;
-            ensure!(file.file_type()?.is_file(), "Invalid coordinator file");
-            if file.file_name() == ".tmp" {
-                fs::remove_file(file.path())?;
-            } else {
-                coordinator_bytes = coordinator_bytes
-                    .checked_add(file.metadata()?.len())
-                    .context("Invalid coordinator size")?;
-            }
-        }
-        let prior = paths.clone();
-        let requested = storage::xdg("XDG_DATA_HOME", ".local/share")?
-            .join(NAME)
-            .join("activity");
-        let coordinator_id = identity(&lock)?;
-        let (root, current) =
-            open_private_directory(&requested, Some((&paths, coordinator_id, &location)))?;
-        let actual = identity(&current)?;
-        ensure!(pinned(&current).canonicalize()? == root, "Archive moved");
-        let reservation = paths.entry(root.clone()).or_insert((actual, 0, 0));
-        if reservation.1 == 0 && reservation.2 == 0 {
-            reservation.0 = actual;
-        }
-        ensure!(reservation.0 == actual, "Archive replaced");
-        let mut store = Self {
-            _lock: lock,
-            root: pinned(&current),
-            _roots: vec![current],
-            index: Index::new(),
-            indexed: BTreeMap::new(),
-            temporary: 0,
-            entries: vec![],
-            used: coordinator_bytes,
-        };
-        for (path, (expected, reserved, scratch)) in paths {
-            // Count and delete relative to the same verified inode, even if
-            // another user replaces a writable ancestor during this scan.
-            let base = if path == root {
-                store.root.clone()
-            } else {
-                // O_PATH pins metadata without requesting read access to a
-                // replacement directory owned by another account.
-                let file = match File::options()
-                    .read(true)
-                    .custom_flags(
-                        nix::libc::O_DIRECTORY | nix::libc::O_NOFOLLOW | nix::libc::O_PATH,
-                    )
-                    .open(&path)
-                {
-                    Ok(file) => file,
-                    Err(e)
-                        if matches!(
-                            e.kind(),
-                            std::io::ErrorKind::NotFound
-                                | std::io::ErrorKind::NotADirectory
-                                | std::io::ErrorKind::PermissionDenied
-                        ) =>
-                    {
-                        store.offline(path, expected, reserved, scratch)?;
-                        continue;
-                    }
-                    Err(e) => return Err(e.into()),
-                };
-                let info = file.metadata()?;
-                let actual = identity(&file)?;
-                let base = pinned(&file);
-                if info.uid() != Uid::effective().as_raw()
-                    || actual == coordinator_id
-                    || expected != actual
-                    || base.canonicalize()? != path
-                {
-                    store.offline(path, expected, reserved, scratch)?;
-                    continue;
-                }
-                // A permission change is not a replacement. Repair this
-                // verified inode or abort before writing a smaller index.
-                if info.mode() & 0o077 != 0 {
-                    fs::set_permissions(&base, Permissions::from_mode(0o700))?;
-                }
-                store._roots.push(file);
-                base
-            };
-            let before = store.used;
-            for item in fs::read_dir(&base)? {
-                let item = item?;
-                let kind = item.file_type()?;
-                if kind.is_dir() && crate::records::valid_id(&item.file_name().to_string_lossy()) {
-                    let entry = Entry::inspect(item.path())?;
-                    store.used += entry.size;
-                    store.entries.push(entry);
-                } else if item.file_name() == ".tmp" {
-                    fs::remove_file(item.path())?;
-                } else {
-                    ensure!(kind.is_file(), "Invalid archive file");
-                    store.used += item.metadata()?.len();
-                }
-            }
-            let bytes = store.used - before;
-            if bytes > 0 || writing && path == root {
-                store.indexed.insert(base, path.clone());
-                store.index.insert(path, (expected, bytes, 0));
-            }
-        }
-        store
-            .entries
-            .sort_by(|a, b| a.updated.total_cmp(&b.updated));
-        store.expire(records::now())?;
-        if store.index != prior {
-            let old = if index.try_exists()? {
-                index.metadata()?.len()
-            } else {
-                0
-            };
-            let size = store.encoded_index()?.len() as u64;
-            store.room(size.saturating_sub(old), &hub)?;
-            store.checkpoint()?;
-            store.used = store.used + size - old;
-        }
-        Ok(store)
-    }
-
-    fn offline(&mut self, path: PathBuf, id: Identity, bytes: u64, tmp: u64) -> Result<()> {
-        ensure!(bytes <= LIMIT, "Unavailable archive has no known size");
-        if bytes > 0 || tmp > 0 {
-            self.used = self
-                .used
-                .checked_add(bytes)
-                .context("Invalid archive size")?;
-            self.temporary = self
-                .temporary
-                .checked_add(tmp)
-                .context("Invalid temporary size")?;
-            ensure!(self.temporary <= TEMP, "Invalid temporary size");
-            self.index.insert(path, (id, bytes, tmp));
-        }
-        Ok(())
-    }
-
     fn encoded_index(&self) -> Result<Vec<u8>> {
         // Changes to a reservation must never grow the index at the limit.
         let mut data = serde_json::to_vec(&self.index)?;
+        let width = LIMIT.ilog10() + TEMP.ilog10() + 2;
+        let digits = |n: u64| n.checked_ilog10().unwrap_or(0) + 1;
         let padding = self
             .index
             .values()
-            .map(|(_, bytes, tmp)| {
-                let width = LIMIT.to_string().len() + TEMP.to_string().len();
-                width.saturating_sub(bytes.to_string().len() + tmp.to_string().len())
-            })
+            .map(|(_, bytes, tmp)| width.saturating_sub(digits(*bytes) + digits(*tmp)) as usize)
             .sum::<usize>();
         data.resize(data.len() + padding, b' ');
         ensure!(
@@ -324,7 +171,7 @@ impl Store {
     }
 
     fn checkpoint(&self) -> Result<()> {
-        atomic(&pinned(&self._lock).join(".stores"), &self.encoded_index()?)
+        atomic(&pinned(&self.lock).join(".stores"), &self.encoded_index()?)
     }
 
     fn charge(&mut self, base: &Path, subtract: u64, add: u64, scratch: u64) -> Result<()> {
@@ -351,18 +198,29 @@ impl Store {
 
     fn expire(&mut self, now: f64) -> Result<()> {
         let cutoff = now - (DAYS * 86400) as f64;
-        while let Some(i) = self
-            .entries
-            .iter()
-            .position(|e| !e.running && e.updated <= cutoff)
-        {
-            self.remove(i)?;
-        }
-        Ok(())
+        self.evict_oldest(|e| e.updated <= cutoff, |_| false)
     }
 
-    fn remove(&mut self, i: usize) -> Result<()> {
-        let entry = self.entries.remove(i);
+    // Dropping extract_if keeps the unvisited tail in order. Removing each
+    // victim from the front separately would shift that tail every time.
+    fn evict_oldest(
+        &mut self,
+        eligible: impl Fn(&Entry) -> bool,
+        enough: impl Fn(u64) -> bool,
+    ) -> Result<()> {
+        let mut entries = std::mem::take(&mut self.entries);
+        let mut result = Ok(());
+        for entry in entries.extract_if(.., |e| !e.running && eligible(e)) {
+            result = self.delete_entry(&entry);
+            if result.is_err() || enough(self.used) {
+                break;
+            }
+        }
+        self.entries = entries;
+        result
+    }
+
+    fn delete_entry(&mut self, entry: &Entry) -> Result<()> {
         fs::remove_dir_all(&entry.dir)?;
         self.charge(
             entry.dir.parent().context("Invalid entry")?,
@@ -411,7 +269,8 @@ impl Store {
             } else {
                 matched += 1;
                 if apply {
-                    self.remove(i)?;
+                    let entry = self.entries.remove(i);
+                    self.delete_entry(&entry)?;
                     deleted += 1;
                 }
             }
@@ -423,13 +282,9 @@ impl Store {
     }
 
     fn room(&mut self, needed: u64, protected: &Path) -> Result<()> {
-        while self.used + needed > LIMIT {
-            let i = self
-                .entries
-                .iter()
-                .position(|e| !e.running && e.dir != protected)
-                .context("Archive full")?;
-            self.remove(i)?;
+        if self.used + needed > LIMIT {
+            self.evict_oldest(|e| e.dir != protected, |used| used + needed <= LIMIT)?;
+            ensure!(self.used + needed <= LIMIT, "Archive full");
         }
         Ok(())
     }

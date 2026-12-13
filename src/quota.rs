@@ -85,23 +85,40 @@ fn reset_at(value: &Value, millis: bool) -> Option<Timestamp> {
     Timestamp::from_microsecond(us.round() as i64).ok()
 }
 
-// The Python connector subtracts the shortest decimal spelling from 100
-// before converting the result back to a float.
+// Python's Decimal(str(value)) uses the even shortest spelling on a tie.
+// serde_json makes the same choice, while Rust's Display can round up instead.
+fn decimal_parts(value: f64) -> Option<(u128, i32)> {
+    let decimal = serde_json::to_string(&value.abs()).ok()?;
+    let (mantissa, exponent) = match decimal.split_once('e') {
+        Some((m, e)) => (m, e.parse::<i32>().ok()?),
+        None => (decimal.as_str(), 0),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = format!("{whole}{fraction}").parse().ok()?;
+    Some((digits, exponent - fraction.len() as i32))
+}
+
 fn remaining(used: f64) -> Option<f64> {
     if !(0.0..=100.).contains(&used) {
         return None;
     }
-    let decimal = used.to_string();
-    let Some((whole, fraction)) = decimal.split_once('.') else {
+    let (digits, exponent) = decimal_parts(used)?;
+    if exponent >= 0 {
         return Some(100. - used);
-    };
-    let Some(hundred) = 10_u128.checked_pow(fraction.len() as u32 + 2) else {
+    }
+    let Some(hundred) = 10_u128.checked_pow(exponent.unsigned_abs() + 2) else {
         // Only tiny fractions of a percent need this many decimal places.
         return Some(100.);
     };
-    let units =
-        hundred - whole.parse::<u128>().ok()? * (hundred / 100) - fraction.parse::<u128>().ok()?;
-    format!("{units}e-{}", fraction.len()).parse().ok()
+    format!("{}e{exponent}", hundred - digits).parse().ok()
+}
+
+fn fraction_percent(fraction: f64) -> Option<f64> {
+    if !(0.0..=1.).contains(&fraction) {
+        return None;
+    }
+    let (digits, exponent) = decimal_parts(fraction)?;
+    format!("{digits}e{}", exponent + 2).parse().ok()
 }
 #[derive(Default)]
 struct Limits {
@@ -157,9 +174,7 @@ impl Limits {
                 };
                 self.add(
                     key,
-                    format!("{}e2", bucket["remaining_fraction"].as_f64()?)
-                        .parse()
-                        .ok()?,
+                    fraction_percent(bucket["remaining_fraction"].as_f64()?)?,
                     reset(&bucket["reset_time"], false)?,
                 )?;
             }

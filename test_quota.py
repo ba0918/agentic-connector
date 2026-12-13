@@ -52,6 +52,9 @@ print(json.dumps(dict(id=2,result={data!r})),flush=True)"""
         parse = self.parse
         for used, fraction, status, left in [(100, 0, "exhausted", 0), (90, .1, "low", 10),
                                              (99.999, .00001, "low", .001),
+                                             (64.000030517578125, .3599996948242188,
+                                              "available", 35.99996948242188),
+                                             (99.99999999999999, 1e-16, "low", 1e-14),
                                              (89.9, .101, "available", 10.1)]:
             for source, data in samples(used, fraction).items():
                 with self.subTest(source=source, used=used):
@@ -62,6 +65,12 @@ print(json.dumps(dict(id=2,result={data!r})),flush=True)"""
                     self.assertEqual(weekly["remaining_percent"], left)
                     if source != "claude":
                         self.assertEqual(weekly["resets_at"], "1970-01-01T01:00:00Z")
+
+    def test_fraction_tie_and_exponent_percent_match_legacy_quota(self):
+        data = samples(1e-7, 0.062503814697265625)
+        for source, expected in [("agy", 6.250381469726562), ("codex", 99.9999999)]:
+            weekly = self.parse(source, data[source])["windows"]["weekly"]
+            self.assertEqual(weekly["remaining_percent"], expected)
 
     def test_ultra_only_counts_the_shared_week_across_new_year(self):
         parse = self.parse

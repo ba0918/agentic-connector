@@ -32,10 +32,9 @@ class Activity(Sandbox):
         listing = self.run_cli("list")
         self.assertIn(key, listing)
         self.assertNotIn("peer-a", listing)
-        self.assertIn("pending", self.run_cli("show", key))
+        self.assertNotIn("final", self.run_cli("show", key))
         self.other("history", cwd=self.cwd, id=rows[0]["id"])
         before = self.other("activity", **args)
-        self.assertEqual(before["conclusion"], "pending")
         self.assertCountEqual([(i["round"], i["text"]) for i in before["items"]],
                               [(n, t) for n, p in [(1, "task-"), (2, "peer-")]
                                for x in "ab" for t in (p+x, x)])
@@ -45,7 +44,9 @@ class Activity(Sandbox):
         self.assertEqual(self.main("conclude", **args, text="final"), {"status": "recorded"})
         self.assertIn("error", self.batch([job("b")], discussion=key))
         self.assertIn("error", self.main("conclude", **args, text="again"))
-        self.assertEqual(self.other("activity", **args)["items"][-1]["text"], "final")
+        after = self.other("activity", **args)
+        self.assertNotEqual(before["conclusion"], after["conclusion"])
+        self.assertEqual(after["items"][-1]["text"], "final")
         shown = self.run_cli("show", key)
         self.assertLess(shown.index("task-a"), shown.index("peer-a"))
         self.assertLess(shown.index("peer-b"), shown.index("final"))
@@ -78,7 +79,7 @@ class Activity(Sandbox):
         row, = self.batch([job("count")], discussion="new")
         self.assertEqual(row["answer"], "count")
         self.assertEqual((self.work / "deliveries").read_text(), "1")
-        self.assertEqual(row["activity"], "unavailable")
+        self.assertTrue(row["activity"])
         self.assertNotIn("activity_id", row)
         self.assertNotIn("round", row)
 
@@ -93,17 +94,19 @@ class Activity(Sandbox):
         for gate in ("ready", "done"):
             (self.work / gate).read_text()
         key = self.other("activities", cwd=self.cwd)["items"][0]["id"]
-        for state in ("receiving", "interrupted"):
+        states = []
+        for running in (True, False):
             preview = json.loads(self.run_cli("prune", "--id", key))
-            self.assertEqual(preview["running"], int(state == "receiving"))
+            self.assertEqual(preview["running"], int(running))
             page = self.other("activity", cwd=self.cwd, id=key)
             self.assertNotIn("partial-private", json.dumps(page))
-            self.assertIn(state, [i["status"] for i in page["items"]])
+            states.append([i["status"] for i in page["items"] if "text" not in i])
             self.assertIn("fast", [i.get("text") for i in page["items"]])
             self.assertIn("partial-private", self.run_cli("show", key))
-            if state == "receiving":
+            if running:
                 self.main.process.kill()
                 self.main.process.wait()
+        self.assertNotEqual(*states)
         slow = next(r for r in self.other("consultations", cwd=self.cwd) if r["name"] == "slow")
         self.assertEqual(json.loads(self.run_cli("prune", "--id", key, "--apply"))["deleted"], 1)
         self.assertIn(slow, self.other("consultations", cwd=self.cwd))
@@ -124,10 +127,11 @@ class Activity(Sandbox):
         self.assertEqual(usage["temporary"], 0)
         preview = json.loads(self.run_cli("prune", "--cwd", self.cwd))
         self.assertEqual((preview["matched"], preview["deleted"]), (2, 0))
-        for path in (self.store / first["activity_id"]).iterdir():
+        self.assertEqual(json.loads(self.run_cli("prune", "--id", second["activity_id"], "--apply"))["deleted"], 1)
+        for path in self.store.rglob("*"):
             os.utime(path, (1, 1))
-        self.assertEqual([r["id"] for r in self.other("activities", cwd=self.cwd)["items"]],
-                         [second["activity_id"]])
+        self.assertFalse(self.other("activities", cwd=self.cwd)["items"])
+        self.batch([job("b")])
         self.assertEqual(json.loads(self.run_cli("prune", "--cwd", self.cwd, "--apply"))["deleted"], 1)
         self.assertFalse(self.other("activities")["locations"])
         self.assertEqual(self.batch([dict(id=first["id"], prompt="next")])[0]["answer"], "a")

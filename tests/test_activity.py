@@ -81,6 +81,28 @@ class Activity(Sandbox):
         self.assertEqual(saved["status"], "unknown")
         self.assertEqual(json.loads(self.run_cli("storage"))["count"], 1)
 
+    def test_inaccessible_quota_directory_preserves_independent_recovery(self):
+        data = self.root / "independent"
+        data.mkdir()
+        self.env["XDG_DATA_HOME"] = str(data)
+        first, = self.connect()("delegate", cwd=self.cwd, subject="first", jobs=[job("a")])
+        state = self.root / "account/.local/state"
+        self.addCleanup(state.chmod, 0o700)
+        state.chmod(0)
+
+        client = self.connect()
+        new, = client("delegate", cwd=self.cwd, subject="new", jobs=[job("b")])
+        self.assertEqual(new["answer"], "b")
+        self.assertEqual(new["activity"], "unavailable")
+        saved = client("consultations", cwd=self.cwd)
+        self.assertCountEqual([row["id"] for row in saved], [first["id"], new["id"]])
+        resumed, = client("delegate", cwd=self.cwd, subject="resume",
+                          jobs=[dict(id=first["id"], prompt="again")])
+        self.assertEqual(resumed["status"], "answered")
+        self.assertEqual(resumed["session"], first["session"])
+        self.assertEqual(resumed["activity"], "unavailable")
+        self.assertEqual(self.run_cli("delete", new["id"]), "deleted")
+
     def test_unrelated_quota_suffix_allows_recovery_and_archive(self):
         first, = self.batch([job("a")])
         data = self.root / "other/agentic-connector/activity-quota"

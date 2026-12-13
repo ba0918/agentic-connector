@@ -29,21 +29,25 @@ pub fn overlaps_coordinator(directory: &File, destination: &Path) -> io::Result<
     let Ok(path) = coordinator() else {
         return Ok(false);
     };
-    let (hub, mut location, tail) = match resolve(&path, true) {
-        Ok(resolved) => resolved,
-        Err(e) if e.kind() == io::ErrorKind::NotADirectory => return Ok(false),
-        Err(e) => return Err(e),
-    };
-    location.extend(&tail);
-    if destination.starts_with(location) {
-        return Ok(true);
+    for prefix in path.ancestors() {
+        let Ok((hub, mut location, tail)) = resolve(prefix, true) else {
+            continue;
+        };
+        // Only the overlap check can use a partially accessible path.
+        // Never treat an inaccessible directory as permission to create it.
+        location.extend(&tail);
+        location.extend(path.strip_prefix(prefix).map_err(io::Error::other)?);
+        if destination.starts_with(location) {
+            return Ok(true);
+        }
+        if prefix != path || !tail.as_os_str().is_empty() {
+            return Ok(false);
+        }
+        let root = hub.metadata()?;
+        let parent = directory.metadata()?;
+        return Ok((root.dev(), root.ino()) == (parent.dev(), parent.ino()));
     }
-    if !tail.as_os_str().is_empty() {
-        return Ok(false);
-    }
-    let root = hub.metadata()?;
-    let parent = directory.metadata()?;
-    Ok((root.dev(), root.ino()) == (parent.dev(), parent.ino()))
+    Ok(destination.starts_with(path))
 }
 
 pub fn pinned(file: &File) -> PathBuf {

@@ -82,3 +82,18 @@ To use the skill even when no agent is named, add this line to the project’s `
 > As the main agent, read the `agentic-connector` skill before deciding how to handle independent reviews, second opinions, or parallel investigations.
 
 See [AGENTS.md](AGENTS.md) and the [specifications](docs/README.md) and [glossary](CONTEXT.md) in Japanese.
+
+## Development checks
+
+With Rust, Python 3.11+ and [mise](https://mise.jdx.dev/) available, run from the repository root:
+
+```bash
+mise trust
+mise install --locked hk actionlint zizmor
+mise x -- hk check --all
+mise x -- hk install --mise
+```
+
+Install once per clone. If installation conflicts with an existing hook, have that hook run `mise x -- hk run pre-commit` instead of overwriting it.
+
+Staged paths select checks from [hk.pkl](hk.pkl). The hook sets unstaged changes aside temporarily and never auto-fixes or stages files. Rust checks cover the whole crate. CI runs the same checks on all files before the Rust and Python tests.

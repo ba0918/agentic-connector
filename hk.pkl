@@ -1,0 +1,51 @@
+amends "hk:/Config.pkl"
+import "hk:/Builtins.pkl"
+
+exclude = List(".agents/artifacts/**", ".agents/worktrees/**")
+
+local rustInputs = List("**/*.rs", "**/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "clippy.toml", "src/tools.json")
+
+local checks = new Mapping<String, Step> {
+  ["conflicts"] {
+    check = "hk util check-merge-conflict --assume-in-merge {{files}}"
+  }
+  ["private-keys"] = Builtins.detect_private_key
+  ["symlinks"] = Builtins.check_symlinks
+  ["case-conflicts"] = Builtins.check_case_conflict
+  ["trailing-whitespace"] = Builtins.trailing_whitespace
+  ["newlines"] = Builtins.newlines
+  ["mixed-line-ending"] = Builtins.mixed_line_ending
+  ["python-syntax"] = Builtins.python_check_ast
+  ["python-debug"] = Builtins.python_debug_statements
+  ["actionlint"] = Builtins.actionlint
+  ["zizmor"] {
+    glob = ".github/workflows/*.{yml,yaml}"
+    check = "zizmor --offline {{files}}"
+  }
+  ["data"] {
+    glob = List("**/*.json", "**/*.toml", "Cargo.lock", "mise.lock")
+    check = "python3 -B scripts/check-data.py {{files}}"
+  }
+  ["toolchain"] {
+    glob = List("Cargo.toml", "rust-toolchain.toml", "scripts/check-toolchain.py")
+    check = "python3 -B scripts/check-toolchain.py"
+  }
+  ["rustfmt"] {
+    glob = rustInputs + List("rustfmt.toml", ".rustfmt.toml")
+    check = "cargo fmt --all --check"
+  }
+  ["clippy"] {
+    glob = rustInputs
+    check = "cargo clippy --workspace --all-targets --locked -- -D warnings"
+  }
+}
+
+hooks {
+  ["check"] { steps = checks }
+  ["pre-commit"] {
+    stash = "git"
+    fix = false
+    stage = false
+    steps = checks
+  }
+}

@@ -98,3 +98,18 @@ npx skills add ba0918/agentic-connector --skill agentic-connector
 ```
 
 このリポジトリでは [AGENTS.md](AGENTS.md) から同梱のスキルを参照している。動作の詳細は[仕様一覧](docs/README.md)を参照。
+
+## 開発時のチェック
+
+Rust、Python 3.11 以降、[mise](https://mise.jdx.dev/) を用意し、リポジトリのルートで実行する。
+
+```bash
+mise trust
+mise install --locked hk actionlint zizmor
+mise x -- hk check --all
+mise x -- hk install --mise
+```
+
+最後のコマンドはクローンごとに一度実行する。既存のフックと競合する場合は上書きせず、そのフックから `mise x -- hk run pre-commit` を呼ぶ。
+
+コミット時はステージしたファイルに応じて [hk.pkl](hk.pkl) の検査を選ぶ。未ステージの変更は一時退避し、自動修正や追加のステージングは行わない。Rust の検査はクレート全体が対象。CI は同じ検査を全ファイルに実行し、続けて Rust と Python のテストを実行する。

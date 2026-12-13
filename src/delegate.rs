@@ -59,36 +59,66 @@ async fn run(
     }
     saved
 }
-fn blocked(
-    old: &Value,
-    row: &Value,
-    job: &Value,
-    history: bool,
-    entry: &Value,
-    profile: &Value,
-) -> Option<&'static str> {
-    if !old["session"].as_str().is_some_and(|s| !s.is_empty()) {
-        return Some("session_missing");
+struct Launch<'a> {
+    entry: &'a Value,
+    profile: &'a Value,
+    profile_name: &'a str,
+    fingerprint: String,
+}
+
+impl<'a> Launch<'a> {
+    fn resolve(
+        agents: &'a Agents,
+        row: &Value,
+        job: &'a Value,
+        old: Option<&'a Value>,
+    ) -> Option<Self> {
+        let entry = agents.get(row["name"].as_str()?)?;
+        let name = job
+            .get("profile")
+            .or_else(|| old?.get("profile"))?
+            .as_str()?;
+        let profile = entry["profiles"].get(name)?;
+        Some(Self {
+            entry,
+            profile,
+            profile_name: name,
+            fingerprint: fingerprint(profile, entry),
+        })
     }
-    if old["agent"] != row["agent"] {
-        return Some("agent_changed");
+
+    fn resume_blocker(&self, old: &Value, job: &Value, history: bool) -> Option<&'static str> {
+        if !old["session"].as_str().is_some_and(|s| !s.is_empty()) {
+            return Some("session_missing");
+        }
+        if old["agent"] != self.entry["agent"] {
+            return Some("agent_changed");
+        }
+        if old["history"] != self.profile["history"] {
+            return Some("history_changed");
+        }
+        if job.get("profile").is_none()
+            && old["fingerprint"] != self.fingerprint
+            && old["fingerprint"] != records::legacy_fingerprint(self.profile, self.entry)
+        {
+            return Some("profile_changed");
+        }
+        if !history && job.get("model").unwrap_or(&old["model"]) != &self.entry["model"] {
+            return Some("model_changed");
+        }
+        if !history && unresolved(old).is_some() && job["continue_unknown"] != true {
+            return Some("unknown");
+        }
+        None
     }
-    if old["history"] != row["history"] {
-        return Some("history_changed");
+
+    fn record(self, row: &mut Value) {
+        row["agent"] = self.entry["agent"].clone();
+        row["history"] = self.profile["history"].clone();
+        row["model"] = self.entry["model"].clone();
+        row["fingerprint"] = Value::String(self.fingerprint);
+        row["profile"] = json!(self.profile_name);
     }
-    if job.get("profile").is_none()
-        && old["fingerprint"] != row["fingerprint"]
-        && old["fingerprint"] != records::legacy_fingerprint(profile, entry)
-    {
-        return Some("profile_changed");
-    }
-    if !history && job.get("model").unwrap_or(&old["model"]) != &row["model"] {
-        return Some("model_changed");
-    }
-    if !history && unresolved(old).is_some() && job["continue_unknown"] != true {
-        return Some("unknown");
-    }
-    None
 }
 async fn execute(
     row: &mut Value,
@@ -119,32 +149,19 @@ async fn execute(
         }
         None
     };
-    let selected = job
-        .get("profile")
-        .or_else(|| old.as_ref()?.get("profile"))
-        .and_then(Value::as_str);
-    let entry = row["name"].as_str().and_then(|n| agents.get(n));
-    let Some((entry, selected, profile)) = entry
-        .zip(selected)
-        .and_then(|(e, s)| Some((e, s, e["profiles"].get(s)?)))
-    else {
+    let Some(launch) = Launch::resolve(agents, row, job, old.as_ref()) else {
         row["status"] = json!("not_registered");
         return Ok(());
     };
-    let mut candidate = row.clone();
-    candidate["agent"] = entry["agent"].clone();
-    candidate["history"] = profile["history"].clone();
-    candidate["model"] = entry["model"].clone();
-    candidate["fingerprint"] = json!(fingerprint(profile, entry));
-    candidate["profile"] = json!(selected);
     if let Some(previous) = &old
-        && let Some(status) = blocked(previous, &candidate, job, history, entry, profile)
+        && let Some(status) = launch.resume_blocker(previous, job, history)
     {
         row["status"] = json!(status);
         row["progress"] = unresolved(previous).unwrap_or(previous)["progress"].clone();
         return Ok(());
     }
-    *row = candidate;
+    let (entry, profile) = (launch.entry, launch.profile);
+    launch.record(row);
     let mut turn = Turn::new(row, old.as_ref(), history, &path, profile);
     run(&mut turn, entry, profile, job, cancel)
         .await
@@ -180,19 +197,25 @@ pub async fn delegate(
     if let Some(path) = &cwd {
         records::recover_and_prune(path)?;
     }
-    let mut results=join_all(jobs.iter().map(|job|async{
-        let Some(path)=&cwd else{return json!({"status":"invalid_workdir"})};
-        let key=job.get("id").cloned().unwrap_or_else(||json!(id()));
-        let mut row=json!({"id":key,"name":job["name"],"subject":subject,"batch":batch,"cwd":path,"status":"starting"});
-        if let Err(error)=execute(&mut row,agents,job,history,cancel.clone()).await{
-            row["status"]=json!(match error.kind(){
-                io::ErrorKind::WouldBlock=>"busy",
-                io::ErrorKind::NotFound=>"not_found",
-                _=>"storage_error"
+    let mut results = join_all(jobs.iter().map(|job| async {
+        let Some(path) = &cwd else {
+            return json!({"status":"invalid_workdir"});
+        };
+        let mut row = json!({
+            "id": job.get("id").cloned().unwrap_or_else(||json!(id())),
+            "name": job["name"], "subject": subject, "batch": batch,
+            "cwd": path, "status": "starting"
+        });
+        if let Err(error) = execute(&mut row, agents, job, history, cancel.clone()).await {
+            row["status"] = json!(match error.kind() {
+                io::ErrorKind::WouldBlock => "busy",
+                io::ErrorKind::NotFound => "not_found",
+                _ => "storage_error",
             });
         }
         row
-    })).await;
+    }))
+    .await;
     Ok(if history {
         results.remove(0)
     } else {

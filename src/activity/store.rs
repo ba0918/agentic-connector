@@ -2,10 +2,13 @@ use crate::{NAME, Value, json, records, storage};
 use anyhow::{Context, Result, ensure};
 use nix::unistd::{Uid, User};
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     fs::{self, DirBuilder, File, Permissions},
     io::Write,
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    },
     path::{Path, PathBuf},
 };
 
@@ -13,17 +16,36 @@ pub const LIMIT: u64 = 256 << 20;
 pub const TEMP: u64 = 64 << 20;
 pub const DAYS: u64 = 30;
 
-pub(super) fn private(path: &Path) -> Result<PathBuf> {
+fn open_directory(path: &Path) -> std::io::Result<File> {
+    File::options()
+        .read(true)
+        .custom_flags(nix::libc::O_DIRECTORY | nix::libc::O_NOFOLLOW)
+        .open(path)
+}
+
+fn pinned(file: &File) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+type Identity = (u64, u64);
+
+pub(super) fn identity(file: &File) -> Result<Identity> {
+    let info = file.metadata()?;
+    Ok((info.dev(), info.ino()))
+}
+
+fn private(path: &Path) -> Result<(PathBuf, File)> {
     DirBuilder::new().recursive(true).mode(0o700).create(path)?;
-    let info = path.symlink_metadata()?;
+    let file = open_directory(path)?;
+    let info = file.metadata()?;
     ensure!(
         info.is_dir() && info.uid() == Uid::effective().as_raw(),
         "Unsafe archive"
     );
     if info.mode() & 0o077 != 0 {
-        fs::set_permissions(path, Permissions::from_mode(0o700))?;
+        file.set_permissions(Permissions::from_mode(0o700))?;
     }
-    Ok(path.canonicalize()?)
+    Ok((pinned(&file).canonicalize()?, file))
 }
 
 pub struct Entry {
@@ -77,6 +99,7 @@ impl Entry {
 // directory lease above outlives this transaction, including between chunks.
 pub struct Store {
     _lock: File,
+    _roots: Vec<File>,
     pub root: PathBuf,
     pub entries: Vec<Entry>,
     pub used: u64,
@@ -94,37 +117,75 @@ impl Store {
     fn scan(writing: bool) -> Result<Self> {
         // HOME and XDG_DATA_HOME may both vary between clients.
         let user = User::from_uid(Uid::effective())?.context("No account directory")?;
-        let hub = private(&user.dir.join(".local/share").join(NAME).join("activity"))?;
-        let lock = File::open(&hub)?;
+        let (hub, lock) = private(&user.dir.join(".local/share").join(NAME).join("activity"))?;
         lock.lock()?;
-        let root = private(
+        let (root, current) = private(
             &storage::xdg("XDG_DATA_HOME", ".local/share")?
                 .join(NAME)
                 .join("activity"),
         )?;
-        let index = hub.join(".stores");
-        let mut paths: BTreeSet<PathBuf> = if index.try_exists()? {
-            serde_json::from_slice(&fs::read(&index)?)?
+        let index = pinned(&lock).join(".stores");
+        let mut paths: BTreeMap<PathBuf, Option<Identity>> = if index.try_exists()? {
+            let data = fs::read(&index)?;
+            if data.first() == Some(&b'[') {
+                serde_json::from_slice::<Vec<PathBuf>>(&data)?
+                    .into_iter()
+                    .map(|path| (path, None))
+                    .collect()
+            } else {
+                serde_json::from_slice(&data)?
+            }
         } else {
-            BTreeSet::new()
+            BTreeMap::new()
         };
+        let prior = paths.clone();
+        paths.insert(hub.clone(), Some(identity(&lock)?));
+        paths.insert(root.clone(), Some(identity(&current)?));
         let mut store = Self {
             _lock: lock,
-            root,
+            root: pinned(&current),
+            _roots: vec![current],
             entries: vec![],
             used: 0,
         };
-        let prior = paths.clone();
-        paths.insert(hub.clone());
-        paths.insert(store.root.clone());
-        for path in paths.clone() {
-            if !path.try_exists()? {
-                paths.remove(&path);
-                continue;
-            }
-            ensure!(path.canonicalize()? == path, "Archive location changed");
+        for (path, expected) in paths.clone() {
+            // Count and delete relative to the same verified inode, even if
+            // another user replaces a writable ancestor during this scan.
+            let base = if path == root {
+                store.root.clone()
+            } else if path == hub {
+                pinned(&store._lock)
+            } else {
+                let file = match open_directory(&path) {
+                    Ok(file) => file,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                        ) =>
+                    {
+                        paths.remove(&path);
+                        continue;
+                    }
+                    Err(e) => return Err(e.into()),
+                };
+                let info = file.metadata()?;
+                let actual = identity(&file)?;
+                let base = pinned(&file);
+                if info.uid() != Uid::effective().as_raw()
+                    || info.mode() & 0o077 != 0
+                    || expected.is_some_and(|id| id != actual)
+                    || base.canonicalize()? != path
+                {
+                    paths.remove(&path);
+                    continue;
+                }
+                paths.insert(path.clone(), Some(actual));
+                store._roots.push(file);
+                base
+            };
             let mut empty = true;
-            for item in fs::read_dir(&path)? {
+            for item in fs::read_dir(&base)? {
                 let item = item?;
                 empty = false;
                 let kind = item.file_type()?;
@@ -139,7 +200,7 @@ impl Store {
                     store.used += item.metadata()?.len();
                 }
             }
-            if empty && path != hub && !(writing && path == store.root) {
+            if empty && path != hub && !(writing && path == root) {
                 paths.remove(&path);
             }
         }
@@ -276,6 +337,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut store = Store {
             _lock: File::open(root.path()).unwrap(),
+            _roots: vec![],
             root: root.path().to_owned(),
             entries: vec![],
             used: 0,

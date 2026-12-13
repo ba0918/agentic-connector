@@ -8,6 +8,7 @@ use anyhow::{Context, Result, ensure};
 use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     sync::mpsc,
 };
@@ -62,21 +63,26 @@ impl Recorder {
 
 struct Writer {
     _lease: File,
-    dir: PathBuf,
+    id: String,
     meta: Value,
 }
 impl Writer {
     fn update(&mut self, index: usize, time: f64, event: Event) -> Result<()> {
         let job = &mut self.meta["jobs"][index];
         let mut store = Store::open()?;
-        let answer = self.dir.join(format!("{index}.answer"));
+        let dir = store.root.join(&self.id);
+        ensure!(
+            store::identity(&self._lease)? == store::identity(&File::open(&dir)?)?,
+            "Archive changed"
+        );
+        let answer = dir.join(format!("{index}.answer"));
         match event {
             Event::Sent(prompt) => {
                 job["sent"] = json!(time);
                 job["request_bytes"] = json!(prompt.len());
                 job["status"] = json!("receiving");
                 if store
-                    .append(&self.dir.join(format!("{index}.request")), &prompt)
+                    .append(&dir.join(format!("{index}.request")), &prompt)
                     .is_err()
                 {
                     job["request_missing"] = json!(true);
@@ -109,7 +115,7 @@ impl Writer {
             }
         }
         job["updated"] = json!(time);
-        persist(&mut store, &self.dir, &self.meta)
+        persist(&mut store, &dir, &self.meta)
     }
 
     fn record(mut self, rx: mpsc::Receiver<(usize, f64, Event)>) -> bool {
@@ -178,7 +184,7 @@ pub fn begin(cwd: &Path, args: &Value) -> Result<Option<Batch>> {
         _ => {
             let id = Uuid::new_v4().simple().to_string();
             let dir = store.root.join(&id);
-            store::private(&dir)?;
+            fs::DirBuilder::new().mode(0o700).create(&dir)?;
             (
                 dir,
                 json!({"id":id,"subject":args["subject"],"cwd":cwd,"round":0,
@@ -213,7 +219,7 @@ pub fn begin(cwd: &Path, args: &Value) -> Result<Option<Batch>> {
     let (tx, rx) = mpsc::channel();
     let writer = Writer {
         _lease: lease,
-        dir,
+        id: id.clone(),
         meta,
     };
     Ok(Some(Batch {

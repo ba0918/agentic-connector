@@ -19,6 +19,20 @@ class Activity(Sandbox):
     def batch(self, jobs, **kw):
         return self.main("delegate", cwd=self.cwd, subject="topic", jobs=jobs, **kw)
 
+    def test_replaced_store_is_not_pruned_from_another_connection(self):
+        self.batch([job("a")])
+        self.env["XDG_DATA_HOME"] = str(self.root / "other")
+        self.connect()("delegate", cwd=self.cwd, subject="other", jobs=[job("b")])
+        other = self.root / "other/agentic-connector/activity"
+        self.store.rename(self.root / "retired")
+        other.rename(self.store)
+        for path in self.store.rglob("*"):
+            os.utime(path, (1, 1))
+        before = list(self.store.rglob("*"))
+        self.env["XDG_DATA_HOME"] = str(self.root / "third")
+        self.run_cli("storage")
+        self.assertCountEqual(list(self.store.rglob("*")), before)
+
     def test_rounds_and_conclusion_are_explicit(self):
         ordinary, = self.batch([job("a")])
         rows = self.batch([job("a"), job("b")], discussion="new")

@@ -1,0 +1,56 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rust:
+    name: Rust and connector behavior
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Select the pinned toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Lint all targets including tests
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test the workspace
+        run: cargo test --workspace --locked
+      - name: Build the connector
+        run: cargo build --workspace --locked
+      - name: Exercise isolated MCP connections and ACP agents
+        env:
+          CONNECTOR: target/debug/agentic-connector
+          LEGACY: connector.py
+        run: python3 -B -m unittest
+  msrv:
+    name: Minimum Rust version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Build with the minimum version declared in Cargo.toml
+        run: |
+          msrv=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["rust-version"])').0
+          rustup toolchain install "$msrv" --profile minimal
+          cargo +"$msrv" build --workspace --locked

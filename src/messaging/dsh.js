@@ -41,6 +41,7 @@ export function apply(ctx) {
       path: '/agentic-message',
       auth: 'required',
       async handler(req, res, peer) {
+        if (res.destroyed || res.writableEnded) return;
         if (
           peer?.principal?.kind !== 'owner' || req.method !== 'POST' ||
           req.headers['sec-fetch-site'] !== 'same-origin'
@@ -49,13 +50,20 @@ export function apply(ctx) {
           return;
         }
         let body = '';
-        for await (const chunk of req) {
-          body += chunk;
-          if (body.length > 32768) {
-            res.writeHead(413).end();
-            return;
+        try {
+          for await (const chunk of req) {
+            if (res.destroyed || res.writableEnded) return;
+            body += chunk;
+            if (body.length > 32768) {
+              res.writeHead(413).end();
+              return;
+            }
           }
+        } catch {
+          if (!res.destroyed && !res.writableEnded) res.writeHead(400).end();
+          return;
         }
+        if (res.destroyed || res.writableEnded) return;
         let data;
         try {
           data = JSON.parse(body);
@@ -68,13 +76,16 @@ export function apply(ctx) {
           return;
         }
         const { session, proof, leave, check } = data;
-        if (typeof leave === 'string' && leave && !check && !session) {
+        if (typeof leave === 'string' && leave && Object.keys(data).length === 1) {
           screens.get(leave)?.close();
           screens.delete(leave);
           res.end();
           return;
         }
-        if (typeof check === 'string' && check && typeof proof === 'string' && !session && !leave) {
+        if (
+          typeof check === 'string' && check && typeof proof === 'string' && proof &&
+          Object.keys(data).length === 2
+        ) {
           checks.get(check)?.(proof);
           res.end();
           return;
@@ -102,7 +113,6 @@ export function apply(ctx) {
         }
         const cwd = agent.session.header.cwd;
         const view = { session, proof, cwd, service, title: data.title || session };
-        if (res.destroyed || res.writableEnded) return;
         res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' });
         res.flushHeaders();
         const activeChecks = new Set();

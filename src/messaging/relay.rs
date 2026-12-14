@@ -466,7 +466,9 @@ impl Hub {
     }
     pub fn remove(&mut self, id: usize) {
         self.leave(id, false);
-        self.clients.remove(&id);
+        // EOF lets the connector exit and its owner tear down the archive.
+        // Keep the socket alive until the final state has been persisted.
+        let departing = self.clients.remove(&id);
         self.blocked.remove(&id);
         if self.clients.is_empty() {
             for t in self
@@ -481,6 +483,7 @@ impl Hub {
             self.threads.clear();
             self.closed.clear();
         }
+        drop(departing);
     }
     pub fn expire(&mut self) {
         self.expire_at(Instant::now());

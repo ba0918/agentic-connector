@@ -381,7 +381,11 @@ impl Hub {
             .filter(|t| t.turn.state != State::Closed && t.parties.contains(&peer))
             .map(|t| &t.id)
             .collect();
-        json!({"id":peer,"threads":threads})
+        let disconnected: Vec<_> = threads
+            .iter()
+            .filter(|id| self.threads[**id].turn.disconnected)
+            .collect();
+        json!({"id":peer,"threads":threads,"disconnected":disconnected})
     }
     fn withdraw(&mut self, product: &str, args: &Value) {
         let key = json!([product, args["service"], args["session"], args["cwd"]]);

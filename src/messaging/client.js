@@ -6,6 +6,15 @@ window.__ModuleLoader__.load({
       ctx.effect(() => {
         const path = new URL('agentic-message', document.baseURI);
         let view;
+        function show(notice) {
+          const banner = document.createElement('div');
+          banner.role = 'status';
+          banner.style.cssText =
+            'position:fixed;top:1em;right:1em;padding:1em;max-width:32em;background:Canvas;color:CanvasText;z-index:99999;overflow-wrap:anywhere;pointer-events:none';
+          banner.textContent = 'Agentic message: ' + JSON.stringify(notice);
+          document.body.append(banner);
+          setTimeout(() => banner.remove(), 12000);
+        }
         function leave() {
           if (!view) return;
           const old = view;
@@ -25,6 +34,7 @@ window.__ModuleLoader__.load({
               body: JSON.stringify(current),
             });
             if (!response.ok) return;
+            current.connected = true;
             let buffer = '';
             for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
               buffer += chunk;
@@ -43,20 +53,14 @@ window.__ModuleLoader__.load({
                     body: JSON.stringify({ check, proof: view.proof }),
                   });
                 }
-                if (notice) {
-                  const banner = document.createElement('div');
-                  banner.role = 'status';
-                  banner.style.cssText =
-                    'position:fixed;top:1em;right:1em;padding:1em;max-width:32em;background:Canvas;color:CanvasText;z-index:99999;overflow-wrap:anywhere;pointer-events:none';
-                  banner.textContent = 'Agentic message: ' + JSON.stringify(notice);
-                  document.body.append(banner);
-                  setTimeout(() => banner.remove(), 12000);
-                }
+                if (notice) show(notice);
               }
             }
           } catch {
           } finally {
             if (view === current && !current.stopped) {
+              if (current.connected) show('Disconnected. Reconnecting…');
+              current.connected = false;
               current.retry = setTimeout(() => {
                 if (view === current) connect(current);
               }, 1000);

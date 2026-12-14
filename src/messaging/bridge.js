@@ -66,7 +66,7 @@ export class Screen {
         });
       }
     });
-    this.ready = this.call('join', this.view).then(({ id, threads, error }) => {
+    this.ready = this.call('join', this.view).then(({ id, threads, disconnected, error }) => {
       if (error === 'duplicate_screen' && proc === this.proc && !this.closed) {
         // The relay may still be releasing the previous channel for this view.
         // Reconnect through lost(), without replaying any tool call.
@@ -77,6 +77,13 @@ export class Screen {
       if (id && proc === this.proc) {
         this.threads = new Set(threads);
         this.id = id;
+        if (this.product === 'dsh' && disconnected?.length) {
+          this.adapter.notify({
+            threads: disconnected,
+            state: 'disconnected',
+            instruction: "Reconnected. Wait for your user's thread_control resume before replying.",
+          });
+        }
       }
       return id;
     });

@@ -194,7 +194,7 @@ impl Hub {
         }
         let result = if self.blocked.contains(&id) {
             error("disabled")
-        } else if method == "join" && me.is_empty() {
+        } else if matches!(method, "join" | "withdraw") && me.is_empty() {
             let Ok(product) = Product::from_str(&c.product, false) else {
                 return;
             };
@@ -204,6 +204,11 @@ impl Hub {
             }
             if config::authenticate(product, params).is_err() {
                 self.send(id, error("invalid_screen"), r);
+                return;
+            }
+            if method == "withdraw" {
+                self.withdraw(&c.product.clone(), params);
+                self.send(id, json!({"ok":true}), r);
                 return;
             }
             let result = self.join(id, params);
@@ -377,6 +382,29 @@ impl Hub {
             .map(|t| &t.id)
             .collect();
         json!({"id":peer,"threads":threads})
+    }
+    fn withdraw(&mut self, product: &str, args: &Value) {
+        let key = json!([product, args["service"], args["session"], args["cwd"]]);
+        let proof = string(args, "proof");
+        let Some((peer, p)) = self.peers.iter_mut().find(|(_, p)| p.key == key) else {
+            return;
+        };
+        let Some(screen) = p.views.get(proof) else {
+            return;
+        };
+        if let Some(id) = screen {
+            let id = *id;
+            self.leave(id, true);
+            return;
+        }
+        let peer = peer.clone();
+        p.views.remove(proof);
+        p.absent.remove(proof);
+        let last = p.views.is_empty();
+        if last {
+            self.peers.remove(&peer);
+        }
+        self.depart(&peer, usize::MAX, last, true);
     }
     fn leave(&mut self, id: usize, explicit: bool) {
         self.challenges.retain(|_, check| check.caller != id);

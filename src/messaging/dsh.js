@@ -5,6 +5,14 @@ export const inject = ['webServer', 'tools', 'agents'];
 export function apply(ctx) {
   const service = randomUUID();
   const screens = new Map();
+  const detached = new Map();
+  function forget(proof, leave) {
+    const old = detached.get(proof);
+    if (!old) return;
+    clearTimeout(old.timer);
+    detached.delete(proof);
+    if (leave) old.screen.withdraw();
+  }
   const checks = new Map();
   const inserted = new Set();
   ctx.on('agent/inbox/inserted', ({ message }) => {
@@ -86,7 +94,7 @@ export function apply(ctx) {
         }
         if (typeof leave === 'string' && leave && Object.keys(data).length === 1) {
           screens.get(leave)?.close();
-          screens.delete(leave);
+          forget(leave, true);
           res.end();
           return;
         }
@@ -124,6 +132,7 @@ export function apply(ctx) {
         res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' });
         res.flushHeaders();
         const activeChecks = new Set();
+        forget(proof, false);
         const screen = new Screen('dsh', view, {
           agent,
           current() {
@@ -171,12 +180,20 @@ export function apply(ctx) {
           },
         });
         screens.set(proof, screen);
-        res.once('close', () => screen.close(false));
-        res.once('error', () => screen.close(false));
+        const disconnect = () => {
+          if (screen.closed) return;
+          const timer = setTimeout(() => forget(proof, false), 300000);
+          timer.unref();
+          detached.set(proof, { screen, timer });
+          screen.close(false);
+        };
+        res.once('close', disconnect);
+        res.once('error', disconnect);
       },
     })
   );
   ctx.effect(() => () => {
     for (const s of screens.values()) s.close();
+    for (const proof of detached.keys()) forget(proof, true);
   });
 }

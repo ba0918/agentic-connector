@@ -169,11 +169,22 @@ export class Screen {
       this.write(status, { message });
     }
   }
+  withdraw() {
+    const proc = spawn(exe, ['messaging', 'connect', this.product], {
+      stdio: ['pipe', 'ignore', 'ignore'],
+    });
+    proc.on('error', () => {});
+    proc.stdin.on('error', () => {});
+    proc.stdin.end(JSON.stringify({ method: 'withdraw', params: this.view }) + '\n');
+  }
   close(explicit = true) {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.retry);
-    if (explicit) this.write('leave', {});
+    if (explicit) {
+      if (this.proc) this.write('leave', {});
+      else if (!this.view.caller) this.withdraw();
+    }
     this.proc?.stdin.end();
     this.adapter.dispose?.();
   }

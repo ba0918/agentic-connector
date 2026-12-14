@@ -165,7 +165,10 @@ impl Hub {
         } else if method == "leave" {
             self.leave(id, true);
             json!({"ok":true})
-        } else if matches!(method, "ready" | "delivered" | "unknown" | "reject") {
+        } else if matches!(
+            method,
+            "prepare" | "ready" | "delivered" | "unknown" | "reject"
+        ) {
             self.confirm(id, r);
             return;
         } else if method == "availability" {

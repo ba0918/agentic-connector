@@ -203,6 +203,14 @@ impl Hub {
         };
         let mut early = vec![];
         match string(r, "method") {
+            "prepare" if !p.started => {
+                self.send(
+                    id,
+                    json!({"event":"prepare","message":t.last,"thread":t.id,"to":p.event["to"]}),
+                    &Value::Null,
+                );
+                t.pending = Some(p);
+            }
             "ready" if !p.started => {
                 if self
                     .peers

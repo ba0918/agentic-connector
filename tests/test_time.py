@@ -3,11 +3,24 @@ import json
 import fcntl
 import os
 import select
+from contextlib import suppress
 
 from .support import PEER, Sandbox, job, registration
 
 
 class Interrupt(Sandbox):
+    def test_stdin_eof_flushes_pipelined_registration_replies(self):
+        process = self.connect().process
+        requests = [dict(jsonrpc="2.0", id=i, method="tools/call",
+                         params=dict(name="register", arguments=registration(f"seat-{i}")))
+                    for i in range(3, 19)]
+        output, _ = process.communicate("".join(json.dumps(r) + "\n" for r in requests), timeout=5)
+        replies = [json.loads(line) for line in output.splitlines()]
+        self.assertCountEqual([r["id"] for r in replies], [r["id"] for r in requests])
+        for reply in replies:
+            self.assertEqual(json.loads(reply["result"]["content"][0]["text"]), "added")
+        self.assertEqual(len(self.connect()("agents")), len(requests))
+
     def test_registry_lock_wait_does_not_block_disconnect(self):
         process = self.waiting({"a": "respond"})
         lock = self.root / ".config/agentic-connector/agents.toml.lock"
@@ -71,7 +84,9 @@ class Interrupt(Sandbox):
                     break
             process.wait(5)
         finally:
-            process.stdin.close()
+            # close() can retry the buffered write that hit the expected disconnect.
+            with suppress(BrokenPipeError):
+                process.stdin.close()
             process.stdout.close()
         row, = self.connect()("consultations", cwd=str(self.work))
         self.assertEqual(row["status"], "cancelled")

@@ -12,8 +12,9 @@ use std::{
     os::fd::AsFd,
     sync::Arc,
     thread,
+    time::Duration,
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 
 const MAX_PENDING: usize = 128;
 const REPLY_BUDGET: usize = 16 << 20;
@@ -149,43 +150,68 @@ fn stdin_lines() -> io::Result<mpsc::Receiver<Vec<u8>>> {
     Ok(lines)
 }
 
-fn stdout_queue() -> io::Result<mpsc::Sender<Reply>> {
+fn stdout_queue() -> io::Result<(mpsc::Sender<Reply>, oneshot::Receiver<()>)> {
     let mut stdout = File::from(io::stdout().as_fd().try_clone_to_owned()?);
     let (output, mut replies) = mpsc::channel::<Reply>(MAX_PENDING);
+    let (done, flushed) = oneshot::channel();
     thread::Builder::new().spawn(move || {
         while let Some(reply) = replies.blocking_recv() {
             if stdout.write_all(reply.line.as_bytes()).is_err() {
                 break;
             }
         }
+        let _ = done.send(());
     })?;
-    Ok(output)
+    Ok((output, flushed))
+}
+
+struct Active {
+    cancel: watch::Sender<bool>,
+    cancel_on_eof: bool,
 }
 
 pub async fn serve(reg: &Registry) -> Result<()> {
     let mut lines = stdin_lines()?;
-    let output = stdout_queue()?;
+    let (output, flushed) = stdout_queue()?;
     let budget = Arc::new(Semaphore::new(REPLY_BUDGET));
     let mut tasks = FuturesUnordered::new();
-    let mut active = HashMap::<String, watch::Sender<bool>>::new();
+    let mut active = HashMap::<String, Active>::new();
+    let mut eof = false;
+    let deadline = tokio::time::sleep(Duration::ZERO);
+    tokio::pin!(deadline);
     loop {
+        if eof && tasks.is_empty() {
+            break;
+        }
         tokio::select! {
             _ = output.closed() => break,
-            input = lines.recv() => {
-                let Some(line) = input else { break };
+            _ = &mut deadline, if eof => break,
+            input = lines.recv(), if !eof => {
+                let Some(line) = input else {
+                    // A pipe producer can close stdin and keep reading replies.
+                    // Cancel external work immediately, but let local registrations
+                    // finish without waiting indefinitely for a registry lock.
+                    eof = true;
+                    deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(1));
+                    for task in active.values().filter(|task| task.cancel_on_eof) {
+                        let _ = task.cancel.send(true);
+                    }
+                    continue;
+                };
                 let Ok(req) = serde_json::from_slice::<Value>(&line) else { continue };
                 let Some(id) = req.get("id") else {
                     if req["method"] == "notifications/cancelled"
-                        && let Some(tx) = active.get(&req["params"]["requestId"].to_string())
+                        && let Some(task) = active.get(&req["params"]["requestId"].to_string())
                     {
-                        let _ = tx.send(true);
+                        let _ = task.cancel.send(true);
                     }
                     continue;
                 };
                 if tasks.len() >= MAX_PENDING { break; }
                 let key = id.to_string();
                 let (tx, rx) = watch::channel(false);
-                active.insert(key.clone(), tx);
+                let cancel_on_eof = req["method"] == "tools/call" && req["params"]["name"] != "register";
+                active.insert(key.clone(), Active {cancel: tx, cancel_on_eof});
                 tasks.push(async move {
                     let result = respond(reg, &req, &rx).await;
                     (key, result, rx)
@@ -202,9 +228,14 @@ pub async fn serve(reg: &Registry) -> Result<()> {
             }
         }
     }
-    for tx in active.values() {
-        let _ = tx.send(true);
+    for task in active.values() {
+        let _ = task.cancel.send(true);
     }
+    drop(output);
     while tasks.next().await.is_some() {}
+    if eof {
+        // An unread stdout must not hold the process open after disconnect.
+        let _ = tokio::time::timeout(Duration::from_millis(250), flushed).await;
+    }
     Ok(())
 }

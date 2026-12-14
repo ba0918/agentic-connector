@@ -1,6 +1,34 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Screen } from '../src/messaging/bridge.js';
+import { apply } from '../src/messaging/dsh.js';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+
+test('DSH exposes valid reply kinds and control actions to the model', () => {
+  const events = {}, parameters = {};
+  apply({ on(name, fn) { events[name] = fn; }, effect() {} });
+  const tools = { register(tool) { parameters[tool.name] = tool.parameters; } };
+  events['agent/created']({ agent: { session: { header: {} }, ctx: { tools } } });
+  assert.deepEqual(parameters.agentic_message_reply.kind.enum,
+    ['question', 'answer', 'waiting', 'conclusion']);
+  assert.deepEqual(parameters.agentic_message_thread_control.action.enum, ['resume', 'close']);
+});
+
+test('DSH sends only screen identity and display fields when joining', () => {
+  let plugin, body;
+  const window = { __ModuleLoader__: { load(p) { plugin = p.factory(); } }, addEventListener() {} };
+  runInNewContext(readFileSync(new URL('../src/messaging/client.js', import.meta.url), 'utf8'), {
+    window, document: { baseURI: 'http://localhost/' }, URL, AbortController,
+    crypto: { randomUUID: () => 'proof' },
+    fetch(_, options) { body = JSON.parse(options.body); return new Promise(() => {}); },
+  });
+  const row = { retainedBy: { mainView: true }, cwd: '/example', title: 'title' };
+  plugin.apply({ effect: fn => fn(), sessions: { list: {
+    subscribe() {}, getSnapshot: () => ({ byId: { session: row } }),
+  } } });
+  assert.deepEqual(body, { session: 'session', cwd: '/example', title: 'title', proof: 'proof' });
+});
 
 function connected(adapter) {
   const reports = [];

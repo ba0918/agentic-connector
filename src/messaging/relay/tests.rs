@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn expired_resume_reports_an_unavailable_destination() -> std::io::Result<()> {
+    use std::io::{BufRead, BufReader};
+    let mut hub = Hub::default();
+    let (socket, reader) = UnixStream::pair()?;
+    hub.add(0, socket);
+    let since = Instant::now();
+    hub.challenges.insert(
+        "check".into(),
+        Challenge {
+            caller: 0,
+            pause_generation: Some(1),
+            peer: "other".into(),
+            screens: HashSet::from([1]),
+            request: json!({"tag":"resume"}),
+            since,
+        },
+    );
+    hub.expire_at(since + Duration::from_secs(5));
+    drop(hub);
+    let mut line = String::new();
+    BufReader::new(reader).read_line(&mut line)?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&line)?,
+        json!({"tag":"resume","error":"unavailable"})
+    );
+    Ok(())
+}
+
+#[test]
 fn expired_view_cannot_reclaim_participation() -> std::io::Result<()> {
     let mut hub = Hub::default();
     let (socket, _reader) = UnixStream::pair()?;

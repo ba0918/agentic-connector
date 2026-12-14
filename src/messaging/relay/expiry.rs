@@ -14,7 +14,12 @@ impl Hub {
             .collect();
         for key in expired {
             if let Some(c) = self.challenges.remove(&key) {
-                self.send(c.caller, error("not_joined"), &c.request);
+                let reason = if c.pause_generation.is_some() {
+                    "unavailable"
+                } else {
+                    "not_joined"
+                };
+                self.send(c.caller, error(reason), &c.request);
             }
         }
         let mut changed = vec![];

@@ -40,7 +40,7 @@ export function apply(ctx) {
       const parameters = Object.fromEntries(
         Object.entries(inputSchema.properties).map((
           [k, v],
-        ) => [k, { type: v.type, required: true }]),
+        ) => [k, { type: v.type, required: true, ...(v.enum && { enum: v.enum }) }]),
       );
       agent.ctx.tools.register({
         name: 'agentic_message_' + name,

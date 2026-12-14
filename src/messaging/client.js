@@ -28,10 +28,11 @@ window.__ModuleLoader__.load({
         }
         async function connect(current) {
           try {
+            const { session, cwd, title, proof } = current;
             const response = await fetch(path, {
               method: 'POST',
               signal: current.abort.signal,
-              body: JSON.stringify(current),
+              body: JSON.stringify({ session, cwd, title, proof }),
             });
             if (!response.ok) return;
             current.connected = true;

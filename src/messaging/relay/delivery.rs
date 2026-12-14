@@ -136,9 +136,6 @@ impl Hub {
                 self.send(id, error("invalid_delivery"), r)
             }
         }
-        self.store_thread(t);
-        for (caller, request) in early {
-            self.input(caller, &request)
-        }
+        self.settle(t, early);
     }
 }

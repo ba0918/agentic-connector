@@ -84,16 +84,7 @@ impl Hub {
                 t.persist();
                 if let Some(p) = t.continuation.take() {
                     self.send(p.caller, t.status(), &p.request);
-                    let peer = t.record.parties[t.turn.next].clone();
-                    self.store_thread(t);
-                    for (caller, request) in p.early {
-                        if self.clients.get(&caller).is_some_and(|c| c.peer == peer) {
-                            self.input(caller, &request);
-                        } else {
-                            self.send(caller, error("not_joined"), &request);
-                        }
-                    }
-                    return;
+                    return self.settle(t, p.early);
                 }
             }
             "reject" => {

@@ -1,6 +1,65 @@
 use super::*;
 
+enum Reply {
+    Offer(Kind),
+    Queued,
+}
+
+impl Thread {
+    fn accept_reply(
+        &mut self,
+        caller: usize,
+        side: usize,
+        request: &Value,
+    ) -> Result<Reply, &'static str> {
+        let args = &request["params"];
+        let kind = Kind::reply(string(args, "kind")).ok_or("invalid_arguments")?;
+        let target = string(args, "to_message");
+        let (queue, expected, rejection) = if let Some(resume) = &mut self.continuation {
+            (
+                &mut resume.early,
+                (self.turn.next, self.turn.target.as_str()),
+                "out_of_turn",
+            )
+        } else if let Some(pending) = &mut self.pending {
+            if pending.unsent.is_some() {
+                return Err("delivery_pending");
+            }
+            let expected = self
+                .turn
+                .reply_target_after(pending.kind, &self.record.last);
+            (&mut pending.early, expected, "delivery_pending")
+        } else {
+            return self
+                .turn
+                .accepts(side, target, kind)
+                .then_some(Reply::Offer(kind))
+                .ok_or("out_of_turn");
+        };
+        if expected != (side, target) || queue.len() >= MAX_EARLY_REPLIES {
+            return Err(rejection);
+        }
+        queue.push((caller, request.clone()));
+        Ok(Reply::Queued)
+    }
+}
+
 impl Hub {
+    pub(super) fn settle(&mut self, thread: Thread, early: Vec<(usize, Value)>) {
+        if early.is_empty() {
+            return self.store_thread(thread);
+        }
+        let closed = thread.turn.state == State::Closed;
+        let peer = thread.record.parties[thread.turn.next].clone();
+        self.store_thread(thread);
+        for (caller, request) in early {
+            if closed || self.clients.get(&caller).is_some_and(|c| c.peer == peer) {
+                self.input(caller, &request);
+            } else {
+                self.send(caller, error("not_joined"), &request);
+            }
+        }
+    }
     pub(super) fn operation(&mut self, id: usize, me: &str, r: &Value, verified: Option<usize>) {
         let args = &r["params"];
         let method = string(r, "method");
@@ -46,38 +105,11 @@ impl Hub {
                 t.record.check_archive();
                 self.request_resume(&mut t, id, r, verified);
             }
-            "reply" => {
-                let Some(kind) = Kind::reply(string(args, "kind")) else {
-                    self.store_thread(t);
-                    return self.send(id, error("invalid_arguments"), r);
-                };
-                let target = string(args, "to_message");
-                if let Some(resume) = &mut t.continuation {
-                    if t.turn.next == side
-                        && t.turn.target == target
-                        && resume.early.len() < MAX_EARLY_REPLIES
-                    {
-                        resume.early.push((id, r.clone()));
-                    } else {
-                        self.send(id, error("out_of_turn"), r);
-                    }
-                } else if let Some(pending) = &mut t.pending {
-                    let expected = t.turn.reply_target_after(pending.kind, &t.record.last);
-                    if pending.unsent.is_none()
-                        && expected == (side, target)
-                        && pending.early.len() < MAX_EARLY_REPLIES
-                    {
-                        pending.early.push((id, r.clone()))
-                    } else {
-                        self.send(id, error("delivery_pending"), r)
-                    }
-                } else if t.turn.accepts(side, target, kind) {
-                    self.offer(id, r, t, kind);
-                    return;
-                } else {
-                    self.send(id, error("out_of_turn"), r)
-                }
-            }
+            "reply" => match t.accept_reply(id, side, r) {
+                Ok(Reply::Offer(kind)) => return self.offer(id, r, t, kind),
+                Ok(Reply::Queued) => (),
+                Err(reason) => self.send(id, error(reason), r),
+            },
             _ => self.send(id, error("invalid_control"), r),
         }
         self.store_thread(t);

@@ -17,6 +17,7 @@ use anyhow::Result;
 use clap::{CommandFactory, Parser, ValueEnum};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 const NAME: &str = env!("CARGO_PKG_NAME");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -112,7 +113,7 @@ fn directory(path: &Path) -> Result<PathBuf> {
 }
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<()> {
+async fn main() -> Result<ExitCode> {
     let cli = Cli::parse();
     if matches!(
         cli,
@@ -167,8 +168,12 @@ async fn main() -> Result<()> {
                 usage("--project DIR is required only for project scope")
             }
             let project = project.as_deref().map(directory).transpose()?;
-            println!("{}", setup::install(product, project.as_deref(), update)?);
+            let status = setup::install(product, project.as_deref(), update)?;
+            println!("{status}");
+            if status == "conflict" {
+                return Ok(ExitCode::FAILURE);
+            }
         }
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }

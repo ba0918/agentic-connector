@@ -12,7 +12,7 @@ agentic-connector は、同じ PC 上でメインに MCP ツールを提供し�
 
 接続先を切り替えるときは、接続元ごとに `setup` に `--update` を付けて実行し、メインを再起動する。起動コマンドには実行ファイルの絶対パスを登録する。引数は `serve` と、プロジェクトの場合は `--project DIR`。委譲先の登録と相談記録は変更しない。
 
-例えば `agentic-connector setup claude user --update` で既存の起動コマンドを変更すると、既定では `~/.claude.json` の `mcpServers.agentic-connector` を更新し、標準出力に `updated` を表示して終了コード 0 を返す。
+例えば `agentic-connector setup claude user --update` で既存の起動コマンドを変更すると、既定では `~/.claude.json` の `mcpServers.agentic-connector` を更新し、標準出力に `updated` を表示して終了コード 0 を返す。`setup` が競合を検出した場合は標準出力に `conflict` を表示し、終了コード 1 を返す。
 
 セットアップに対応していない製品も、同じ MCP ツールを呼び出せればメインになれる。個々の依頼のためにメインが委譲先の CLI コマンドを組み立てる必要はない。
 

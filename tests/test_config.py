@@ -109,7 +109,7 @@ class Setup(Sandbox):
         self.assertEqual(self.run_cli(*args), "unchanged")
         stale = installed.replace(self.cli[0], "/old/bin")
         path.write_text(stale)
-        self.assertEqual(self.run_cli(*args), "conflict")
+        self.assert_setup_conflict(*args)
         self.assertEqual(path.read_text(), stale)
         self.assertEqual(self.run_cli(*args, "--update"), "updated")
         self.assertEqual(path.read_text(), installed)
@@ -125,7 +125,7 @@ class Setup(Sandbox):
                      "- invalid: ["]:
             with self.subTest(text=text):
                 path.write_text(text)
-                self.assertEqual(self.run_cli(*args, "--update"), "conflict")
+                self.assert_setup_conflict(*args, "--update")
                 self.assertEqual(path.read_text(), text)
         self.assertFalse((self.root / ".dsh").exists())
 
@@ -156,7 +156,7 @@ class Setup(Sandbox):
         self.assertEqual(self.run_cli(*args), "unchanged")
         servers["agentic-connector"]["disabled"] = True
         path.write_text(json.dumps({"mcpServers": servers}))
-        self.assertEqual(self.run_cli(*args), "conflict")
+        self.assert_setup_conflict(*args)
         self.assertEqual(json.loads(path.read_text())["mcpServers"], servers)
         self.assertEqual(self.run_cli(*args, "--update"), "updated")
         self.assertFalse(json.loads(path.read_text())["mcpServers"]["agentic-connector"]["disabled"])
@@ -175,7 +175,7 @@ class Setup(Sandbox):
             for flags in ([], ["--update"]):
                 with self.subTest(args=args, flags=flags):
                     path.write_text(original)
-                    self.assertEqual(self.run_cli("setup", "claude", *args, *flags), "conflict")
+                    self.assert_setup_conflict("setup", "claude", *args, *flags)
                     self.assertEqual(path.read_text(), original)
 
     def test_project_setup_refuses_external_config_directory(self):
@@ -187,9 +187,8 @@ class Setup(Sandbox):
         for original, flags in [("{}", []), (existing, ["--update"])]:
             with self.subTest(flags=flags):
                 path.write_text(original)
-                status = self.run_cli(*args, *flags)
+                self.assert_setup_conflict(*args, *flags)
                 self.assertEqual(path.read_text(), original)
-                self.assertEqual(status, "conflict")
 
     def test_external_project_config_links_are_preserved(self):
         target = self.root / "external.json"
@@ -205,9 +204,8 @@ class Setup(Sandbox):
                     target.write_text(original)
                     path.unlink(missing_ok=True)
                     path.symlink_to(target)
-                    status = self.run_cli("setup", product, "project", "--project", str(self.work), *flags)
+                    self.assert_setup_conflict("setup", product, "project", "--project", str(self.work), *flags)
                     self.assertTrue(path.is_symlink())
-                    self.assertEqual(status, "conflict")
                     self.assertEqual(path.readlink(), target)
                     self.assertEqual(target.read_text(), original)
                     path.unlink()
@@ -219,9 +217,8 @@ class Setup(Sandbox):
             "agentic-connector":{"command":["other"]}
         }}}'''
         path.write_text(original)
-        status = self.run_cli("setup", "opencode", "project", "--project", str(self.work),
-                              "--update")
-        self.assertEqual(status, "conflict")
+        self.assert_setup_conflict("setup", "opencode", "project", "--project", str(self.work),
+                                   "--update")
         self.assertEqual(path.read_text(), original)
 
     def test_add_to_user_jsonc_preserves_other_servers(self):
@@ -243,7 +240,7 @@ class Setup(Sandbox):
         }'''
         path.write_text(original)
         args = ["setup", "opencode", "project", "--project", str(self.work)]
-        self.assertEqual(self.run_cli(*args), "conflict")
+        self.assert_setup_conflict(*args)
         self.assertEqual(path.read_text(), original)
         self.assertEqual(self.run_cli(*args, "--update"), "updated")
         self.assertEqual(self.run_cli(*args), "unchanged")
@@ -269,7 +266,7 @@ class Setup(Sandbox):
         hidden.parent.mkdir()
         hidden.write_text('{"mcp":{"agentic-connector":{"type":"local","command":["old"]}}}')
         args = ["setup", "opencode", "project", "--project", str(self.work)]
-        self.assertEqual(self.run_cli(*args), "conflict")
+        self.assert_setup_conflict(*args)
         self.assertEqual(direct.read_text(), "{}")
         self.assertEqual(self.run_cli(*args, "--update"), "updated")
         self.assertEqual(self.run_cli(*args), "unchanged")
@@ -302,7 +299,7 @@ class Setup(Sandbox):
             data = json.loads(original)
             entries(data)["agentic-connector"] = {}
             path.write_text(json.dumps(data))
-            self.assertEqual(self.run_cli(*args), "conflict")
+            self.assert_setup_conflict(*args)
             self.assertEqual(json.loads(path.read_bytes()), data)
             self.assertEqual(self.run_cli(*args, "--update"), "updated")
             self.assertEqual(original, path.read_bytes())

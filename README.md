@@ -67,7 +67,7 @@ agentic-connector setup claude user --update
 agentic-connector setup opencode project --project "$PWD" --update
 ```
 
-Different settings produce `conflict` without the flag, `updated` with it, and `unchanged` on a repeat run. Restart each main agent. Existing registrations and consultation records stay in place.
+Different settings produce `conflict` without the flag, `updated` with it, and `unchanged` on a repeat run. `setup` exits with code 1 on `conflict`. Restart each main agent. Existing registrations and consultation records stay in place.
 
 Ask the main agent to call `consultations` with the original working directory as `cwd`, read the agent’s messages with `history`, then pass the ID and a new prompt to `delegate`. For `unknown` work, inspect the workspace before deciding whether to continue. `agentic-connector delete ID` removes only recovery metadata.
 

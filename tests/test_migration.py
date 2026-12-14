@@ -28,7 +28,7 @@ class Migration(Sandbox):
                 flags = ["--project", str(self.work)] if scope == "project" else []
                 args = ["setup", product, scope, *flags]
                 old = path.read_bytes()
-                self.assertEqual(self.run_cli(*args), "conflict")
+                self.assert_setup_conflict(*args)
                 self.assertEqual(old, path.read_bytes())
                 self.assertEqual(self.run_cli(*args, "--update"), "updated")
                 self.assertEqual(self.run_cli(*args), "unchanged")

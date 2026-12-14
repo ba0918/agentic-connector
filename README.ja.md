@@ -69,7 +69,7 @@ agentic-connector setup claude user --update
 agentic-connector setup opencode project --project "$PWD" --update
 ```
 
-既存の設定が異なると、更新指定なしでは `conflict`、更新すると `updated`、同じ設定を再登録すると `unchanged` が表示される。各メインを再起動する。委譲先の登録と相談記録はそのまま使える。
+既存の設定が異なると、更新指定なしでは `conflict`、更新すると `updated`、同じ設定を再登録すると `unchanged` が表示される。`setup` は `conflict` のとき終了コード1を返す。各メインを再起動する。委譲先の登録と相談記録はそのまま使える。
 
 元の作業場所を `cwd` に指定して `consultations` で ID を探す。`history` で委譲先の履歴を読み、`delegate` に同じ ID と次の指示を渡す。`unknown` の場合は作業場所を確認してから続行を判断する。`agentic-connector delete ID` は復旧記録だけを削除する。[相談の復旧](docs/spec/recovery.md)も参照。
 

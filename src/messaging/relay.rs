@@ -1,6 +1,7 @@
 use super::turn::{State, Turn};
-use super::{Value, json};
+use super::{Product, Value, config, json};
 use crate::activity::thread::Archive;
+use clap::ValueEnum;
 use std::{
     collections::{HashMap, HashSet},
     io::Write,
@@ -39,7 +40,6 @@ struct Challenge {
     since: Instant,
 }
 struct Peer {
-    binding: String,
     absent: HashMap<String, Instant>,
     key: Value,
     public: Value,
@@ -183,6 +183,13 @@ impl Hub {
         let result = if self.blocked.contains(&id) {
             error("disabled")
         } else if method == "join" && me.is_empty() {
+            let Ok(product) = Product::from_str(&c.product, false) else {
+                return;
+            };
+            if config::authenticate(product, params).is_err() {
+                self.send(id, error("invalid_screen"), r);
+                return;
+            }
             let result = self.join(id, params);
             if params["caller"] == true
                 && let Some(peer) = result["id"].as_str()
@@ -298,18 +305,11 @@ impl Hub {
         };
         let key = json!([c.product, args["service"], args["session"], args["cwd"]]);
         let proof = string(args, "proof");
-        let binding = string(args, "binding");
         let mut existing = self
             .peers
             .iter()
             .find(|(_, p)| p.key == key)
             .map(|(k, _)| k.clone());
-        if existing
-            .as_ref()
-            .is_some_and(|k| self.peers[k].binding != binding)
-        {
-            return error("invalid_screen");
-        }
         if args["caller"] == true && c.product == "opencode" {
             let Some(peer) = existing.filter(|k| self.peers[k].screen().is_some()) else {
                 return error("not_joined");
@@ -332,7 +332,6 @@ impl Hub {
         };
         let peer = existing.unwrap_or_else(new_id);
         let p = self.peers.entry(peer.clone()).or_insert_with(|| Peer {
-            binding: binding.into(),
             absent: HashMap::new(),
             key,
             public: json!({"id":peer,"product":c.product,"cwd":args["cwd"],"title":args["title"]}),

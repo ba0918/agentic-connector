@@ -13,7 +13,9 @@ export class Screen {
   constructor(product, view, adapter) {
     this.product = product;
     const binding = createHmac('sha256', readFileSync(new URL('./.binding', import.meta.url)))
-      .update(JSON.stringify([product, view.service, view.session, view.cwd])).digest('hex');
+      .update(
+        JSON.stringify([product, view.service, view.session, view.cwd, view.proof, !!view.caller]),
+      ).digest('hex');
     this.view = { ...view, binding };
     this.adapter = adapter;
     this.pending = new Map();

@@ -1,3 +1,4 @@
+import hmac
 import json
 import subprocess
 from pathlib import Path
@@ -75,11 +76,19 @@ class Messaging(Sandbox):
         self.addCleanup(proc.stdin.close)
         return Screen(proc)
 
+    def signed(self, name, path=None, proof=None):
+        config = json.loads((self.root / ".config/opencode/opencode.json").read_text())
+        key = (Path(config["plugins"][0]) / ".binding").read_bytes()
+        cwd = str(path or self.work)
+        data = ["opencode", "test", name, cwd, proof, proof is None]
+        payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+        return dict(service="test", session=name, cwd=cwd, title="same", proof=proof,
+                    caller=proof is None, binding=hmac.digest(key, payload, "sha256").hex())
+
     def screen(self, name, path=None, proof=None):
         s = self.channel()
         s.proof = proof or f"screen-{s.proc.pid}"
-        s.id = s.call("join", service="test", session=name, cwd=str(path or self.work),
-                      title="same", proof=s.proof, binding="private-"+name)["id"]
+        s.id = s.call("join", **self.signed(name, path, s.proof))["id"]
         return s
 
     def test_public_identifiers_do_not_authorize_view_or_tool(self):
@@ -91,11 +100,18 @@ class Messaging(Sandbox):
             self.assertIn("error", result)
             self.assertIn("error", other.call("peers"))
 
+    def test_first_view_requires_product_signature(self):
+        for binding in ("", "a" * 64):
+            with self.subTest(unsigned=not binding):
+                s = self.channel()
+                self.assertIn("error", s.call("join", service="test", session="fake",
+                                             cwd=str(self.work), proof="new", binding=binding))
+                self.assertIn("error", s.call("peers"))
+
     def test_server_tool_requires_live_ui_confirmation(self):
         a = self.screen("a")
         caller = self.channel()
-        caller.write(method="join", params=dict(service="test", session="a", cwd=str(self.work),
-                                                caller=True, binding="private-a"))
+        caller.write(method="join", params=self.signed("a"))
         from select import select
         readable, _, _ = select([a.proc.stdout, caller.proc.stdout], [], [], 3)
         self.assertEqual(readable, [a.proc.stdout])

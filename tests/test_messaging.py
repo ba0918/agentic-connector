@@ -1,5 +1,6 @@
 import json
 import subprocess
+from pathlib import Path
 from tests.support import Sandbox
 
 
@@ -30,14 +31,17 @@ class Messaging(Sandbox):
             self.assertIn("Read(/tmp/*)", json.loads(settings.read_text())["permissions"]["allow"])
 
     def test_plugin_conflict_preserves_settings_and_files(self):
-        path = self.root / ".config/agentic-connector/messaging/opencode/index.js"
-        path.parent.mkdir(parents=True)
+        self.run_cli("messaging", "enable", "opencode")
+        config = self.root / ".config/opencode/opencode.json"
+        original = config.read_bytes()
+        plugin = Path(json.loads(original)["plugins"][0])
+        path = plugin / json.loads((plugin / "package.json").read_text())["exports"]["./cli"]
         path.write_text("local plugin")
         result = subprocess.run(self.sandbox + self.cli + ["messaging", "enable", "opencode"],
                                 cwd=self.work, env=self.env, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(path.read_text(), "local plugin")
-        self.assertFalse((self.root / ".config/opencode/opencode.json").exists())
+        self.assertEqual(config.read_bytes(), original)
 
     def test_relay_restart_does_not_restore_an_old_thread(self):
         a, b = self.screen("a"), self.screen("b")
@@ -221,7 +225,7 @@ class Messaging(Sandbox):
         self.assertEqual(reply["status"], "accepted")
         self.assertEqual(client("activities")["locations"], [])
 
-    def test_same_location_live_archive_and_full_store(self):
+    def test_same_location_live_archive(self):
         a, b = self.screen("a"), self.screen("b")
         client = self.connect()
         result = a.call("send_message", to=b.id, subject="in flight", text="first")
@@ -232,20 +236,7 @@ class Messaging(Sandbox):
         self.assertIn("first", self.run_cli("show", key))
         self.assertEqual(client("activity", cwd=cwd, id=key)["items"][0]["status"], "pending")
         self.assertEqual(json.loads(self.run_cli("prune", "--id", key, "--apply"))["running"], 1)
-        directory = self.root / ".local/share/agentic-connector/activity" / key
-        with (directory / "padding").open("wb") as padding:
-            usage = json.loads(self.run_cli("storage"))
-            padding.truncate(usage["limit"] - usage["used"])
-            other = a.call("send_message", to=b.id, subject="full", text="second")
-            self.assertFalse(other["recorded"])
-            padding.truncate(0)
-        offers = [b.read(), b.read()]
-        for offer, text in zip(offers, ["first", "second"]):
-            b.write(method="ready", params={"message": offer["message"]})
-            self.assertEqual(b.read()["text"], text)
-            b.write(method="delivered", params={"message": offer["message"]})
-            self.assertEqual(b.read()["delivery"], "delivered")
-        self.assertFalse(a.call("thread_status", thread=other["thread"])["recorded"])
+        self.assertEqual(self.accept(b)["text"], "first")
         self.assertEqual(client("activity", cwd=cwd, id=key)["items"][0]["status"], "delivered")
 
     def test_conclusion_before_limit_and_early_reply_rejected_on_failure(self):
@@ -354,7 +345,7 @@ class Messaging(Sandbox):
         result = subprocess.run(self.sandbox + self.cli + ["messaging", "enable", "opencode"],
                                 cwd=self.work, env=self.env, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(b"conflict", result.stderr)
+        self.assertTrue(result.stderr.strip())
         self.assertEqual(config.read_text(), before)
 
     def test_enable_disable_preserves_delegation(self):

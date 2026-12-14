@@ -8,6 +8,12 @@
 
 ### Fixed
 
+- Reject new permission requests during cancellation and isolate duplicate in-flight MCP request IDs. Shut down ACP wrappers and their process group together.
+- Keep idle tracking responsive during streamed answers by limiting repeated recovery writes. Bound the memory used to recognize replayed progress events.
+- Preserve existing settings permissions, refuse to replace symlinks and avoid leaving setup lock files in project directories.
+- Keep activity listings usable during pruning, reduce idle watch scans and preserve indentation in terminal output.
+- Continue restoring messaging settings after a rollback error, report unavailable resume targets consistently and pass reply choices to DSH.
+- Fall back to legacy model switching on resume when the ACP model option ID is empty.
 - `serve` gives pending registrations and queued responses a bounded interval to finish after stdin closes, while still cancelling delegated work immediately.
 - OpenCode messaging now supports separate `opencode.json` and `opencode.jsonc` settings.
 

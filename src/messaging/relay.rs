@@ -30,6 +30,13 @@ struct Client {
     proof: String,
     caller: bool,
 }
+struct Challenge {
+    caller: usize,
+    peer: String,
+    screens: HashSet<usize>,
+    request: Value,
+    since: Instant,
+}
 struct Peer {
     binding: String,
     absent: HashMap<String, Instant>,
@@ -80,6 +87,7 @@ impl Peer {
 
 #[derive(Default)]
 pub(super) struct Hub {
+    challenges: HashMap<String, Challenge>,
     clients: HashMap<usize, Client>,
     peers: HashMap<String, Peer>,
     blocked: HashSet<usize>,
@@ -156,10 +164,44 @@ impl Hub {
         let me = c.peer.clone();
         let params = &r["params"];
         let method = string(r, "method");
+        if method == "verified" && !c.caller {
+            self.verified(id, string(params, "challenge"), params["active"] == true);
+            return;
+        }
+        if self.challenges.values().any(|check| check.caller == id) {
+            self.send(id, error("not_joined"), r);
+            return;
+        }
         let result = if self.blocked.contains(&id) {
             error("disabled")
         } else if method == "join" && me.is_empty() {
-            self.join(id, params)
+            let result = self.join(id, params);
+            if params["caller"] == true
+                && let Some(peer) = result["id"].as_str()
+            {
+                let challenge = new_id();
+                let screens: HashSet<_> =
+                    self.peers[peer].views.values().flatten().copied().collect();
+                for screen in &screens {
+                    self.send(
+                        *screen,
+                        json!({"event":"verify","challenge":challenge,"to":peer}),
+                        &Value::Null,
+                    );
+                }
+                self.challenges.insert(
+                    challenge,
+                    Challenge {
+                        caller: id,
+                        peer: peer.to_owned(),
+                        screens,
+                        request: r.clone(),
+                        since: Instant::now(),
+                    },
+                );
+                return;
+            }
+            result
         } else if !self.peers.get(&me).is_some_and(|p| p.screen().is_some()) {
             error("not_joined")
         } else if method == "leave" {
@@ -188,6 +230,28 @@ impl Hub {
             return;
         };
         self.send(id, result, r);
+    }
+    fn verified(&mut self, id: usize, key: &str, active: bool) {
+        let Some(check) = self.challenges.get_mut(key) else {
+            return;
+        };
+        if !check.screens.remove(&id) {
+            return;
+        }
+        let valid = active && self.clients.get(&id).is_some_and(|c| c.peer == check.peer);
+        if !valid && !check.screens.is_empty() {
+            return;
+        }
+        let Some(check) = self.challenges.remove(key) else {
+            return;
+        };
+        if valid && let Some(c) = self.clients.get_mut(&check.caller) {
+            c.peer = check.peer.clone();
+            c.caller = true;
+            self.send(check.caller, json!({"id":check.peer}), &check.request);
+        } else {
+            self.send(check.caller, error("not_joined"), &check.request);
+        }
     }
     fn join(&mut self, id: usize, args: &Value) -> Value {
         if ["service", "session", "cwd", "binding"]
@@ -218,11 +282,6 @@ impl Hub {
             let Some(peer) = existing.filter(|k| self.peers[k].screen().is_some()) else {
                 return error("not_joined");
             };
-            let Some(c) = self.clients.get_mut(&id) else {
-                return error("disconnected");
-            };
-            c.peer = peer.clone();
-            c.caller = true;
             return json!({"id":peer});
         }
         if proof.is_empty() {
@@ -267,6 +326,15 @@ impl Hub {
         json!({"id":peer,"threads":threads})
     }
     fn leave(&mut self, id: usize, explicit: bool) {
+        self.challenges.retain(|_, check| check.caller != id);
+        let outstanding: Vec<_> = self
+            .challenges
+            .iter()
+            .filter_map(|(k, c)| c.screens.contains(&id).then_some(k.clone()))
+            .collect();
+        for key in outstanding {
+            self.verified(id, &key, false);
+        }
         let Some(c) = self.clients.get_mut(&id) else {
             return;
         };
@@ -315,6 +383,18 @@ impl Hub {
         self.expire_at(Instant::now());
     }
     fn expire_at(&mut self, now: Instant) {
+        let expired: Vec<_> = self
+            .challenges
+            .iter()
+            .filter_map(|(k, c)| {
+                (now.duration_since(c.since) >= Duration::from_secs(5)).then_some(k.clone())
+            })
+            .collect();
+        for key in expired {
+            if let Some(c) = self.challenges.remove(&key) {
+                self.send(c.caller, error("not_joined"), &c.request);
+            }
+        }
         let mut changed = vec![];
         for (key, p) in &mut self.peers {
             p.absent.retain(|proof, since| {

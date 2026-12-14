@@ -84,6 +84,19 @@ class Messaging(Sandbox):
             self.assertIn("error", result)
             self.assertIn("error", other.call("peers"))
 
+    def test_server_tool_requires_live_ui_confirmation(self):
+        a = self.screen("a")
+        caller = self.channel()
+        caller.write(method="join", params=dict(service="test", session="a", cwd=str(self.work),
+                                                caller=True, binding="private-a"))
+        from select import select
+        readable, _, _ = select([a.proc.stdout, caller.proc.stdout], [], [], 3)
+        self.assertEqual(readable, [a.proc.stdout])
+        check = a.read()
+        a.write(method="verified", params={"challenge": check["challenge"], "active": False})
+        self.assertIn("error", caller.read())
+        self.assertIn("error", caller.call("peers"))
+
     def test_rejoining_after_replacement_cannot_restore_old_thread(self):
         a, b = self.screen("a"), self.screen("b")
         thread = a.call("send_message", to=b.id, subject="s", text="x")["thread"]

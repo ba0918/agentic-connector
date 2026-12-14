@@ -91,6 +91,15 @@ export class Screen {
   async receive(event) {
     const { message, thread } = event;
     if (event.event === 'disabled') return this.close();
+    if (event.event === 'verify') {
+      const proc = this.proc;
+      const active = event.to === this.id &&
+        await Promise.resolve().then(() => this.adapter.check()).catch(() => false);
+      if (proc === this.proc && !this.closed) {
+        this.write('verified', { challenge: event.challenge, active: !!active });
+      }
+      return;
+    }
     if (event.event === 'tracking') return this.threads.add(thread);
     if (event.event === 'notice') {
       if (event.state === 'closed') this.threads.delete(thread);

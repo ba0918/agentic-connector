@@ -30,7 +30,9 @@ async function setup(api) {
     return;
   }
   const instance = service((await api.client.server.info()).pid);
+  const { createRoot, createComputed } = await import('solid-js');
   const screens = new Map();
+  const openings = new Map();
   const visible = () => {
     const current = api.ui.router.current();
     return new Set(
@@ -40,13 +42,15 @@ async function setup(api) {
       ].filter(Boolean),
     );
   };
-  let active = true, running = false;
+  let active = true;
   function remove(id) {
     screens.get(id)?.close();
     screens.delete(id);
+    openings.delete(id);
   }
-  async function update(id) {
+  async function update(id, opening) {
     const session = await api.client.session.get({ sessionID: id });
+    if (openings.get(id) !== opening) return;
     if (!active || !visible().has(id) || session.parentID) return remove(id);
     const cwd = session.location.directory;
     const undo = !!session.revert;
@@ -58,20 +62,29 @@ async function setup(api) {
       }
       return;
     }
-    remove(id);
+    if (old || (opening.cwd && opening.cwd !== cwd)) {
+      remove(id);
+      openings.set(id, opening = { proof: randomUUID() });
+    }
+    opening.cwd = cwd;
     const screen = new Screen('opencode', {
       service: instance,
       session: id,
       cwd,
       title: session.title || id,
-      proof: randomUUID(),
+      proof: opening.proof,
       undo,
     }, {
+      current() {
+        const row = api.data.session.get(id);
+        return screens.get(id) === screen && visible().has(id) &&
+          (!row || (!row.parentID && row.location.directory === cwd)) &&
+          (row?.revert ? 'undo' : true);
+      },
       async check() {
         const current = await api.client.session.get({ sessionID: id });
-        return screens.get(id) === screen && visible().has(id) &&
-          current.location.directory === cwd && !current.parentID &&
-          (current.revert ? 'undo' : true);
+        return current.id === id && current.location.directory === cwd && !current.parentID &&
+          this.current() && (current.revert ? 'undo' : true);
       },
       async deliver(text) {
         const accepted = await api.client.session.synthetic({
@@ -88,21 +101,39 @@ async function setup(api) {
     });
     screens.set(id, screen);
   }
-  async function sync() {
-    if (running || !active) return;
-    running = true;
-    try {
-      const ids = visible();
-      for (const id of screens.keys()) if (!ids.has(id)) remove(id);
-      await Promise.all([...ids].map((id) => update(id).catch(() => remove(id))));
-    } finally {
-      running = false;
+  function sync() {
+    if (!active) return;
+    const ids = visible();
+    for (const id of openings.keys()) if (!ids.has(id)) remove(id);
+    for (const id of ids) {
+      const row = api.data.session.get(id);
+      if (row?.parentID) {
+        remove(id);
+        continue;
+      }
+      if (
+        openings.get(id)?.cwd && row?.location?.directory &&
+        row.location.directory !== openings.get(id).cwd
+      ) remove(id);
+      if (!openings.has(id)) openings.set(id, { proof: randomUUID() });
+      const opening = openings.get(id);
+      if (opening.running) continue;
+      opening.running = true;
+      update(id, opening).catch(() => {
+        if (openings.get(id) !== opening) return;
+        screens.get(id)?.close(false);
+        screens.delete(id);
+      }).finally(() => opening.running = false);
     }
   }
+  const dispose = createRoot((dispose) => {
+    createComputed(sync);
+    return dispose;
+  });
   const timer = setInterval(sync, 250);
-  sync();
   const stop = () => {
     active = false;
+    dispose();
     clearInterval(timer);
     for (const id of screens.keys()) remove(id);
   };

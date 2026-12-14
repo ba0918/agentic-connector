@@ -2,6 +2,13 @@ use super::*;
 
 impl Hub {
     pub(super) fn store_thread(&mut self, mut t: Thread) {
+        if t.pending.is_some() || t.continuation.is_some() {
+            if !self.awaiting.contains_key(&t.last) {
+                self.awaiting.insert(t.last.clone(), t.id.clone());
+            }
+        } else {
+            self.awaiting.remove(&t.last);
+        }
         if t.turn.state == State::Closed {
             t.subject = String::new();
             t.originals = None;
@@ -291,11 +298,13 @@ impl Hub {
     }
     pub(super) fn confirm(&mut self, id: usize, r: &Value) {
         let args = &r["params"];
-        let key = self.threads.iter().find_map(|(k, t)| {
-            (t.last == args["message"] && t.pending.as_ref().is_some_and(|p| p.screen == id))
-                .then_some(k.clone())
+        let message = string(args, "message");
+        let key = self.awaiting.get(message).filter(|key| {
+            self.threads.get(*key).is_some_and(|thread| {
+                thread.last == message && thread.pending.as_ref().is_some_and(|p| p.screen == id)
+            })
         });
-        let Some(mut t) = key.and_then(|k| self.threads.remove(&k)) else {
+        let Some(mut t) = key.and_then(|key| self.threads.remove(key)) else {
             self.send(id, error("stale_delivery"), r);
             return;
         };

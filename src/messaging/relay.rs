@@ -119,6 +119,9 @@ pub(super) struct Hub {
     clients: HashMap<usize, Client>,
     peers: HashMap<String, Peer>,
     blocked: HashSet<usize>,
+    // Only deliveries and resume notifications await an acknowledgement.
+    // Both are tied to the thread's last message until it is settled.
+    awaiting: HashMap<String, String>,
     threads: HashMap<String, Thread>,
     closed: HashMap<String, Thread>,
 }
@@ -483,6 +486,7 @@ impl Hub {
             }
             self.peers.clear();
             self.threads.clear();
+            self.awaiting.clear();
             self.closed.clear();
         }
         drop(departing);
@@ -521,9 +525,10 @@ impl Hub {
             self.depart(&key, usize::MAX, last, Departure::Invalidated);
         }
         let unconfirmed: Vec<_> = self
-            .threads
-            .iter()
-            .filter_map(|(k, t)| {
+            .awaiting
+            .values()
+            .filter_map(|k| {
+                let t = self.threads.get(k)?;
                 (t.pending
                     .as_ref()
                     .is_some_and(|p| now.duration_since(p.since) >= Duration::from_secs(300))

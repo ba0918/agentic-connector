@@ -433,6 +433,17 @@ class Messaging(Sandbox):
         self.assertIn("error", b.read())
         self.assertEqual(self.accept(a)["text"], "first")
 
+    def test_concurrent_deliveries_require_the_right_screen_and_message(self):
+        a, b, c = self.screen("a"), self.screen("b"), self.screen("c")
+        first = a.call("send_message", to=b.id, subject="s", text="first")
+        second = a.call("send_message", to=c.id, subject="s", text="second")
+        self.assertEqual(c.read()["message"], second["message"])
+        self.assertIn("error", c.call("ready", message=first["message"]))
+        self.assertEqual(c.call("ready", message=second["message"])["text"], "second")
+        self.assertEqual(c.call("delivered", message=second["message"])["delivery"], "delivered")
+        self.assertIn("error", c.call("delivered", message=second["message"]))
+        self.assertEqual(self.accept(b)["text"], "first")
+
     def test_pre_handoff_close_cancels_offer(self):
         a, b = self.screen("a"), self.screen("b")
         result = a.call("send_message", to=b.id, subject="s", text="x")

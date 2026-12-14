@@ -90,13 +90,13 @@ fn array(text: &mut String, keys: &[&str], item: &Value, install: bool) -> Resul
         use jsonc_parser::common::Ranged;
         let range = node.range();
         let raw = &text[range.start..range.end];
+        let collect = jsonc_parser::CollectOptions {
+            comments: jsonc_parser::CommentCollectionStrategy::Separate,
+            tokens: false,
+        };
+        let parsed = jsonc_parser::parse_to_ast(raw, &collect, &Default::default())?;
         ensure!(
-            raw.matches("//").count()
-                == list
-                    .iter()
-                    .map(|v| v.to_string().matches("//").count())
-                    .sum::<usize>()
-                && !raw.contains("/*"),
+            parsed.comments.is_none_or(|comments| comments.is_empty()),
             "conflict: annotated array"
         );
         setup::edit(text, keys, &json!(kept))?;
@@ -284,9 +284,9 @@ pub fn set(product: Product, install: bool) -> Result<()> {
         .collect::<std::io::Result<Vec<_>>>()?;
     let mut edits = vec![];
     for path in paths {
-        let old = read(&path)?;
-        let (new, found) =
-            change(product, &path, &old, install).context("messaging settings conflict")?;
+        let old = snapshot(&path)?;
+        let (new, found) = change(product, &path, old.as_deref().unwrap_or_default(), install)
+            .context("messaging settings conflict")?;
         if found != install {
             edits.push((path, old, new));
         }
@@ -294,15 +294,57 @@ pub fn set(product: Product, install: bool) -> Result<()> {
     if install {
         install_files(product)?;
     }
+    apply(&edits)
+}
+
+fn snapshot(path: &Path) -> Result<Option<String>> {
+    ensure!(!path.is_symlink(), "conflict");
+    match fs::read_to_string(path) {
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+fn apply(edits: &[(PathBuf, Option<String>, String)]) -> Result<()> {
     for (i, (path, old, new)) in edits.iter().enumerate() {
-        if read(path)? != *old || storage::replace(path, new).is_err() {
-            for (p, previous, written) in &edits[..i] {
-                if read(p)? == *written {
-                    storage::replace(p, previous)?;
+        let unchanged = snapshot(path).is_ok_and(|current| current == *old);
+        if !unchanged || storage::replace_exact(path, new).is_err() {
+            for (p, previous, written) in edits[..i + usize::from(unchanged)].iter().rev() {
+                if snapshot(p).is_ok_and(|s| s.as_ref() == Some(written)) {
+                    if let Some(text) = previous {
+                        storage::replace_exact(p, text)?;
+                    } else {
+                        fs::remove_file(p)?;
+                    }
                 }
             }
             anyhow::bail!("messaging settings conflict");
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn concurrent_settings_change_restores_original_files() -> Result<()> {
+        for original in [Some("{ }\n\n"), None] {
+            let dir = tempfile::tempdir()?;
+            let first = dir.path().join(".claude.json");
+            let second = dir.path().join("settings.json");
+            if let Some(text) = original {
+                fs::write(&first, text)?;
+            }
+            fs::write(&second, "{\"changed\":true}")?;
+            let edits = [
+                (first.clone(), original.map(String::from), "{}".into()),
+                (second.clone(), Some("{}".into()), "{ }".into()),
+            ];
+            assert!(apply(&edits).is_err());
+            assert_eq!(fs::read_to_string(first).ok().as_deref(), original);
+            assert_eq!(fs::read_to_string(second)?, "{\"changed\":true}");
+        }
+        Ok(())
+    }
 }

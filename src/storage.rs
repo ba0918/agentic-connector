@@ -201,9 +201,16 @@ impl Drop for RecordLock<'_> {
 }
 
 pub fn replace(path: &Path, text: &str) -> io::Result<()> {
+    replace_exact(
+        path,
+        &format!("{}\n", text.strip_suffix('\n').unwrap_or(text)),
+    )
+}
+
+pub(crate) fn replace_exact(path: &Path, text: &str) -> io::Result<()> {
     let parent = path.parent().unwrap_or(Path::new("."));
     let mut temp = NamedTempFile::new_in(parent)?;
-    writeln!(temp, "{}", text.strip_suffix('\n').unwrap_or(text))?;
+    temp.write_all(text.as_bytes())?;
     temp.as_file().sync_all()?;
     temp.persist(path)?;
     File::open(parent)?.sync_all()

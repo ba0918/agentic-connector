@@ -19,6 +19,16 @@ class Screen:
 
 
 class Messaging(Sandbox):
+    def test_preserve_claude_permission_globs(self):
+        settings = self.root / ".claude/settings.json"
+        settings.parent.mkdir()
+        settings.write_text('{"permissions":{"allow":["Read(/tmp/*)"]}}')
+        for action in ("enable", "disable"):
+            self.run_cli("messaging", action, "claude")
+            self.assertEqual(json.loads(self.run_cli("messaging", "status"))["claude"]["enabled"],
+                             action == "enable")
+            self.assertIn("Read(/tmp/*)", json.loads(settings.read_text())["permissions"]["allow"])
+
     def test_plugin_conflict_preserves_settings_and_files(self):
         path = self.root / ".config/agentic-connector/messaging/opencode/index.js"
         path.parent.mkdir(parents=True)

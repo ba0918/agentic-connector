@@ -39,6 +39,23 @@ agentic-connector setup dsh user       # DeepSeek Harness
 
 プロジェクトだけに接続する場合は `agentic-connector setup claude project --project "$PWD"` を使う。OpenCode は `claude` を `opencode` に置き換える。Antigravity CLI と DeepSeek Harness はユーザー全体のみ対応する。DSH は全プロファイルで `$DSH_HOME/cordis.patch.yml`（既定は `~/.dsh/cordis.patch.yml`）を読み込む。
 
+## 開いている別のメインに相談する
+
+同じPC・同じOSユーザーで開いている会話同士で提案を送受信できる。`messaging` コマンドを含むビルドを使う。`setup` だけでは参加しない。使う製品ごとに連携を有効にし、通常どおり再起動する。Claude Code では `PATH` に `node` が必要になる。
+
+```bash
+agentic-connector messaging enable claude    # Claude Code 対話 CLI
+agentic-connector messaging enable opencode  # OpenCode V2 TUI
+agentic-connector messaging enable dsh       # DeepSeek Harness Web
+agentic-connector messaging status
+```
+
+`status` は製品別の設定状態と参加数を表示する。後述のスキル導入コマンドで [agentic-message](.agents/skills/agentic-message/SKILL.md) を導入し、「設計の会話にこの提案を送って」と頼む。メインは `peers` で開いている会話を探し、同名の候補があれば本人に選択を求める。返信は元の会話に届く。相手からの連絡は本人の編集許可にはならない。
+
+一時切断からの復帰後や質問・回答が合計8件に達したときは、どちらかのメインに続行を指示する。製品の全参加を終了して連携を外すには `agentic-connector messaging disable opencode` を使う。製品名は `claude` または `dsh` に置き換えられる。
+
+**閲覧記録の共有範囲**：容量制限のある閲覧記録に、両方の作業場所から参照できるスレッドを1件保存する。同じOSユーザーと保存先を使う別のMCP接続からも読める。どちらかで削除すると両方から消える。
+
 ## 更新と再開
 
 バージョンを固定した場合は、新しいバージョンを指定して `mise use -g` を再実行する。`@latest` の場合は `mise upgrade github:ba0918/agentic-connector` を実行する。ソースから導入した場合は新版のソースで再インストールする。
@@ -118,7 +135,7 @@ apm install -g ba0918/agentic-connector
 導入先のプロジェクトで実行する。
 
 ```bash
-npx skills add ba0918/agentic-connector --skill agentic-connector agentic-discussion
+npx skills add ba0918/agentic-connector --skill agentic-connector agentic-discussion agentic-message
 ```
 
 ### スキルを読み込む条件

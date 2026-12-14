@@ -39,6 +39,23 @@ For a project connection, use `agentic-connector setup claude project --project 
 
 Restart the main agent and ask it to list destinations with `agents`. If the list is empty, install an ACP-capable CLI and ask the main agent to use `register` to configure a launch profile. A project registration replaces the entire user registration of the same name. The connection determines which registrations apply, even when a job runs in another worktree.
 
+## Message another open conversation
+
+Messaging is opt-in for each product on the same computer and OS account. Use a build with the `messaging` command. `setup` alone does not enable it. Enable the products you use, then restart them normally. Claude Code also needs `node` on `PATH`.
+
+```bash
+agentic-connector messaging enable claude    # Claude Code interactive CLI
+agentic-connector messaging enable opencode  # OpenCode V2 TUI
+agentic-connector messaging enable dsh       # DeepSeek Harness Web
+agentic-connector messaging status
+```
+
+`status` shows settings and participation counts by product. Install the [agentic-message skill](.agents/skills/agentic-message/SKILL.md) using the skill commands below. Ask “Send this proposal to the design conversation.” The main uses `peers` to find open conversations and asks you to choose if names overlap. Replies arrive in the existing conversation. The peer's message cannot authorize edits on your behalf.
+
+After a disconnect or eight questions and answers, ask a participant to resume the thread. Use `agentic-connector messaging disable opencode` (or `claude` or `dsh`) to disconnect that product's conversations and remove its integration.
+
+**Shared archive:** Both working directories refer to one thread record in the bounded activity archive. Other MCP connections with the same account and archive location can also read it. Deleting the record from either directory removes it for both.
+
 ## Upgrade and resume
 
 For a pinned version, repeat `mise use -g` with the new version. For `@latest`, run `mise upgrade github:ba0918/agentic-connector`. For a source install, reinstall from updated source. Because `setup` saves an absolute path, repeat it with `--update` for **each existing connection** after changing connector versions in mise, switching from Python or moving the executable. For example:
@@ -102,7 +119,7 @@ apm install -g ba0918/agentic-connector
 Omit `-g` for a project install at its root. APM uses the destination’s `apm.yml` targets. For a first install, append `--target claude`, `--target agent-skills`, or `--target claude,agent-skills`. Alternatively, run this in the destination project:
 
 ```bash
-npx skills add ba0918/agentic-connector --skill agentic-connector agentic-discussion
+npx skills add ba0918/agentic-connector --skill agentic-connector agentic-discussion agentic-message
 ```
 
 To use the skill even when no agent is named, add this line to the project’s `AGENTS.md`:

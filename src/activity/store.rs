@@ -122,10 +122,13 @@ impl View {
         if !running
             && meta["thread"].is_string()
             && let Some(last) = meta["jobs"].as_array_mut().and_then(|jobs| jobs.last_mut())
-            && last["status"] == "pending"
         {
-            last["status"] = json!("unknown");
-            meta["state"] = json!("closed");
+            if last["status"] == "pending" {
+                last["status"] = json!("unknown");
+                meta["state"] = json!("closed");
+            } else if !live && last["status"] == "missing" && last["delivery"].is_null() {
+                last["delivery"] = json!("unknown");
+            }
         }
         Ok((
             Entry {

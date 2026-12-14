@@ -24,6 +24,13 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
 });
 mod operations;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Departure {
+    Leave,
+    Disconnect,
+    Invalidated,
+}
+
 struct Client {
     out: UnixStream,
     product: String,
@@ -158,7 +165,7 @@ impl Hub {
                         .collect();
                     for key in lost {
                         self.peers.remove(&key);
-                        self.depart(&key, usize::MAX, true, true);
+                        self.depart(&key, usize::MAX, true, Departure::Invalidated);
                     }
                 }
                 let mut counts = json!({});
@@ -351,7 +358,7 @@ impl Hub {
             && !self.peers[old].views.contains_key(proof)
         {
             self.peers.remove(old);
-            self.depart(old, usize::MAX, true, true);
+            self.depart(old, usize::MAX, true, Departure::Invalidated);
             existing = None;
         }
         let Some(c) = self.clients.get_mut(&id) else {
@@ -409,7 +416,7 @@ impl Hub {
         if last {
             self.peers.remove(&peer);
         }
-        self.depart(&peer, usize::MAX, last, true);
+        self.depart(&peer, usize::MAX, last, Departure::Leave);
     }
     fn leave(&mut self, id: usize, explicit: bool) {
         self.challenges.retain(|_, check| check.caller != id);
@@ -446,7 +453,12 @@ impl Hub {
                 p.lost = Some(Instant::now());
             }
         }
-        self.depart(&me, id, last, explicit);
+        let cause = if explicit {
+            Departure::Leave
+        } else {
+            Departure::Disconnect
+        };
+        self.depart(&me, id, last, cause);
     }
     pub fn remove(&mut self, id: usize) {
         self.leave(id, false);
@@ -494,7 +506,7 @@ impl Hub {
             });
         }
         for key in changed {
-            self.depart(&key, usize::MAX, false, false);
+            self.depart(&key, usize::MAX, false, Departure::Invalidated);
         }
         let unconfirmed: Vec<_> = self
             .threads
@@ -526,7 +538,7 @@ impl Hub {
             .collect();
         for me in expired {
             self.peers.remove(&me);
-            self.depart(&me, usize::MAX, true, true);
+            self.depart(&me, usize::MAX, true, Departure::Invalidated);
         }
     }
 }
@@ -540,16 +552,33 @@ mod tests {
         let mut hub = Hub::default();
         let (socket, _reader) = UnixStream::pair()?;
         hub.add(0, socket.try_clone()?);
+        hub.input(0, &json!({"product":"dsh"}));
         hub.add(1, socket.try_clone()?);
         hub.input(1, &json!({"product":"dsh"}));
         let view =
             json!({"session":"a","service":"web","proof":"old","cwd":"/work","binding":"private"});
         let before = hub.join(1, &view);
+        let other = hub.join(0, &json!({"session":"b","service":"web","proof":"other","cwd":"/work","binding":"private"}));
+        hub.store_thread(Thread {
+            id: "discussion".into(),
+            parties: [string(&before, "id").into(), string(&other, "id").into()],
+            subject: "topic".into(),
+            turn: Turn::default(),
+            last: "proposal".into(),
+            delivery: "delivered",
+            reason: "",
+            archive: None,
+            originals: None,
+            pending: None,
+            continuation: None,
+        });
         hub.remove(1);
         let lost = hub.peers[string(&before, "id")].lost.expect("disconnected");
         hub.expire_at(lost + Duration::from_secs(299));
-        assert_eq!(hub.peers.len(), 1);
+        assert!(hub.peers.contains_key(string(&before, "id")));
         hub.expire_at(lost + Duration::from_secs(300));
+        let status = hub.closed["discussion"].status();
+        assert_eq!(status["reason"], "disconnected");
         hub.add(2, socket);
         hub.input(2, &json!({"product":"dsh"}));
         assert_ne!(hub.join(2, &view)["id"], before["id"]);

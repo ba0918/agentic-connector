@@ -367,7 +367,7 @@ impl Hub {
         t.record();
         self.notify(t);
     }
-    pub(super) fn depart(&mut self, me: &str, id: usize, last: bool, explicit: bool) {
+    pub(super) fn depart(&mut self, me: &str, id: usize, last: bool, cause: Departure) {
         let keys: Vec<_> = self
             .threads
             .iter()
@@ -405,7 +405,7 @@ impl Hub {
                     &Value::Null,
                 );
             } else if lost_original
-                || (last && explicit)
+                || (last && cause != Departure::Disconnect)
                 || t.pending.is_some()
                 || t.continuation
                     .as_ref()
@@ -413,7 +413,7 @@ impl Hub {
             {
                 self.close(
                     &mut t,
-                    if explicit && id != usize::MAX {
+                    if cause == Departure::Leave {
                         "left"
                     } else {
                         "disconnected"

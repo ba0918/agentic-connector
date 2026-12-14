@@ -82,9 +82,9 @@ class Messaging(Sandbox):
         self.assertIn("error", back.call("thread_status", thread=result["thread"]))
         self.assertIn("error", back.call("send_message", to=b.id, subject="s", text="x"))
 
-    def channel(self):
-        self.run_cli("messaging", "enable", "opencode")
-        proc = subprocess.Popen(self.sandbox + self.cli + ["messaging", "connect", "opencode"],
+    def channel(self, product="opencode"):
+        self.run_cli("messaging", "enable", product)
+        proc = subprocess.Popen(self.sandbox + self.cli + ["messaging", "connect", product],
                                 cwd=self.work, env=self.env, text=True, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE)
         self.addCleanup(proc.stdout.close)
@@ -92,11 +92,11 @@ class Messaging(Sandbox):
         self.addCleanup(proc.stdin.close)
         return Screen(proc)
 
-    def signed(self, name, path=None, proof=None):
-        config = json.loads((self.root / ".config/opencode/opencode.json").read_text())
-        key = (Path(config["plugins"][0]) / ".binding").read_bytes()
+    def signed(self, name, path=None, proof=None, product="opencode"):
+        config = Path(self.env.get("XDG_CONFIG_HOME", self.root / ".config"))
+        key = (config / "agentic-connector/messaging" / product / ".binding").read_bytes()
         cwd = str(path or self.work)
-        data = ["opencode", "test", name, cwd, proof, proof is None]
+        data = [product, "test", name, cwd, proof, proof is None]
         payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
         return dict(service="test", session=name, cwd=cwd, title="same", proof=proof,
                     caller=proof is None, binding=hmac.digest(key, payload, "sha256").hex())
@@ -106,6 +106,19 @@ class Messaging(Sandbox):
         s.proof = proof or f"screen-{s.proc.pid}"
         s.id = s.call("join", **self.signed(name, path, s.proof))["id"]
         return s
+
+    def test_dsh_leave_after_stream_disconnect(self):
+        a = self.screen("a")
+        b = self.channel("dsh")
+        view = self.signed("web", proof="tab", product="dsh")
+        peer = b.call("join", **view)["id"]
+        a.call("send_message", to=peer, subject="s", text="start")
+        self.accept(b)
+        b.proc.stdin.close()
+        self.assertEqual(a.read()["state"], "disconnected")
+        self.channel("dsh").call("withdraw", **view)
+        notice = a.read()
+        self.assertEqual((notice["state"], notice["reason"]), ("closed", "left"))
 
     def test_public_identifiers_do_not_authorize_view_or_tool(self):
         a = self.screen("a")

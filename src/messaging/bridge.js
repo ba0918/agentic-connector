@@ -63,7 +63,12 @@ export class Screen {
         });
       }
     });
-    this.ready = this.call('join', this.view).then(({ id, threads }) => {
+    this.ready = this.call('join', this.view).then(({ id, threads, error }) => {
+      if (error === 'duplicate_screen' && proc === this.proc && !this.closed) {
+        // The relay may still be releasing the previous channel for this view.
+        // Reconnect through lost(), without replaying any tool call.
+        proc.stdin.end();
+      }
       if (id && proc === this.proc) {
         this.threads = new Set(threads);
         this.id = id;

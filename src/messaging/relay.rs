@@ -54,7 +54,15 @@ struct Pending {
     event: Value,
     early: Vec<(usize, Value)>,
 }
+struct Continuation {
+    token: String,
+    screen: usize,
+    caller: usize,
+    request: Value,
+    since: Instant,
+}
 struct Thread {
+    continuation: Option<Continuation>,
     originals: Option<[HashSet<String>; 2]>,
     id: String,
     parties: [String; 2],
@@ -170,6 +178,10 @@ impl Hub {
         let method = string(r, "method");
         if method == "verified" && !c.caller {
             self.verified(id, string(params, "challenge"), params["active"] == true);
+            return;
+        }
+        if method == "continued" && !c.caller {
+            self.continued(id, params);
             return;
         }
         if self
@@ -448,10 +460,13 @@ impl Hub {
             .threads
             .iter()
             .filter_map(|(k, t)| {
-                t.pending
+                (t.pending
                     .as_ref()
                     .is_some_and(|p| now.duration_since(p.since) >= Duration::from_secs(300))
-                    .then_some(k.clone())
+                    || t.continuation
+                        .as_ref()
+                        .is_some_and(|p| now.duration_since(p.since) >= Duration::from_secs(300)))
+                .then_some(k.clone())
             })
             .collect();
         for key in unconfirmed {

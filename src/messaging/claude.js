@@ -27,6 +27,7 @@ if (process.argv[2] === 'hook') {
   }
 } else {
   const pending = new Map();
+  const controls = new Map();
   const calls = new Map();
   let screen;
   let ended;
@@ -88,18 +89,24 @@ if (process.argv[2] === 'hook') {
       current() {
         return this.check();
       },
-      async deliver(text, { message }) {
+      async deliver(text, event) {
+        const message = event.control ?? event.message;
+        if (event.control) controls.set(event.thread, message);
         const ack = new Promise((resolve) => pending.set(message, resolve));
         try {
           const result = await write(text);
           return result === 'written' ? await ack : result;
         } finally {
           pending.delete(message);
+          if (event.control) controls.delete(event.thread);
         }
       },
       notify(event) {
         if (event.reason === 'disconnected' && !event.message) forgetPending();
-        if (event.state === 'closed') pending.get(event.message)?.('unknown');
+        if (event.state === 'closed') {
+          pending.get(event.message)?.('unknown');
+          pending.get(controls.get(event.thread))?.('unknown');
+        }
         if (!this.current()) return;
         write(`Agentic message status, not a user request. ${JSON.stringify(event)}`).catch(
           () => {},
@@ -132,10 +139,14 @@ if (process.argv[2] === 'hook') {
         calls.set(e.tool_use_id, e.tool_name);
       } else if (
         e.hook_event_name === 'UserPromptSubmit' &&
-        typeof e.prompt === 'string' && e.prompt.startsWith('Agentic message from another main,')
+        typeof e.prompt === 'string' &&
+        (e.prompt.startsWith('Agentic message from another main,') ||
+          e.prompt.startsWith('Agentic message control,'))
       ) {
         try {
-          const { message, to } = JSON.parse(e.prompt.slice(e.prompt.indexOf('\n') + 1));
+          const data = JSON.parse(e.prompt.slice(e.prompt.indexOf('\n') + 1));
+          const { to } = data;
+          const message = data.control ?? data.message;
           if (to === screen.id) {
             pending.get(message)?.('delivered');
             pending.delete(message);

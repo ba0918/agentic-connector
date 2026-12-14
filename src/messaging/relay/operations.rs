@@ -1,29 +1,86 @@
 use super::*;
 
 impl Hub {
-    fn notify(&mut self, t: &Thread, only: Option<usize>) {
+    fn notify(&mut self, t: &Thread) {
         let mut data = t.status();
         data["event"] = json!("notice");
         if matches!(t.turn.label(), "paused" | "disconnected") {
             data["instruction"] =
                 json!("Wait for your user's thread_control resume before replying.");
         }
-        if t.reason == "resumed" {
-            data["to_message"] = json!(t.turn.target);
-            data["instruction"] = json!(if t.turn.state == State::Waiting {
-                "Keep waiting for your user's decision. Do not send another waiting message."
+        if matches!(t.reason, "resume_unknown" | "resume_undelivered") {
+            data["resume_delivery"] = json!(if t.reason == "resume_unknown" {
+                "unknown"
             } else {
-                "Continue the discussion on your turn. Use to_message as the reply target."
+                "undelivered"
             });
-        }
-        if let Some(screen) = only {
-            self.send(screen, data, &Value::Null);
-            return;
         }
         for peer in &t.parties {
             for id in self.views(peer) {
                 self.send(id, data.clone(), &Value::Null)
             }
+        }
+    }
+    fn start_resume(&mut self, t: &mut Thread, screen: usize, caller: usize, request: &Value) {
+        let token = new_id();
+        let waiting = t.turn.state == State::Waiting;
+        let instruction = if waiting {
+            "Keep waiting for your user's decision. Do not send another waiting message."
+        } else {
+            "Continue the discussion on your turn. Use to_message as the reply target."
+        };
+        self.send(
+            screen,
+            json!({"event":"resume","control":token,"thread":t.id,
+            "to":t.parties[t.turn.next],"to_message":t.turn.target,"waiting":waiting,
+            "instruction":instruction}),
+            &Value::Null,
+        );
+        t.continuation = Some(Continuation {
+            token,
+            screen,
+            caller,
+            request: request.clone(),
+            since: Instant::now(),
+        });
+    }
+    pub(super) fn continued(&mut self, id: usize, args: &Value) {
+        let key = string(args, "thread");
+        if !self
+            .threads
+            .get(key)
+            .and_then(|t| t.continuation.as_ref())
+            .is_some_and(|p| p.screen == id && p.token == args["control"])
+        {
+            return;
+        }
+        let Some(mut t) = self.threads.remove(key) else {
+            return;
+        };
+        match string(args, "status") {
+            "delivered" => {
+                t.turn.resume();
+                t.reason = "resumed";
+                t.originals = None;
+                t.record();
+                if let Some(p) = t.continuation.take() {
+                    self.send(p.caller, t.status(), &p.request);
+                }
+            }
+            "reject" => {
+                t.reason = "resume_undelivered";
+                self.resume_error(&mut t);
+                self.notify(&t);
+            }
+            _ => self.close(&mut t, "resume_unknown"),
+        }
+        self.threads.insert(t.id.clone(), t);
+    }
+    fn resume_error(&mut self, t: &mut Thread) {
+        if let Some(p) = t.continuation.take() {
+            let mut result = t.status();
+            result["error"] = json!(t.reason);
+            self.send(p.caller, result, &p.request);
         }
     }
     pub(super) fn operation(&mut self, id: usize, me: &str, r: &Value, verified: Option<usize>) {
@@ -42,6 +99,7 @@ impl Hub {
             let key = new_id();
             let subject = string(args, "subject");
             let t = Thread {
+                continuation: None,
                 originals: None,
                 id: key,
                 subject: subject.into(),
@@ -80,6 +138,7 @@ impl Hub {
             "thread_control"
                 if args["action"] == "resume"
                     && t.pending.is_none()
+                    && t.continuation.is_none()
                     && t.originals.as_ref().is_none_or(|views| {
                         t.parties.iter().zip(views).all(|(key, original)| {
                             self.peers.get(key).is_some_and(|p| {
@@ -102,12 +161,7 @@ impl Hub {
                 } else if let Some(screen) = verified.or_else(|| peer.screen())
                     && self.clients.get(&screen).is_some_and(|c| c.peer == *next)
                 {
-                    t.turn.resume();
-                    t.reason = "resumed";
-                    t.originals = None;
-                    t.record();
-                    self.send(id, t.status(), r);
-                    self.notify(&t, Some(screen));
+                    self.start_resume(&mut t, screen, id, r);
                 } else {
                     self.send(id, error("unavailable"), r);
                 }
@@ -254,7 +308,7 @@ impl Hub {
                 t.record();
                 self.send(id, t.status(), r);
                 if !t.reason.is_empty() {
-                    self.notify(&t, None);
+                    self.notify(&t);
                 }
                 early = p.early;
             }
@@ -293,9 +347,14 @@ impl Hub {
             }
         }
         t.turn.state = State::Closed;
-        t.reason = reason;
+        t.reason = if t.continuation.is_some() {
+            "resume_unknown"
+        } else {
+            reason
+        };
+        self.resume_error(t);
         t.record();
-        self.notify(t, None);
+        self.notify(t);
     }
     pub(super) fn depart(&mut self, me: &str, id: usize, last: bool, explicit: bool) {
         let keys: Vec<_> = self
@@ -306,6 +365,7 @@ impl Hub {
                     && t.parties.iter().any(|p| p == me)
                     && (last
                         || t.turn.disconnected
+                        || t.continuation.as_ref().is_some_and(|p| p.screen == id)
                         || t.pending.as_ref().is_some_and(|p| p.screen == id)))
                 .then_some(k.clone())
             })
@@ -333,7 +393,13 @@ impl Hub {
                     json!({"event":"offer","thread":t.id,"message":t.last,"to":me}),
                     &Value::Null,
                 );
-            } else if lost_original || (last && explicit) || t.pending.is_some() {
+            } else if lost_original
+                || (last && explicit)
+                || t.pending.is_some()
+                || t.continuation
+                    .as_ref()
+                    .is_some_and(|p| last || p.screen == id)
+            {
                 self.close(
                     &mut t,
                     if explicit && id != usize::MAX {
@@ -352,7 +418,7 @@ impl Hub {
                 t.turn.disconnect();
                 t.reason = "disconnected";
                 t.record();
-                self.notify(&t, None);
+                self.notify(&t);
             }
             self.threads.insert(key, t);
         }

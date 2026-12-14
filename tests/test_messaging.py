@@ -27,6 +27,10 @@ class Screen:
         check = recipient.read()
         recipient.write(method="verified", params={"challenge": check["challenge"],
                                                    "active": available})
+        if available:
+            recipient.notification = recipient.read()
+            recipient.write(method="continued", params={"thread": thread,
+                            "control": recipient.notification["control"], "status": "delivered"})
         return self.read()
 
 
@@ -194,7 +198,7 @@ class Messaging(Sandbox):
         self.assertIn("error", a.resume(thread, back, available=False))
         self.assertEqual(a.call("thread_status", thread=thread)["state"], "disconnected")
         self.assertEqual(a.resume(thread, back)["state"], "open")
-        self.assertEqual(back.read()["next"], b.id)
+        self.assertEqual(back.notification["to"], b.id)
         self.assertEqual(back.call("reply", **args)["status"], "accepted")
         self.assertEqual(self.accept(a)["text"], "next")
 
@@ -269,7 +273,7 @@ class Messaging(Sandbox):
         back = self.screen("b", proof=b.proof)
         resumed = a.resume(result["thread"], back)
         self.assertEqual(resumed["state"], "waiting")
-        self.assertEqual(back.read()["state"], "waiting")
+        self.assertTrue(back.notification["waiting"])
         self.assertIn("error", back.call("reply", **args))
 
     def test_original_view_required_on_the_other_side_too(self):
@@ -448,7 +452,24 @@ class Messaging(Sandbox):
                 self.assertEqual(status["state"], "disconnected")
                 self.assertIn("error", result)
                 self.assertEqual(b.resume(thread, b)["state"], "open")
-                self.assertEqual(b.read()["to_message"], msg["message"])
+                self.assertEqual(b.notification["to_message"], msg["message"])
+
+    def test_resume_requires_notification_acceptance(self):
+        a, b = self.screen("a"), self.screen("b")
+        thread, _ = self.pause_at_limit(a, b)
+        for outcome, delivery, state in (("reject", "undelivered", "paused"),
+                                         ("unknown", "unknown", "closed")):
+            a.write(method="thread_control", params={"thread": thread, "action": "resume"})
+            b.write(method="verified", params={"challenge": b.read()["challenge"], "active": True})
+            notification = b.read()
+            self.assertEqual(b.call("thread_status", thread=thread)["state"], "paused")
+            b.write(method="continued", params={"thread": thread, "control": notification["control"],
+                                                "status": outcome})
+            self.assertIn("error", a.read())
+            for screen in (a, b):
+                notice = screen.read()
+                self.assertEqual((notice["resume_delivery"], notice["state"]), (delivery, state))
+                self.assertEqual(notice["delivery"], "delivered")
 
     def test_pause_and_resume_only_by_parties(self):
         a, b, c = self.screen("a"), self.screen("b"), self.screen("c")
@@ -462,7 +483,7 @@ class Messaging(Sandbox):
                                       kind="question", text="next"))
         self.assertIn("error", a.resume(thread, b, available=False))
         self.assertEqual(a.resume(thread, b)["state"], "open")
-        self.assertEqual(b.read()["next"], b.id)
+        self.assertEqual(b.notification["to"], b.id)
         for _ in range(8):
             b.call("reply", thread=thread, to_message=msg["message"], kind="answer", text="next")
             msg = self.accept(a)

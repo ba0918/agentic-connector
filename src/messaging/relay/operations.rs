@@ -167,9 +167,9 @@ impl Hub {
                     && t.originals.as_ref().is_none_or(|views| {
                         t.parties.iter().zip(views).all(|(key, original)| {
                             self.peers.get(key).is_some_and(|p| {
-                                p.views
-                                    .iter()
-                                    .any(|(proof, id)| id.is_some() && original.contains(proof))
+                                p.views.iter().any(|(proof, view)| {
+                                    matches!(view, View::Connected(_)) && original.contains(proof)
+                                })
                             })
                         })
                     })
@@ -225,7 +225,7 @@ impl Hub {
         self.peers
             .get(peer)
             .into_iter()
-            .flat_map(|p| p.views.values().flatten().copied())
+            .flat_map(Peer::screens)
             .collect()
     }
     fn offer(&mut self, id: usize, r: &Value, mut t: Thread, kind: &str) {

@@ -46,12 +46,14 @@ struct Challenge {
     request: Value,
     since: Instant,
 }
+enum View {
+    Connected(usize),
+    Disconnected(Instant),
+}
 struct Peer {
-    absent: HashMap<String, Instant>,
     key: Value,
     public: Value,
-    views: HashMap<String, Option<usize>>,
-    lost: Option<Instant>,
+    views: HashMap<String, View>,
     undo: bool,
 }
 struct Pending {
@@ -100,8 +102,14 @@ impl Thread {
     }
 }
 impl Peer {
+    fn screens(&self) -> impl Iterator<Item = usize> + '_ {
+        self.views.values().filter_map(|view| match view {
+            View::Connected(id) => Some(*id),
+            View::Disconnected(_) => None,
+        })
+    }
     fn screen(&self) -> Option<usize> {
-        self.views.values().flatten().next().copied()
+        self.screens().next()
     }
 }
 
@@ -273,7 +281,7 @@ impl Hub {
         pause_generation: Option<u64>,
     ) {
         let challenge = new_id();
-        let screens: HashSet<_> = self.peers[peer].views.values().flatten().copied().collect();
+        let screens: HashSet<_> = self.peers[peer].screens().collect();
         let resume = pause_generation.is_some();
         for screen in &screens {
             self.send(
@@ -370,20 +378,16 @@ impl Hub {
         };
         let peer = existing.unwrap_or_else(new_id);
         let p = self.peers.entry(peer.clone()).or_insert_with(|| Peer {
-            absent: HashMap::new(),
             key,
             public: json!({"id":peer,"product":c.product,"cwd":args["cwd"],"title":args["title"]}),
             views: HashMap::new(),
-            lost: None,
             undo: false,
         });
-        if p.views.get(proof).is_some_and(Option::is_some) {
+        if matches!(p.views.get(proof), Some(View::Connected(_))) {
             return error("duplicate_screen");
         }
-        p.views.insert(proof.into(), Some(id));
+        p.views.insert(proof.into(), View::Connected(id));
         p.public["title"] = args["title"].clone();
-        p.absent.remove(proof);
-        p.lost = None;
         p.undo = args["undo"] == true;
         c.peer = peer.clone();
         c.proof = proof.into();
@@ -408,14 +412,13 @@ impl Hub {
         let Some(screen) = p.views.get(proof) else {
             return;
         };
-        if let Some(id) = screen {
+        if let View::Connected(id) = screen {
             let id = *id;
             self.leave(id, true);
             return;
         }
         let peer = peer.clone();
         p.views.remove(proof);
-        p.absent.remove(proof);
         let last = p.views.is_empty();
         if last {
             self.peers.remove(&peer);
@@ -446,18 +449,17 @@ impl Hub {
         if explicit {
             p.views.remove(&c.proof);
         } else {
-            p.views.insert(c.proof.clone(), None);
-            p.absent.insert(c.proof.clone(), Instant::now());
+            p.views.insert(
+                std::mem::take(&mut c.proof),
+                View::Disconnected(Instant::now()),
+            );
         }
         let last = p.screen().is_none();
-        if last {
-            if explicit {
-                self.peers.remove(&me);
-            } else {
-                p.lost = Some(Instant::now());
-            }
-        }
-        let cause = if explicit {
+        // A different screen may still return with its original proof.
+        let cause = if p.views.is_empty() {
+            self.peers.remove(&me);
+            Departure::Leave
+        } else if explicit && !last {
             Departure::Leave
         } else {
             Departure::Disconnect
@@ -503,17 +505,20 @@ impl Hub {
         }
         let mut changed = vec![];
         for (key, p) in &mut self.peers {
-            p.absent.retain(|proof, since| {
-                if now.duration_since(*since) < Duration::from_secs(300) {
-                    return true;
-                }
-                p.views.remove(proof);
-                changed.push(key.clone());
-                false
+            let before = p.views.len();
+            p.views.retain(|_, view| match view {
+                View::Connected(_) => true,
+                View::Disconnected(since) => now.duration_since(*since) < Duration::from_secs(300),
             });
+            if p.views.len() != before {
+                changed.push((key.clone(), p.views.is_empty()));
+            }
         }
-        for key in changed {
-            self.depart(&key, usize::MAX, false, Departure::Invalidated);
+        for (key, last) in changed {
+            if last {
+                self.peers.remove(&key);
+            }
+            self.depart(&key, usize::MAX, last, Departure::Invalidated);
         }
         let unconfirmed: Vec<_> = self
             .threads
@@ -533,19 +538,6 @@ impl Hub {
                 self.close(&mut t, "unconfirmed");
                 self.store_thread(t);
             }
-        }
-        let expired: Vec<_> = self
-            .peers
-            .iter()
-            .filter_map(|(k, p)| {
-                p.lost
-                    .is_some_and(|t| now.duration_since(t) >= Duration::from_secs(300))
-                    .then_some(k.clone())
-            })
-            .collect();
-        for me in expired {
-            self.peers.remove(&me);
-            self.depart(&me, usize::MAX, true, Departure::Invalidated);
         }
     }
 }
@@ -580,7 +572,9 @@ mod tests {
             continuation: None,
         });
         hub.remove(1);
-        let lost = hub.peers[string(&before, "id")].lost.expect("disconnected");
+        let View::Disconnected(lost) = hub.peers[string(&before, "id")].views["old"] else {
+            panic!("expected a disconnected view");
+        };
         hub.expire_at(lost + Duration::from_secs(299));
         assert!(hub.peers.contains_key(string(&before, "id")));
         hub.expire_at(lost + Duration::from_secs(300));

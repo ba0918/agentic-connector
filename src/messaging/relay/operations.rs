@@ -342,17 +342,10 @@ impl Hub {
                 );
             } else if last {
                 t.originals.get_or_insert_with(|| {
-                    t.parties.each_ref().map(|key| {
-                        self.peers[key]
-                            .views
-                            .iter()
-                            .filter_map(|(proof, screen)| {
-                                (screen.is_some()
-                                    || self.clients.get(&id).is_some_and(|c| c.proof == *proof))
-                                .then_some(proof.clone())
-                            })
-                            .collect()
-                    })
+                    // Earlier disconnects still have their own unexpired proofs.
+                    t.parties
+                        .each_ref()
+                        .map(|key| self.peers[key].views.keys().cloned().collect())
                 });
                 t.turn.disconnect();
                 t.reason = "disconnected";

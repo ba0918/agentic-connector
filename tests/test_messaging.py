@@ -152,6 +152,19 @@ class Messaging(Sandbox):
         b.call("leave")
         self.assertEqual(self.accept(other)["text"], "x")
 
+    def test_first_of_two_lost_views_can_resume(self):
+        a, b = self.screen("a"), self.screen("b")
+        thread = a.call("send_message", to=b.id, subject="s", text="x")["thread"]
+        self.accept(b)
+        other = self.screen("b")
+        b.proc.stdin.close()
+        b.proc.wait(5)
+        other.proc.stdin.close()
+        self.assertEqual(a.read()["state"], "disconnected")
+        back = self.screen("b", proof=b.proof)
+        self.assertEqual(back.id, b.id)
+        self.assertEqual(back.resume(thread, back)["state"], "open")
+
     def test_selected_peer_enters_undo_before_new_send(self):
         a, b = self.screen("a"), self.screen("b")
         target = a.call("peers")["items"][0]["id"]

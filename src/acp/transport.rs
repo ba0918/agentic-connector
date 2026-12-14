@@ -1,7 +1,7 @@
 use super::{Failure, Result};
 use crate::{Value, json};
 use nix::{
-    sys::signal::{Signal, kill},
+    sys::signal::{Signal, killpg},
     unistd::Pid,
 };
 use std::{io, process::Stdio, time::Duration};
@@ -28,6 +28,7 @@ impl Transport {
                     .filter_map(Value::as_str),
             )
             .current_dir(cwd)
+            .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -79,13 +80,16 @@ impl Transport {
     }
     pub(super) async fn close(&mut self) {
         if let Some(id) = self.child.id() {
-            let _ = kill(Pid::from_raw(id as i32), Signal::SIGTERM);
+            let _ = killpg(Pid::from_raw(id as i32), Signal::SIGTERM);
         }
         let _ = self.input.shutdown().await;
         if timeout(Duration::from_millis(500), self.child.wait())
             .await
             .is_err()
         {
+            if let Some(id) = self.child.id() {
+                let _ = killpg(Pid::from_raw(id as i32), Signal::SIGKILL);
+            }
             let _ = self.child.start_kill();
         }
     }

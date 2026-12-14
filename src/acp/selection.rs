@@ -104,7 +104,10 @@ impl Selection {
         let mut reports = vec![];
         for o in options {
             if model_option(o) {
-                self.option = o["id"].as_str().map(str::to_owned);
+                self.option = o["id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned);
                 if !o["currentValue"].is_null() && o["currentValue"] != "" {
                     reports.push(&o["currentValue"])
                 }

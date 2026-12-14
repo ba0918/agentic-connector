@@ -208,6 +208,15 @@ class Recovery(Sandbox):
             self.assertEqual(self.resume(key, model="next")["status"], expected)
             self.assertEqual((self.work / flag).read_text(), "task-" + flag)
 
+    def test_empty_model_option_id_uses_legacy_switch_on_resume(self):
+        report = {"configOptions": [{"id": "", "category": "model", "currentValue": "m"}]}
+        item = self.add("agent", "invalid-load", json.dumps(report))
+        key = self.submit(job("agent"))[0]["id"]
+        item["model"] = "next"
+        self.user("register", update=True, **item)
+        self.assertEqual(self.resume(key, model="next")["status"], "answered")
+        self.assertEqual((self.work / "model").read_text(), "next")
+
     def test_crash_preserves_only_metadata_outside_activity_and_never_resends(self):
         self.add("fast", "signal")
         self.add("slow", "hold")

@@ -5,6 +5,22 @@ from .support import PEER, Sandbox, job, registration
 
 
 class Delegation(Sandbox):
+    def test_wrapper_and_agent_receive_shutdown_together(self):
+        wrapper = self.work / "wrapper.py"
+        wrapper.write_text("""import os, signal, sys
+from pathlib import Path
+pid = os.fork()
+if pid == 0:
+    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+signal.signal(signal.SIGTERM, lambda *_: None)
+os.waitpid(pid, 0)
+Path("wrapper-finished").touch()
+""")
+        self.user("register", **registration("wrapped", str(wrapper), PEER, "wrapped", "signal"))
+        self.assertEqual(self.batch("wrapped")[0]["status"], "answered")
+        self.assertTrue((self.work / "wrapper-finished").exists())
+        self.assertTrue((self.work / "done").exists())
+
     def setUp(self):
         super().setUp()
         self.user = self.connect()

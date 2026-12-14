@@ -104,6 +104,7 @@ pub(super) struct Hub {
     peers: HashMap<String, Peer>,
     blocked: HashSet<usize>,
     threads: HashMap<String, Thread>,
+    closed: HashMap<String, Thread>,
 }
 impl Hub {
     pub fn add(&mut self, id: usize, out: UnixStream) {
@@ -462,6 +463,7 @@ impl Hub {
             }
             self.peers.clear();
             self.threads.clear();
+            self.closed.clear();
         }
     }
     pub fn expire(&mut self) {
@@ -510,7 +512,7 @@ impl Hub {
         for key in unconfirmed {
             if let Some(mut t) = self.threads.remove(&key) {
                 self.close(&mut t, "unconfirmed");
-                self.threads.insert(key, t);
+                self.store_thread(t);
             }
         }
         let expired: Vec<_> = self
@@ -526,10 +528,6 @@ impl Hub {
             self.peers.remove(&me);
             self.depart(&me, usize::MAX, true, true);
         }
-        self.threads.retain(|_, t| {
-            t.turn.state != State::Closed
-                || t.parties.iter().any(|key| self.peers.contains_key(key))
-        });
     }
 }
 

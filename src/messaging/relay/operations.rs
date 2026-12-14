@@ -1,6 +1,16 @@
 use super::*;
 
 impl Hub {
+    pub(super) fn store_thread(&mut self, mut t: Thread) {
+        if t.turn.state == State::Closed {
+            t.subject = String::new();
+            t.originals = None;
+            t.turn.target = String::new();
+            self.closed.insert(t.id.clone(), t);
+        } else {
+            self.threads.insert(t.id.clone(), t);
+        }
+    }
     fn notify(&mut self, t: &Thread) {
         let mut data = t.status();
         data["event"] = json!("notice");
@@ -74,7 +84,7 @@ impl Hub {
             }
             _ => self.close(&mut t, "resume_unknown"),
         }
-        self.threads.insert(t.id.clone(), t);
+        self.store_thread(t);
     }
     fn resume_error(&mut self, t: &mut Thread) {
         if let Some(p) = t.continuation.take() {
@@ -118,12 +128,13 @@ impl Hub {
         let Some(side) = self
             .threads
             .get(key)
+            .or_else(|| self.closed.get(key))
             .and_then(|t| t.parties.iter().position(|p| p == me))
         else {
             self.send(id, error("invalid_thread"), r);
             return;
         };
-        let Some(mut t) = self.threads.remove(key) else {
+        let Some(mut t) = self.threads.remove(key).or_else(|| self.closed.remove(key)) else {
             return;
         };
         if t.archive.as_ref().is_some_and(Archive::removed) {
@@ -188,7 +199,7 @@ impl Hub {
             }
             _ => self.send(id, error("invalid_control"), r),
         }
-        self.threads.insert(t.id.clone(), t);
+        self.store_thread(t);
     }
     fn views(&self, peer: &str) -> Vec<usize> {
         self.peers
@@ -256,7 +267,7 @@ impl Hub {
         } else {
             self.send(screen, offer, &Value::Null)
         }
-        self.threads.insert(t.id.clone(), t);
+        self.store_thread(t);
     }
     pub(super) fn confirm(&mut self, id: usize, r: &Value) {
         let args = &r["params"];
@@ -334,7 +345,7 @@ impl Hub {
                 self.send(id, error("invalid_delivery"), r)
             }
         }
-        self.threads.insert(t.id.clone(), t);
+        self.store_thread(t);
         for (caller, request) in early {
             self.input(caller, &request)
         }
@@ -420,7 +431,11 @@ impl Hub {
                 t.record();
                 self.notify(&t);
             }
-            self.threads.insert(key, t);
+            self.store_thread(t);
+        }
+        if !self.peers.contains_key(me) {
+            self.closed
+                .retain(|_, t| t.parties.iter().any(|peer| self.peers.contains_key(peer)));
         }
     }
 }

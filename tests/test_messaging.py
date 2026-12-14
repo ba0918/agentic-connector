@@ -57,6 +57,68 @@ class Messaging(Sandbox):
                              action == "enable")
             self.assertIn("Read(/tmp/*)", json.loads(settings.read_text())["permissions"]["allow"])
 
+    def test_disable_removes_claude_hooks_and_grants_from_all_profiles(self):
+        shared = self.root / ".claude"
+        other = self.root / "other"
+        hook = {"hooks": [{"type": "command", "command": "echo local"}]}
+        for directory in (shared, other):
+            directory.mkdir()
+            (directory / "settings.json").write_text(json.dumps({
+                "hooks": {"SessionStart": [hook]}, "permissions": {"allow": ["Read(/tmp/*)"]}}))
+        # Default and explicit ~/.claude share settings.json but not .claude.json.
+        self.run_cli("messaging", "enable", "claude")
+        for directory in (shared, other):
+            self.env["CLAUDE_CONFIG_DIR"] = str(directory)
+            self.run_cli("messaging", "enable", "claude")
+            settings = json.loads((directory / "settings.json").read_text())
+            self.assertIn("mcp__agentic-message__*", settings["permissions"]["allow"])
+            self.assertTrue(settings["hooks"]["PreToolUse"])
+        self.run_cli("messaging", "disable", "claude")
+        for directory in (shared, other):
+            settings = json.loads((directory / "settings.json").read_text())
+            self.assertEqual(settings["permissions"]["allow"], ["Read(/tmp/*)"])
+            self.assertEqual({k: v for k, v in settings["hooks"].items() if v},
+                             {"SessionStart": [hook]})
+        for directory in (self.root, shared, other):
+            config = json.loads((directory / ".claude.json").read_text())
+            self.assertNotIn("agentic-message", config.get("mcpServers", {}))
+
+    def test_disable_removes_plugins_across_xdg_homes(self):
+        configs = []
+        for name in ("first", "second"):
+            self.env["XDG_CONFIG_HOME"] = str(self.root / name)
+            config = self.root / name / "opencode/opencode.json"
+            config.parent.mkdir(parents=True)
+            config.write_text(json.dumps({"plugins": [name]}))
+            self.run_cli("messaging", "enable", "opencode")
+            configs.append((name, config))
+        self.run_cli("messaging", "disable", "opencode")
+        for name, config in configs:
+            self.assertEqual(json.loads(config.read_text())["plugins"], [name])
+
+    def test_disable_conflict_keeps_all_settings_and_registrations(self):
+        profiles = [self.root / name for name in ("first", "second")]
+        for directory in profiles:
+            self.env["CLAUDE_CONFIG_DIR"] = str(directory)
+            self.run_cli("messaging", "enable", "claude")
+        settings = profiles[1] / "settings.json"
+        original = settings.read_bytes()
+        edited = json.loads(original)
+        edited["permissions"]["allow"].remove("mcp__agentic-message__*")
+        settings.write_text(json.dumps(edited))
+        before = {d / f: (d / f).read_bytes() for d in profiles
+                  for f in (".claude.json", "settings.json")}
+        self.env["CLAUDE_CONFIG_DIR"] = str(profiles[0])
+        result = subprocess.run(self.sandbox + self.cli + ["messaging", "disable", "claude"],
+                                cwd=self.work, env=self.env, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        for path, contents in before.items():
+            self.assertEqual(path.read_bytes(), contents)
+        settings.write_bytes(original)
+        for directory in profiles:
+            self.env["CLAUDE_CONFIG_DIR"] = str(directory)
+            self.assertTrue(json.loads(self.run_cli("messaging", "status"))["claude"]["enabled"])
+
     def test_plugin_conflict_preserves_settings_and_files(self):
         self.run_cli("messaging", "enable", "opencode")
         config = self.root / ".config/opencode/opencode.json"

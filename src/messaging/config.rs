@@ -6,6 +6,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     env, fs,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
@@ -70,6 +71,16 @@ fn verify(product: Product, dir: &Path, args: &Value) -> Result<()> {
     Ok(())
 }
 
+fn opencode_settings(base: &Path) -> Result<PathBuf> {
+    let path = base.join("opencode.json");
+    let alt = base.join("opencode.jsonc");
+    ensure!(
+        !(alt.try_exists()? && path.try_exists()?),
+        "conflict: multiple OpenCode settings"
+    );
+    Ok(if alt.try_exists()? { alt } else { path })
+}
+
 fn files(product: Product) -> Result<Vec<PathBuf>> {
     let paths = match product {
         Product::Claude => {
@@ -81,16 +92,7 @@ fn files(product: Product) -> Result<Vec<PathBuf>> {
                     .join("settings.json"),
             ]
         }
-        Product::Opencode => {
-            let base = storage::config()?.join("opencode");
-            let path = base.join("opencode.json");
-            let alt = base.join("opencode.jsonc");
-            ensure!(
-                !(alt.try_exists()? && path.try_exists()?),
-                "conflict: multiple OpenCode settings"
-            );
-            vec![if alt.try_exists()? { alt } else { path }]
-        }
+        Product::Opencode => vec![opencode_settings(&storage::config()?.join("opencode"))?],
         Product::Dsh => vec![setup::dsh::settings()?],
     };
     paths
@@ -355,32 +357,65 @@ fn install_files(product: Product, dir: &Path) -> Result<Vec<Edit>> {
     Ok(edits)
 }
 
+fn settings_targets(entries: &[Installation]) -> Result<BTreeMap<PathBuf, &Path>> {
+    let mut targets = BTreeMap::new();
+    for (dir, paths) in entries {
+        for path in paths {
+            // Two Claude profiles can share settings.json. Resolve parent aliases
+            // before locking, but keep the leaf for snapshot's symlink check.
+            let parent = path.parent().context("invalid settings path")?;
+            let (_, base, tail) = storage::resolve(parent, true)?;
+            let file = base
+                .join(tail)
+                .join(path.file_name().context("invalid settings path")?);
+            if let Some(previous) = targets.insert(file, dir.as_path()) {
+                ensure!(
+                    previous == dir,
+                    "conflict: different plugins for shared settings"
+                );
+            }
+        }
+    }
+    Ok(targets)
+}
+
 pub fn set(product: Product, install: bool) -> Result<()> {
     let account = super::transport::directory()?;
     let registry = registrations(product, &account);
     let _registry_lock = storage::lock(&registry)?;
     let original = snapshot(&registry)?;
     let mut entries = installations(original.as_deref())?;
-    let dir = root(product)?;
-    let paths = files(product)?;
-    if install {
-        let entry = (dir.clone(), paths.clone());
+    let current = if install {
+        let entry = (root(product)?, files(product)?);
         if !entries.contains(&entry) {
-            entries.push(entry);
+            entries.push(entry.clone());
         }
+        Some(entry)
     } else {
-        entries.clear();
-    }
-    let _locks = paths
-        .iter()
+        None
+    };
+    let targets = current
+        .as_ref()
+        .map_or(entries.as_slice(), std::slice::from_ref);
+    let settings = settings_targets(targets)?;
+    let _locks = settings
+        .keys()
         .map(|p| storage::lock(p))
         .collect::<std::io::Result<Vec<_>>>()?;
     let mut edits = vec![];
-    for path in paths {
+    for (path, dir) in settings {
+        if product == Product::Opencode {
+            let parent = path.parent().context("invalid settings path")?;
+            let active = opencode_settings(parent)?;
+            ensure!(
+                path == active || !active.try_exists()?,
+                "conflict: OpenCode settings moved"
+            );
+        }
         let old = snapshot(&path)?;
         let (new, found) = change(
             product,
-            &dir,
+            dir,
             &path,
             old.as_deref().unwrap_or_default(),
             Some(install),
@@ -390,8 +425,11 @@ pub fn set(product: Product, install: bool) -> Result<()> {
             edits.push((path, old, new));
         }
     }
+    if !install {
+        entries.clear();
+    }
     edits.push((registry, original, serde_json::to_string(&entries)?));
-    if install {
+    if let Some((dir, _)) = current {
         let mut managed = install_files(product, &dir)?;
         managed.extend(edits);
         let create = !dir.try_exists()?;

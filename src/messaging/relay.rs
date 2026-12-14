@@ -207,13 +207,16 @@ impl Hub {
             let Ok(product) = Product::from_str(&c.product, false) else {
                 return;
             };
-            if !config::enabled(product).unwrap_or(false) {
-                self.send(id, error("disabled"), r);
-                return;
-            }
-            if config::authenticate(product, params).is_err() {
-                self.send(id, error("invalid_screen"), r);
-                return;
+            match config::authenticate(product, params) {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.send(id, error("invalid_screen"), r);
+                    return;
+                }
+                Err(_) => {
+                    self.send(id, error("disabled"), r);
+                    return;
+                }
             }
             if method == "withdraw" {
                 self.withdraw(&c.product.clone(), params);

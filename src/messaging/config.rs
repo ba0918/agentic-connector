@@ -18,9 +18,37 @@ fn root(product: Product) -> Result<PathBuf> {
     Ok(storage::config()?.join(BASE).join(product.name()))
 }
 
-pub(super) fn authenticate(product: Product, args: &Value) -> Result<()> {
+// Only enable can register a key location. The relay may have inherited a
+// different HOME or XDG configuration from the first connected product.
+type Installation = (PathBuf, Vec<PathBuf>);
+
+fn registrations(product: Product, dir: &fs::File) -> PathBuf {
+    storage::pinned(dir).join(format!("{}.json", product.name()))
+}
+
+fn installations(text: Option<&str>) -> Result<Vec<Installation>> {
+    Ok(serde_json::from_str(text.unwrap_or("[]"))?)
+}
+
+pub(super) fn authenticate(product: Product, args: &Value) -> Result<bool> {
+    let dir = super::transport::directory()?;
+    let path = registrations(product, &dir);
+    let mut enabled = false;
+    for (root, paths) in installations(snapshot(&path)?.as_deref())? {
+        if configured(product, &root, &paths).unwrap_or(false) {
+            enabled = true;
+            if verify(product, &root, args).is_ok() {
+                return Ok(true);
+            }
+        }
+    }
+    ensure!(enabled, "disabled");
+    Ok(false)
+}
+
+fn verify(product: Product, dir: &Path, args: &Value) -> Result<()> {
     use hmac::{Hmac, KeyInit, Mac};
-    let secret = read(&root(product)?.join(".binding"))?;
+    let secret = read(&dir.join(".binding"))?;
     ensure!(uuid::Uuid::parse_str(secret.trim()).is_ok(), "invalid key");
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())?;
     let signed = json!([
@@ -43,7 +71,7 @@ pub(super) fn authenticate(product: Product, args: &Value) -> Result<()> {
 }
 
 fn files(product: Product) -> Result<Vec<PathBuf>> {
-    Ok(match product {
+    let paths = match product {
         Product::Claude => {
             let home = storage::home()?;
             let cfg = env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
@@ -64,7 +92,11 @@ fn files(product: Product) -> Result<Vec<PathBuf>> {
             vec![if alt.try_exists()? { alt } else { path }]
         }
         Product::Dsh => vec![setup::dsh::settings()?],
-    })
+    };
+    paths
+        .into_iter()
+        .map(|path| Ok(std::path::absolute(path)?))
+        .collect()
 }
 
 fn array(text: &mut String, keys: &[&str], item: &Value, install: Option<bool>) -> Result<bool> {
@@ -132,11 +164,11 @@ fn array(text: &mut String, keys: &[&str], item: &Value, install: Option<bool>) 
 
 fn change(
     product: Product,
+    dir: &Path,
     path: &Path,
     old: &str,
     install: Option<bool>,
 ) -> Result<(String, bool)> {
-    let dir = root(product)?;
     let entry = dir.join("index.js");
     let mut text = if old.trim().is_empty() {
         "{}".to_string()
@@ -245,12 +277,23 @@ fn read(path: &Path) -> Result<String> {
 }
 
 pub fn enabled(product: Product) -> Result<bool> {
-    for p in files(product)? {
-        if !change(product, &p, &read(&p)?, None)?.1 {
+    let dir = root(product)?;
+    let paths = files(product)?;
+    if !configured(product, &dir, &paths)? {
+        return Ok(false);
+    }
+    let account = super::transport::directory()?;
+    let registered = snapshot(&registrations(product, &account))?;
+    Ok(installations(registered.as_deref())?.contains(&(dir, paths)))
+}
+
+fn configured(product: Product, dir: &Path, paths: &[PathBuf]) -> Result<bool> {
+    for p in paths {
+        if !change(product, dir, p, &read(p)?, None)?.1 {
             return Ok(false);
         }
     }
-    Ok(root(product)?.join("index.js").is_file())
+    Ok(!paths.is_empty() && dir.join("index.js").is_file())
 }
 
 type Edit = (PathBuf, Option<String>, String);
@@ -313,7 +356,21 @@ fn install_files(product: Product, dir: &Path) -> Result<Vec<Edit>> {
 }
 
 pub fn set(product: Product, install: bool) -> Result<()> {
+    let account = super::transport::directory()?;
+    let registry = registrations(product, &account);
+    let _registry_lock = storage::lock(&registry)?;
+    let original = snapshot(&registry)?;
+    let mut entries = installations(original.as_deref())?;
+    let dir = root(product)?;
     let paths = files(product)?;
+    if install {
+        let entry = (dir.clone(), paths.clone());
+        if !entries.contains(&entry) {
+            entries.push(entry);
+        }
+    } else {
+        entries.clear();
+    }
     let _locks = paths
         .iter()
         .map(|p| storage::lock(p))
@@ -323,6 +380,7 @@ pub fn set(product: Product, install: bool) -> Result<()> {
         let old = snapshot(&path)?;
         let (new, found) = change(
             product,
+            &dir,
             &path,
             old.as_deref().unwrap_or_default(),
             Some(install),
@@ -332,8 +390,8 @@ pub fn set(product: Product, install: bool) -> Result<()> {
             edits.push((path, old, new));
         }
     }
+    edits.push((registry, original, serde_json::to_string(&entries)?));
     if install {
-        let dir = root(product)?;
         let mut managed = install_files(product, &dir)?;
         managed.extend(edits);
         let create = !dir.try_exists()?;

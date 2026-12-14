@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-fn directory() -> Result<File> {
+pub(super) fn directory() -> Result<File> {
     let path = storage::coordinator()?.with_file_name("messaging");
     fs::DirBuilder::new()
         .mode(0o700)

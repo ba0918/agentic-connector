@@ -137,6 +137,33 @@ class Messaging(Sandbox):
                                              cwd=str(self.work), proof="new", binding=binding))
                 self.assertIn("error", s.call("peers"))
 
+    def test_product_settings_can_differ_from_relay_environment(self):
+        starter = self.screen("starter")
+        for product in ("dsh", "claude", "opencode"):
+            with self.subTest(product=product):
+                config = self.root / product / "xdg"
+                self.env.update(XDG_CONFIG_HOME=str(config), DSH_HOME=str(self.root / "web"),
+                                CLAUDE_CONFIG_DIR=str(self.root / "cli"))
+                chan = self.channel(product)
+                view = self.signed(product, proof="tab", product=product)
+                forged = self.root / "unregistered" / product
+                forged.mkdir(parents=True)
+                key = b"12345678-1234-4234-8234-123456789abc\n"
+                (forged / ".binding").write_bytes(key)
+                payload = json.dumps([product, "test", product, str(self.work), "tab", False],
+                                     separators=(",", ":")).encode()
+                fake = dict(view, binding=hmac.digest(key, payload, "sha256").hex(),
+                            root=str(forged), config=str(forged))
+                self.assertIn("error", chan.call("join", **fake))
+                peer = chan.call("join", **view)
+                self.assertIn("id", peer)
+                self.assertIn(peer["id"], [p["id"] for p in starter.call("peers")["items"]])
+                self.run_cli("messaging", "disable", product)
+                self.assertEqual(chan.read()["event"], "disabled")
+                self.assertIn("error", chan.call("join", **view))
+                status = json.loads(self.run_cli("messaging", "status"))
+                self.assertEqual(status[product], {"enabled": False, "participants": 0})
+
     def test_server_tool_requires_live_ui_confirmation(self):
         a = self.screen("a")
         caller = self.channel()

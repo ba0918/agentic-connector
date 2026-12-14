@@ -96,6 +96,44 @@ class Messaging(Sandbox):
         for name, config in configs:
             self.assertEqual(json.loads(config.read_text())["plugins"], [name])
 
+    def test_renamed_opencode_settings_can_be_enabled_and_disabled(self):
+        for suffix, other in (("json", "jsonc"), ("jsonc", "json")):
+            for reenable in (True, False):
+                with self.subTest(suffix=suffix, reenable=reenable):
+                    home = self.root / f"{suffix}-{reenable}"
+                    self.env["XDG_CONFIG_HOME"] = str(home)
+                    path = home / "opencode" / ("opencode." + suffix)
+                    path.parent.mkdir(parents=True)
+                    path.write_text('{"plugins":["local"]}')
+                    self.run_cli("messaging", "enable", "opencode")
+                    renamed = path.rename(path.with_suffix("." + other))
+                    if reenable:
+                        self.run_cli("messaging", "enable", "opencode")
+                        self.assertTrue(json.loads(self.run_cli("messaging", "status"))["opencode"]["enabled"])
+                        self.assertEqual(len(json.loads(renamed.read_text())["plugins"]), 2)
+                    self.run_cli("messaging", "disable", "opencode")
+                    self.assertEqual(json.loads(renamed.read_text())["plugins"], ["local"])
+                    self.assertFalse(path.exists())
+
+    def test_reset_shared_settings_cannot_register_a_second_plugin(self):
+        profile = self.root / "profile"
+        self.env["CLAUDE_CONFIG_DIR"] = str(profile)
+        self.env["XDG_CONFIG_HOME"] = str(self.root / "first")
+        self.run_cli("messaging", "enable", "claude")
+        saved = {path: path.read_bytes() for path in (profile / ".claude.json", profile / "settings.json")}
+        for path in saved:
+            path.write_text("{}")
+        self.env["XDG_CONFIG_HOME"] = str(self.root / "second")
+        result = subprocess.run(self.sandbox + self.cli + ["messaging", "enable", "claude"],
+                                cwd=self.work, env=self.env, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        for path, data in saved.items():
+            self.assertEqual(path.read_text(), "{}")
+            path.write_bytes(data)
+        self.env["XDG_CONFIG_HOME"] = str(self.root / "first")
+        self.assertTrue(json.loads(self.run_cli("messaging", "status"))["claude"]["enabled"])
+        self.run_cli("messaging", "disable", "claude")
+
     def test_disable_conflict_keeps_all_settings_and_registrations(self):
         profiles = [self.root / name for name in ("first", "second")]
         for directory in profiles:

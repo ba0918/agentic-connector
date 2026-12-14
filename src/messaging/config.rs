@@ -357,9 +357,17 @@ fn install_files(product: Product, dir: &Path) -> Result<Vec<Edit>> {
     Ok(edits)
 }
 
-fn settings_targets(entries: &[Installation]) -> Result<BTreeMap<PathBuf, &Path>> {
+struct SettingsTarget<'a> {
+    plugin: &'a Path,
+    selected: bool,
+}
+
+fn settings_targets<'a>(
+    entries: &'a [Installation],
+    current: Option<&Installation>,
+) -> Result<BTreeMap<PathBuf, SettingsTarget<'a>>> {
     let mut targets = BTreeMap::new();
-    for (dir, paths) in entries {
+    for entry @ (dir, paths) in entries {
         for path in paths {
             // Two Claude profiles can share settings.json. Resolve parent aliases
             // before locking, but keep the leaf for snapshot's symlink check.
@@ -368,12 +376,15 @@ fn settings_targets(entries: &[Installation]) -> Result<BTreeMap<PathBuf, &Path>
             let file = base
                 .join(tail)
                 .join(path.file_name().context("invalid settings path")?);
-            if let Some(previous) = targets.insert(file, dir.as_path()) {
-                ensure!(
-                    previous == dir,
-                    "conflict: different plugins for shared settings"
-                );
-            }
+            let target = targets.entry(file).or_insert(SettingsTarget {
+                plugin: dir,
+                selected: false,
+            });
+            ensure!(
+                target.plugin == dir,
+                "conflict: different plugins for shared settings"
+            );
+            target.selected |= current == Some(entry);
         }
     }
     Ok(targets)
@@ -385,6 +396,15 @@ pub fn set(product: Product, install: bool) -> Result<()> {
     let _registry_lock = storage::lock(&registry)?;
     let original = snapshot(&registry)?;
     let mut entries = installations(original.as_deref())?;
+    if product == Product::Opencode {
+        for (_, paths) in &mut entries {
+            for path in paths {
+                *path = opencode_settings(path.parent().context("invalid settings path")?)?;
+            }
+        }
+        entries.sort();
+        entries.dedup();
+    }
     let current = if install {
         let entry = (root(product)?, files(product)?);
         if !entries.contains(&entry) {
@@ -394,34 +414,30 @@ pub fn set(product: Product, install: bool) -> Result<()> {
     } else {
         None
     };
-    let targets = current
-        .as_ref()
-        .map_or(entries.as_slice(), std::slice::from_ref);
-    let settings = settings_targets(targets)?;
+    let settings = settings_targets(&entries, current.as_ref())?;
     let _locks = settings
         .keys()
         .map(|p| storage::lock(p))
         .collect::<std::io::Result<Vec<_>>>()?;
     let mut edits = vec![];
-    for (path, dir) in settings {
+    for (path, target) in settings {
         if product == Product::Opencode {
             let parent = path.parent().context("invalid settings path")?;
             let active = opencode_settings(parent)?;
-            ensure!(
-                path == active || !active.try_exists()?,
-                "conflict: OpenCode settings moved"
-            );
+            ensure!(path == active, "conflict: OpenCode settings moved");
         }
         let old = snapshot(&path)?;
+        // Enabling one profile must not reinstall plugins in other profiles.
+        let edit = !install || target.selected;
         let (new, found) = change(
             product,
-            dir,
+            target.plugin,
             &path,
             old.as_deref().unwrap_or_default(),
-            Some(install),
+            edit.then_some(install),
         )
         .context("messaging settings conflict")?;
-        if found || install {
+        if edit && (found || install) {
             edits.push((path, old, new));
         }
     }

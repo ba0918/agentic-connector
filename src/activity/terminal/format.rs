@@ -72,7 +72,10 @@ impl Text {
             .and_then(|names| names.iter().position(|n| n == name));
         let style = ContentStyle::new().bold();
         let style = index.map_or(style, |i| style.with(colors[i % colors.len()]));
-        self.push(&clean(name).replace('\n', " "), style);
+        self.push(
+            &clean(&super::speaker(&view.row, name)).replace('\n', " "),
+            style,
+        );
     }
 
     fn markdown(&mut self, body: &str) {

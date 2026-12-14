@@ -2,6 +2,28 @@ use super::watch::Display;
 use super::*;
 
 #[test]
+fn thread_speakers_identify_their_working_directory() {
+    let row = json!({"thread":"t","mains":[{"id":"left","cwd":"/one","product":"opencode"},{"id":"right","cwd":"/two","product":"opencode"}]});
+    let item =
+        json!({"kind":"answer","from":"right","to":"left","status":"delivered","text":"body"});
+    let view = View {
+        row,
+        items: vec![item],
+        conclusion: String::new(),
+    };
+    for body in [
+        Text::conversation(&view).text,
+        message(&view.row, &view.items[0]),
+    ] {
+        assert!(
+            body.find("/two")
+                .zip(body.find("/one"))
+                .is_some_and(|(from, to)| from < to)
+        );
+    }
+}
+
+#[test]
 fn watch_distinguishes_thread_turns_and_both_locations() {
     let row = json!({"id":"a","thread":"t","cwd":"/one","peer_cwd":"/two","status":"waiting"});
     let rows = list_screen(std::slice::from_ref(&row), 0, 120, 20, false).join("\n");
@@ -52,7 +74,7 @@ fn watch_formats_emphasis_but_preserves_literal_code_and_partial_markdown() {
     assert!(reader.body.text.contains("結論 **a** と **途中"));
     assert!(reader.body.text.contains("**code**"));
     assert!(!reader.body.text.contains('\x1b'));
-    assert!(message(&item).contains("**結論**"));
+    assert!(message(&view.row, &item).contains("**結論**"));
 }
 
 #[test]

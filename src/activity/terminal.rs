@@ -167,7 +167,17 @@ impl View {
     }
 }
 
-fn message(item: &Value) -> String {
+fn speaker(row: &Value, id: &str) -> String {
+    let Some(main) = row["mains"]
+        .as_array()
+        .and_then(|mains| mains.iter().find(|main| main["id"] == id))
+    else {
+        return id.to_owned();
+    };
+    format!("{} {} ({id})", field(main, "product"), field(main, "cwd")).replace('\n', " ")
+}
+
+fn message(row: &Value, item: &Value) -> String {
     let round = item["round"]
         .as_u64()
         .map(|n| format!(" round {n}"))
@@ -175,8 +185,8 @@ fn message(item: &Value) -> String {
     let mut out = format!(
         "{}{round} | {} → {} | {} [{}]",
         time(&item["time"]),
-        field(item, "from"),
-        field(item, "to"),
+        speaker(row, field(item, "from")),
+        speaker(row, field(item, "to")),
         field(item, "kind"),
         field(item, "status")
     );
@@ -213,7 +223,7 @@ pub fn show(id: &str) -> Result<()> {
     view.order_by("time");
     println!("{}\n{}", clean(field(&view.row, "cwd")), header(&view.row));
     for item in &view.items {
-        println!("\n{}", message(item))
+        println!("\n{}", message(&view.row, item))
     }
     if view.conclusion == "pending" {
         println!("\nmain conclusion: pending")

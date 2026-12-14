@@ -49,12 +49,15 @@ CLI で一括登録するには、MCP `register` の引数を JSON 配列にし�
 agentic-connector messaging enable claude    # Claude Code 対話 CLI
 agentic-connector messaging enable opencode  # OpenCode V2 TUI
 agentic-connector messaging enable dsh       # DeepSeek Harness Web
+agentic-connector messaging enable agy       # Antigravity 対話 CLI
 agentic-connector messaging status
 ```
 
+agy（1.5.30 で確認）は `PATH` に `node` を用意し、参加する会話で一度だけメインに `node "${XDG_CONFIG_HOME:-$HOME/.config}/agentic-connector/messaging/agy/index.js" join` の実行を頼む。会話を切り替えると元の会話は退出する。切り替えの検出には端末の `title` コマンドを使い、既存の設定があれば競合として扱う。`statusLine` とは併用できる。`agentapi send-message` の実行中は本文がプロセスの引数に含まれる。
+
 `status` は製品別の設定状態と参加数を表示する。後述のスキル導入コマンドで [agentic-message](.agents/skills/agentic-message/SKILL.md) を導入し、「設計の会話にこの提案を送って」と頼む。メインは `peers` で開いている会話を探し、同名の候補があれば本人に選択を求める。返信は元の会話に届く。相手からの連絡は本人の編集許可にはならない。
 
-一時切断からの復帰後や質問・回答が合計8件に達したときは、どちらかのメインに続行を指示する。製品の全参加を終了して連携を外すには `agentic-connector messaging disable opencode` を使う。製品名は `claude` または `dsh` に置き換えられる。
+一時切断からの復帰後や質問・回答が合計8件に達したときは、どちらかのメインに続行を指示する。製品の全参加を終了して連携を外すには `agentic-connector messaging disable opencode` を使う。製品名は `claude`、`dsh`、`agy` に置き換えられる。
 
 **閲覧記録の共有範囲**：容量制限のある閲覧記録に、両方の作業場所から参照できるスレッドを1件保存する。同じOSユーザーと保存先を使う別のMCP接続からも読める。どちらかで削除すると両方から消える。
 

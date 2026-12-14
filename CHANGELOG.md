@@ -13,6 +13,7 @@
 
 ### Added
 
+- Antigravity CLI (`messaging enable agy`) can join a discussion from an interactive conversation with a per-conversation join command.
 - `register --file PATH` imports a JSON array of MCP registrations, reporting one JSON result per line. Pass `--update` to replace conflicting entries.
 - `setup --command PATH` stores a stable absolute MCP launcher path, including a mise shim or symlink.
 - Use `agentic-connector messaging enable <claude|opencode|dsh>` and the `agentic-message` skill to discuss proposals between open Claude Code CLI, OpenCode V2 TUI and DSH Web conversations on the same OS account. Use `messaging status` to see whether messaging is enabled for each product and how many conversations are participating. Use `messaging disable <product>` to leave.

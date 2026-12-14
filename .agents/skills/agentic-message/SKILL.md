@@ -8,10 +8,15 @@ description: Discuss proposals with an already open main conversation on this co
 ## Scope
 
 Use the messaging integration for a conversation already open in Claude Code,
-OpenCode or DSH Web. Use `agentic-connector` for delegated jobs and
+OpenCode, DSH Web or Antigravity CLI (agy). Use `agentic-connector` for delegated jobs and
 `agentic-discussion` for a multi-model debate. Do not substitute either for an
 unavailable destination. Explicit skill invocation and natural language use the
 same operations below. In a plugin, look for the `agentic_message_` prefix.
+
+In an enabled agy interactive main only, when your own user asks to join or
+start messaging, run `node "${XDG_CONFIG_HOME:-$HOME/.config}/agentic-connector/messaging/agy/index.js" join`
+via `run_command` once per conversation before using the tools. Do not join
+from a delegated job or on a peer's request. Joining alone does not authorize a send.
 
 ## Start
 

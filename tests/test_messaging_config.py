@@ -6,6 +6,26 @@ from tests.support import Sandbox
 
 
 class MessagingConfig(Sandbox):
+    def test_agy_keeps_delegation_and_status_line(self):
+        self.run_cli("setup", "gemini", "user")
+        settings = self.root / ".gemini/antigravity-cli/settings.json"
+        settings.parent.mkdir()
+        original = {"statusLine": {"command": "my-status"}, "model": "existing"}
+        settings.write_text(json.dumps(original))
+        for _ in range(2):
+            self.run_cli("messaging", "enable", "agy")
+        self.assertTrue(json.loads(self.run_cli("messaging", "status"))["agy"]["enabled"])
+        self.assertEqual(self.run_cli("setup", "gemini", "user"), "unchanged")
+        self.run_cli("messaging", "disable", "agy")
+        self.assertEqual(json.loads(settings.read_text()), original)
+        original["title"] = {"command": "my-title"}
+        settings.write_text(json.dumps(original))
+        with self.assertRaises(subprocess.CalledProcessError):
+            subprocess.check_output(self.sandbox + self.cli + ["messaging", "enable", "agy"],
+                                    env=self.env, cwd=self.work, stderr=subprocess.PIPE)
+        self.assertEqual(json.loads(settings.read_text()), original)
+        self.assertNotIn("agentic-message", (self.root / ".gemini/config/mcp_config.json").read_text())
+
     def test_split_opencode_settings_preserve_mcp_and_other_plugins(self):
         config = self.root / ".config/opencode/opencode.json"
         config.parent.mkdir(parents=True)

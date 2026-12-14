@@ -10,6 +10,7 @@ use clap::{Subcommand, ValueEnum};
 
 #[derive(Clone, Copy, ValueEnum, PartialEq, Eq)]
 pub enum Product {
+    Agy,
     Claude,
     Opencode,
     Dsh,
@@ -17,6 +18,7 @@ pub enum Product {
 impl Product {
     fn name(self) -> &'static str {
         match self {
+            Self::Agy => "agy",
             Self::Claude => "claude",
             Self::Opencode => "opencode",
             Self::Dsh => "dsh",
@@ -51,7 +53,7 @@ pub fn run(action: Command) -> Result<()> {
         Command::Status => {
             let counts = transport::admin("status", "")?;
             let mut status = json!({});
-            for product in [Product::Claude, Product::Opencode, Product::Dsh] {
+            for &product in Product::value_variants() {
                 let name = product.name();
                 status[name] = json!({"enabled":config::enabled(product)?,"participants":counts[name].as_u64().unwrap_or(0)});
             }

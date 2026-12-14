@@ -23,6 +23,7 @@ pub(super) fn plan_install(product: Product, dir: &Path) -> Result<Vec<Edit>> {
     let mut files = vec![];
     let mut package = json!({"name":ID,"version":crate::VERSION,"type":"module","main":"./index.js","exports":{".":"./index.js","./cli":"./index.js","./server":"./index.js","./tui":"./index.js","./package.json":"./package.json"}});
     let code = match product {
+        Product::Agy => include_str!("../agy.js"),
         Product::Dsh => {
             package["dsh"] = json!({"client":{"platform":"web","inject":["@deepseek-ai/dsh-api-session-controller"]}});
             package["exports"]["./client"] = json!("./client.js");

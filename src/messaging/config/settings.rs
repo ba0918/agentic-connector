@@ -104,9 +104,15 @@ pub(super) fn evaluate(
     let found = match product {
         Product::Dsh => return cordis_patch(old, &entry, action),
         Product::Opencode => update_array(&mut text, &["plugins"], &json!(dir), action)?,
-        Product::Claude if path.ends_with(".claude.json") => {
-            claude_server(&mut text, &entry, action)?
+        Product::Claude if path.ends_with(".claude.json") => server(
+            &mut text,
+            json!({"command":"node","args":[entry],"type":"stdio"}),
+            action,
+        )?,
+        Product::Agy if path.ends_with("mcp_config.json") => {
+            server(&mut text, json!({"command":"node","args":[entry]}), action)?
         }
+        Product::Agy => agy_title(&mut text, &entry, action)?,
         Product::Claude => claude_hooks(&mut text, &entry, action)?,
     };
     Ok((text, found))
@@ -137,10 +143,35 @@ fn cordis_patch(old: &str, entry: &Path, action: Action) -> Result<(String, bool
 
     Ok((text, found))
 }
-fn claude_server(text: &mut String, entry: &Path, action: Action) -> Result<bool> {
+fn agy_title(text: &mut String, entry: &Path, action: Action) -> Result<bool> {
+    let mut data = unique(&parse(text, false)?).context("conflict")?;
+    let settings = data.as_object_mut().context("conflict")?;
+    let path = entry
+        .to_str()
+        .context("invalid path")?
+        .replace('\'', "'\\''");
+    let title = json!({"type":"command","command":format!("node '{path}' title")});
+    let found = settings.get("title") == Some(&title);
+    if let Some(install) = action.desired() {
+        ensure!(
+            found || !settings.contains_key("title"),
+            "conflict: existing agy title command"
+        );
+        if install != found {
+            if install {
+                settings.insert("title".into(), title);
+            } else {
+                settings.remove("title");
+            }
+            *text = serde_json::to_string_pretty(&data)?;
+        }
+    }
+    Ok(found)
+}
+
+fn server(text: &mut String, item: Value, action: Action) -> Result<bool> {
     let mut data = unique(&parse(text, false)?).context("conflict")?;
     ensure!(data.is_object(), "conflict");
-    let item = json!({"command":"node","args":[entry],"type":"stdio"});
     let servers = data
         .as_object_mut()
         .context("conflict")?

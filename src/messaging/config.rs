@@ -58,6 +58,13 @@ fn opencode_settings(base: &Path, plugin: &Path) -> Result<PathBuf> {
 
 fn files(product: Product, plugin: &Path) -> Result<Vec<PathBuf>> {
     let paths = match product {
+        Product::Agy => {
+            let base = storage::home()?.join(".gemini");
+            vec![
+                base.join("config/mcp_config.json"),
+                base.join("antigravity-cli/settings.json"),
+            ]
+        }
         Product::Claude => {
             let home = storage::home()?;
             let cfg = env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);

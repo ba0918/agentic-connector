@@ -51,12 +51,20 @@ To import destinations, pass a JSON array of MCP `register` arguments to `agenti
 agentic-connector messaging enable claude    # Claude Code interactive CLI
 agentic-connector messaging enable opencode  # OpenCode V2 TUI
 agentic-connector messaging enable dsh       # DeepSeek Harness Web
+agentic-connector messaging enable agy       # Antigravity interactive CLI
 agentic-connector messaging status
 ```
 
+For agy (tested with 1.5.30), put `node` on `PATH` and ask the interactive main to run
+`node "${XDG_CONFIG_HOME:-$HOME/.config}/agentic-connector/messaging/agy/index.js" join`
+once per conversation. Switching conversations leaves the old one. The integration
+uses the terminal `title` command and refuses to replace a custom one. An existing
+`statusLine` is compatible. As with other `agentapi send-message` calls, the text
+is a process argument while the command runs.
+
 `status` shows settings and participation counts by product. Install the [agentic-message skill](.agents/skills/agentic-message/SKILL.md) using the skill commands below. Ask “Send this proposal to the design conversation.” The main uses `peers` to find open conversations and asks you to choose if names overlap. Replies arrive in the existing conversation. The peer's message cannot authorize edits on your behalf.
 
-After a disconnect or eight questions and answers, ask a participant to resume the thread. Use `agentic-connector messaging disable opencode` (or `claude` or `dsh`) to disconnect that product's conversations and remove its integration.
+After a disconnect or eight questions and answers, ask a participant to resume the thread. Use `agentic-connector messaging disable opencode` (or `claude`, `dsh`, `agy`) to disconnect that product's conversations and remove its integration.
 
 **Shared archive:** Both working directories refer to one thread record in the bounded activity archive. Other MCP connections with the same account and archive location can also read it. Deleting the record from either directory removes it for both.
 

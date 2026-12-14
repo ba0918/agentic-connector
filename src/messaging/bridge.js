@@ -182,7 +182,7 @@ export class Screen {
   }
   async deliver(event) {
     try {
-      if (event.event === 'resume' && event.waiting && this.product !== 'claude') {
+      if (event.event === 'resume' && event.waiting && !['claude', 'agy'].includes(this.product)) {
         await this.adapter.notify(event);
         return 'delivered';
       }

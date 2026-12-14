@@ -168,21 +168,13 @@ impl View {
 }
 
 fn message(item: &Value) -> String {
-    if item["message"].is_string() {
-        return clean(&format!(
-            "{} {} → {} | {} [{}]\n{}",
-            time(&item["time"]),
-            field(item, "from"),
-            field(item, "to"),
-            field(item, "kind"),
-            field(item, "status"),
-            field(item, "text")
-        ));
-    }
+    let round = item["round"]
+        .as_u64()
+        .map(|n| format!(" round {n}"))
+        .unwrap_or_default();
     let mut out = format!(
-        "{} round {} | {} → {} | {} [{}]",
+        "{}{round} | {} → {} | {} [{}]",
         time(&item["time"]),
-        item["round"],
         field(item, "from"),
         field(item, "to"),
         field(item, "kind"),
@@ -196,6 +188,14 @@ fn message(item: &Value) -> String {
         out.push_str("\n[missing from here]")
     }
     clean(&out)
+}
+
+fn locations(row: &Value) -> String {
+    let cwd = field(row, "cwd");
+    match row["peer_cwd"].as_str() {
+        Some(peer) => format!("{cwd} ↔ {peer}"),
+        None => cwd.to_owned(),
+    }
 }
 
 pub fn show(id: &str) -> Result<()> {
@@ -333,8 +333,7 @@ impl Reader {
         self.layout(&view, width.min(112));
         let mut screen = vec![
             Text::title(&view.row, false).clipped(width, color),
-            Text::detail(&format!("{}  ·  {}", field(&view.row, "cwd"), key_id))
-                .clipped(width, color),
+            Text::detail(&format!("{}  ·  {}", locations(&view.row), key_id)).clipped(width, color),
             Text::controls(self.frozen.is_some(), self.unread, &view.conclusion)
                 .clipped(width, color),
         ];
@@ -365,7 +364,7 @@ fn list_screen(
         .take(count)
     {
         screen.push(Text::title(row, i == selected).clipped(width, color));
-        screen.push(Text::detail(field(row, "cwd")).clipped(width, color));
+        screen.push(Text::detail(&locations(row)).clipped(width, color));
         screen.push(
             Text::detail(&format!("{}  ·  {}", field(row, "id"), time(&row["time"])))
                 .clipped(width, color),

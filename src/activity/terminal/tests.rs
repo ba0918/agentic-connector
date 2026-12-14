@@ -2,6 +2,22 @@ use super::watch::Display;
 use super::*;
 
 #[test]
+fn watch_distinguishes_thread_turns_and_both_locations() {
+    let row = json!({"id":"a","thread":"t","cwd":"/one","peer_cwd":"/two","status":"waiting"});
+    let rows = list_screen(std::slice::from_ref(&row), 0, 120, 20, false).join("\n");
+    assert!(rows.contains("/one") && rows.contains("/two"));
+    for kind in ["proposal", "question", "waiting", "answer", "conclusion"] {
+        let item = json!({"kind":kind,"message":"m","status":"delivered","text":"body"});
+        let view = View {
+            row: row.clone(),
+            items: vec![item],
+            conclusion: String::new(),
+        };
+        assert!(Text::conversation(&view).text.to_lowercase().contains(kind));
+    }
+}
+
+#[test]
 fn idle_frames_write_nothing_and_shorter_frames_erase_only_stale_rows() -> Result<()> {
     let mut display = Display::default();
     let mut out = Vec::new();

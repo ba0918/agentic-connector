@@ -12,7 +12,7 @@ pub(super) struct Text {
 fn status(value: &str) -> ContentStyle {
     let style = ContentStyle::new();
     match value {
-        "answered" | "recorded" | "finished" | "following" => style.green(),
+        "answered" | "recorded" | "finished" | "following" | "delivered" | "open" => style.green(),
         "receiving" | "running" | "starting" | "pending" | "paused" => style.yellow(),
         "sent" => style.dim(),
         _ => style.red().bold(),
@@ -137,6 +137,9 @@ impl Text {
             let kind = field(item, "kind");
             let (label, accent) = match kind {
                 "request" => ("REQUEST", normal.dim()),
+                "proposal" => ("PROPOSAL", normal.bold()),
+                "question" => ("QUESTION", normal.bold()),
+                "waiting" => ("WAITING", normal.yellow()),
                 "conclusion" => ("CONCLUSION", normal.bold().green()),
                 _ => ("ANSWER", normal.bold()),
             };
@@ -149,7 +152,10 @@ impl Text {
             out.push(&format!("  [{state}]"), status(state));
             let timestamp = time(&item["time"]);
             let clock = timestamp.get(11..19).unwrap_or("-");
-            out.push(&format!("  R{} · {clock} UTC", item["round"]), normal.dim());
+            if let Some(round) = item["round"].as_u64() {
+                out.push(&format!("  R{round}"), normal.dim());
+            }
+            out.push(&format!(" · {clock} UTC"), normal.dim());
             if let Some(text) = item["text"].as_str() {
                 out.markdown(&clean(text));
             }

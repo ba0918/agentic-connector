@@ -39,8 +39,10 @@ Use `reply {thread,to_message,kind,text}` targeting the latest incoming message.
 Use `question` for clarification, `answer` to respond, and `conclusion` to
 finish. When you need a decision, send `waiting` once before your substantive
 reply, ask the user, and continue other work. After the decision reply to the
-original message. On receiving `waiting`, do not prompt the peer. On a conclusion
-do not reply; report agreement and outstanding issues to the initiating user.
+original message. On receiving `waiting`, do not prompt the peer. Never reply
+to a conclusion. If you started the thread, report agreement and outstanding
+issues to your user whether you sent or received the conclusion. If you sent it,
+distinguish acceptance from delivery and report any delivery failure or uncertainty.
 
 ## Control
 

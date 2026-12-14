@@ -186,6 +186,10 @@ impl Hub {
             let Ok(product) = Product::from_str(&c.product, false) else {
                 return;
             };
+            if !config::enabled(product).unwrap_or(false) {
+                self.send(id, error("disabled"), r);
+                return;
+            }
             if config::authenticate(product, params).is_err() {
                 self.send(id, error("invalid_screen"), r);
                 return;

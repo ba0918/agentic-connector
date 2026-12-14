@@ -92,9 +92,28 @@ class Messaging(Sandbox):
         self.addCleanup(proc.stdin.close)
         return Screen(proc)
 
-    def signed(self, name, path=None, proof=None, product="opencode"):
+    def plugin_dir(self, product):
+        if product == "claude":
+            config = Path(self.env.get("CLAUDE_CONFIG_DIR", self.root)) / ".claude.json"
+            server = json.loads(config.read_text())["mcpServers"]["agentic-message"]
+            return Path(server["args"][0]).parent
+        if product == "dsh":
+            config = Path(self.env.get("DSH_HOME", self.root / ".dsh")) / "cordis.patch.yml"
+            lines = iter(line.strip() for line in config.read_text().splitlines())
+            next(line for line in lines if line.removeprefix("- ").strip() == "id: agentic-message")
+            entry = next(line for line in lines if line.startswith("name:"))
+            return Path(json.loads(entry.removeprefix("name:"))).parent
         config = Path(self.env.get("XDG_CONFIG_HOME", self.root / ".config"))
-        key = (config / "agentic-connector/messaging" / product / ".binding").read_bytes()
+        plugins = json.loads((config / "opencode/opencode.json").read_text())["plugins"]
+        for plugin in plugins:
+            package = Path(plugin) / "package.json"
+            if package.is_absolute() and package.is_file():
+                if json.loads(package.read_text()).get("name") == "agentic-message":
+                    return package.parent
+        self.fail("Messaging plugin not registered")
+
+    def signed(self, name, path=None, proof=None, product="opencode"):
+        key = (self.plugin_dir(product) / ".binding").read_bytes()
         cwd = str(path or self.work)
         data = [product, "test", name, cwd, proof, proof is None]
         payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()

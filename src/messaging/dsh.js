@@ -15,11 +15,27 @@ export function apply(ctx) {
   }
   const checks = new Map();
   const inserted = new Set();
+  const retired = new WeakSet();
+  function retire(agent) {
+    retired.add(agent);
+    for (const screen of screens.values()) {
+      if (screen.adapter.agent === agent) screen.close();
+    }
+    for (const [proof, old] of detached) {
+      if (old.screen.adapter.agent === agent) forget(proof, true);
+    }
+  }
+  ctx.on('agent/disposed', ({ agent }) => retire(agent));
   ctx.on('agent/inbox/inserted', ({ message }) => {
     if (message.source?.kind === 'agentic-message') inserted.add(message.id);
   });
   ctx.on('agent/created', ({ agent }) => {
     if (agent.session.header.origin === 'subagent') return;
+    for (const screen of [...screens.values(), ...Array.from(detached.values(), (v) => v.screen)]) {
+      if (screen.view.session === agent.session.id && screen.adapter.agent !== agent) {
+        retire(screen.adapter.agent);
+      }
+    }
     for (const { name, inputSchema, description } of tools) {
       const parameters = Object.fromEntries(
         Object.entries(inputSchema.properties).map((
@@ -118,7 +134,7 @@ export function apply(ctx) {
           res.writeHead(409).end();
           return;
         }
-        const agent = ctx.agents.list().find((a) => a.session.id === session);
+        const agent = ctx.agents.list().find((a) => a.session.id === session && !retired.has(a));
         if (
           !agent || agent.session.header.origin === 'subagent' ||
           ctx.agents.get(agent.id) !== agent ||
@@ -175,7 +191,7 @@ export function apply(ctx) {
             if (screens.get(proof) === screen) screens.delete(proof);
             for (const check of activeChecks) checks.get(check)?.();
             if (!res.destroyed && !res.writableEnded) {
-              res.end(JSON.stringify({ closed: true }) + '\n');
+              res.end(JSON.stringify({ closed: !retired.has(agent) }) + '\n');
             }
           },
         });

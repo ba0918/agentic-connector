@@ -119,11 +119,9 @@ async function setup(api) {
       const opening = openings.get(id);
       if (opening.running) continue;
       opening.running = true;
-      update(id, opening).catch(() => {
-        if (openings.get(id) !== opening) return;
-        screens.get(id)?.close(false);
-        screens.delete(id);
-      }).finally(() => opening.running = false);
+      // A failed refresh says nothing about tab lifetime. Keep the channel
+      // available for an explicit leave; delivery still requires a fresh check.
+      update(id, opening).catch(() => {}).finally(() => opening.running = false);
     }
   }
   const dispose = createRoot((dispose) => {

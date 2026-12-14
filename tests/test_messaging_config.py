@@ -6,6 +6,55 @@ from tests.support import Sandbox
 
 
 class MessagingConfig(Sandbox):
+    def test_split_opencode_settings_preserve_mcp_and_other_plugins(self):
+        config = self.root / ".config/opencode/opencode.json"
+        config.parent.mkdir(parents=True)
+        config.write_text('{"plugins":["guardian"],"permission":{"edit":"ask"}}')
+        mcp = config.with_suffix(".jsonc")
+        mcp.write_text('{ // managed separately\n "mcp":{"servers":{}} }')
+        self.run_cli("setup", "opencode", "user")
+        original = mcp.read_bytes()
+        self.assertFalse(json.loads(self.run_cli("messaging", "status"))["opencode"]["enabled"])
+        for _ in range(2):
+            self.run_cli("messaging", "enable", "opencode")
+        self.assertTrue(json.loads(self.run_cli("messaging", "status"))["opencode"]["enabled"])
+        self.assertEqual(len(json.loads(config.read_text())["plugins"]), 2)
+        self.assertEqual(self.run_cli("setup", "opencode", "user"), "unchanged")
+        self.run_cli("messaging", "disable", "opencode")
+        self.assertEqual(json.loads(config.read_text()),
+                         {"plugins": ["guardian"], "permission": {"edit": "ask"}})
+        self.assertEqual(mcp.read_bytes(), original)
+
+    def test_opencode_keeps_existing_registration_when_second_file_appears(self):
+        config = self.root / ".config/opencode/opencode.jsonc"
+        config.parent.mkdir(parents=True)
+        config.write_text('{"plugins":["other"]}')
+        self.run_cli("messaging", "enable", "opencode")
+        other = config.with_suffix(".json")
+        other.write_text('{"plugins":["guardian"]}')
+        before = config.read_bytes(), other.read_bytes()
+        self.assertTrue(json.loads(self.run_cli("messaging", "status"))["opencode"]["enabled"])
+        self.run_cli("messaging", "enable", "opencode")
+        self.assertEqual((config.read_bytes(), other.read_bytes()), before)
+        self.run_cli("messaging", "disable", "opencode")
+        self.assertEqual(json.loads(config.read_text())["plugins"], ["other"])
+        self.assertEqual(other.read_bytes(), before[1])
+
+    def test_duplicate_opencode_plugin_is_not_silently_removed(self):
+        self.run_cli("messaging", "enable", "opencode")
+        config = self.root / ".config/opencode/opencode.json"
+        other = config.with_suffix(".jsonc")
+        original = config.read_bytes()
+        other.write_bytes(original)
+        for action in ("enable", "disable"):
+            result = subprocess.run(self.sandbox + self.cli + ["messaging", action, "opencode"],
+                                    cwd=self.work, env=self.env, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"conflict", result.stderr)
+            self.assertEqual((config.read_bytes(), other.read_bytes()), (original, original))
+        other.unlink()
+        self.assertTrue(json.loads(self.run_cli("messaging", "status"))["opencode"]["enabled"])
+
     def test_status_reads_annotated_settings_without_rewriting(self):
         self.run_cli("messaging", "enable", "opencode")
         self.run_cli("messaging", "enable", "dsh")

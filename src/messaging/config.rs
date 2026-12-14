@@ -9,7 +9,7 @@ use anyhow::{Context, Result, ensure};
 pub(super) use auth::authenticate;
 use settings::Action;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
@@ -35,17 +35,28 @@ fn installations(text: Option<&str>) -> Result<Vec<Installation>> {
     Ok(serde_json::from_str(text.unwrap_or("[]"))?)
 }
 
-fn opencode_settings(base: &Path) -> Result<PathBuf> {
+fn opencode_settings(base: &Path, plugin: &Path) -> Result<PathBuf> {
     let path = base.join("opencode.json");
     let alt = base.join("opencode.jsonc");
-    ensure!(
-        !(alt.try_exists()? && path.try_exists()?),
-        "conflict: multiple OpenCode settings"
-    );
-    Ok(if alt.try_exists()? { alt } else { path })
+    if !alt.try_exists()? {
+        return Ok(path);
+    }
+    if !path.try_exists()? {
+        return Ok(alt);
+    }
+    // OpenCode loads both files. Keep an existing registration where it
+    // is, otherwise use the same default as a fresh installation.
+    match (
+        registered(Product::Opencode, plugin, &path)?,
+        registered(Product::Opencode, plugin, &alt)?,
+    ) {
+        (true, true) => anyhow::bail!("conflict: duplicate OpenCode messaging plugin"),
+        (false, true) => Ok(alt),
+        _ => Ok(path),
+    }
 }
 
-fn files(product: Product) -> Result<Vec<PathBuf>> {
+fn files(product: Product, plugin: &Path) -> Result<Vec<PathBuf>> {
     let paths = match product {
         Product::Claude => {
             let home = storage::home()?;
@@ -56,7 +67,10 @@ fn files(product: Product) -> Result<Vec<PathBuf>> {
                     .join("settings.json"),
             ]
         }
-        Product::Opencode => vec![opencode_settings(&storage::config()?.join("opencode"))?],
+        Product::Opencode => vec![opencode_settings(
+            &storage::config()?.join("opencode"),
+            plugin,
+        )?],
         Product::Dsh => vec![setup::dsh::settings()?],
     };
     paths
@@ -76,7 +90,7 @@ fn read(path: &Path) -> Result<String> {
 
 pub fn enabled(product: Product) -> Result<bool> {
     let dir = root(product)?;
-    let paths = files(product)?;
+    let paths = files(product, &dir)?;
     if !configured(product, &dir, &paths)? {
         return Ok(false);
     }
@@ -85,9 +99,14 @@ pub fn enabled(product: Product) -> Result<bool> {
     Ok(installations(registered.as_deref())?.contains(&(dir, paths)))
 }
 
+fn registered(product: Product, dir: &Path, path: &Path) -> Result<bool> {
+    let (_, found) = settings::evaluate(product, dir, path, &read(path)?, Action::Inspect)?;
+    Ok(found)
+}
+
 fn configured(product: Product, dir: &Path, paths: &[PathBuf]) -> Result<bool> {
     for p in paths {
-        if !settings::evaluate(product, dir, p, &read(p)?, Action::Inspect)?.1 {
+        if !registered(product, dir, p)? {
             return Ok(false);
         }
     }
@@ -133,9 +152,9 @@ fn reconcile_profiles(
     install: bool,
 ) -> Result<Option<Installation>> {
     if product == Product::Opencode {
-        for (_, paths) in entries.iter_mut() {
+        for (dir, paths) in entries.iter_mut() {
             for path in paths {
-                *path = opencode_settings(path.parent().context("invalid settings path")?)?;
+                *path = opencode_settings(path.parent().context("invalid settings path")?, dir)?;
             }
         }
         entries.sort();
@@ -144,7 +163,9 @@ fn reconcile_profiles(
     if !install {
         return Ok(None);
     }
-    let entry = (root(product)?, files(product)?);
+    let dir = root(product)?;
+    let paths = files(product, &dir)?;
+    let entry = (dir, paths);
     if !entries.contains(&entry) {
         entries.push(entry.clone());
     }
@@ -160,7 +181,7 @@ fn plan_settings(
     for (path, target) in targets {
         if product == Product::Opencode {
             let parent = path.parent().context("invalid settings path")?;
-            let active = opencode_settings(parent)?;
+            let active = opencode_settings(parent, target.plugin)?;
             ensure!(path == active, "conflict: OpenCode settings moved");
         }
         let action = match (target.selected, install) {
@@ -193,10 +214,19 @@ pub fn set(product: Product, install: bool) -> Result<()> {
     let current = reconcile_profiles(product, &mut entries, install)?;
     let targets = settings_targets(&entries, current.as_ref())?;
     // Taking a lock creates its parent and file, even for a deleted profile.
-    let _locks = targets
+    let mut lock_paths = BTreeSet::new();
+    for (path, target) in &targets {
+        if target.selected {
+            lock_paths.insert(path.clone());
+            // setup serializes edits to both OpenCode files on the JSON lock.
+            if product == Product::Opencode {
+                lock_paths.insert(path.with_extension("json"));
+            }
+        }
+    }
+    let _locks = lock_paths
         .iter()
-        .filter(|(_, target)| target.selected)
-        .map(|(path, _)| storage::lock(path))
+        .map(|path| storage::lock(path))
         .collect::<std::io::Result<Vec<_>>>()?;
     let mut edits = plan_settings(product, targets, install)?;
     if !install {

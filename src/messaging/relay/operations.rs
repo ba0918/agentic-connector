@@ -16,20 +16,17 @@ impl Hub {
                 "Continue the discussion on your turn. Use to_message as the reply target."
             });
         }
-        for (side, peer) in t.parties.iter().enumerate() {
-            if only.is_some_and(|s| s != side) {
-                continue;
-            }
-            let views = self.views(peer);
-            for (i, id) in views.into_iter().enumerate() {
-                if i != 0 && t.reason == "resumed" {
-                    continue;
-                }
+        if let Some(screen) = only {
+            self.send(screen, data, &Value::Null);
+            return;
+        }
+        for peer in &t.parties {
+            for id in self.views(peer) {
                 self.send(id, data.clone(), &Value::Null)
             }
         }
     }
-    pub(super) fn operation(&mut self, id: usize, me: &str, r: &Value) {
+    pub(super) fn operation(&mut self, id: usize, me: &str, r: &Value, verified: Option<usize>) {
         let args = &r["params"];
         let method = string(r, "method");
         if method == "send_message" {
@@ -96,13 +93,24 @@ impl Hub {
                         .iter()
                         .all(|k| self.peers.get(k).and_then(Peer::screen).is_some())
                     && !self.peers[&t.parties[t.turn.next]].undo
-                    && t.turn.resume() =>
+                    && t.turn.can_resume() =>
             {
-                t.reason = "resumed";
-                t.originals = None;
-                t.record();
-                self.send(id, t.status(), r);
-                self.notify(&t, Some(t.turn.next));
+                let next = &t.parties[t.turn.next];
+                let peer = &self.peers[next];
+                if peer.public["product"] == "opencode" && verified.is_none() {
+                    self.challenge(id, next, r);
+                } else if let Some(screen) = verified.or_else(|| peer.screen())
+                    && self.clients.get(&screen).is_some_and(|c| c.peer == *next)
+                {
+                    t.turn.resume();
+                    t.reason = "resumed";
+                    t.originals = None;
+                    t.record();
+                    self.send(id, t.status(), r);
+                    self.notify(&t, Some(screen));
+                } else {
+                    self.send(id, error("unavailable"), r);
+                }
             }
             "reply" => {
                 let kind = string(args, "kind");

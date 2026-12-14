@@ -107,7 +107,10 @@ export class Screen {
       const active = event.to === this.id &&
         await Promise.resolve().then(() => this.adapter.check()).catch(() => false);
       if (proc === this.proc && !this.closed) {
-        this.write('verified', { challenge: event.challenge, active: !!active });
+        this.write('verified', {
+          challenge: event.challenge,
+          active: event.resume ? active === true && this.adapter.current() === true : !!active,
+        });
       }
       return;
     }
@@ -117,7 +120,10 @@ export class Screen {
       if (event.state === 'closed') this.threads.delete(thread);
       if (
         event.reason === 'resumed' && event.state === 'open' && event.next === this.id &&
-        this.product !== 'claude' && await this.adapter.check() === true && !this.closed &&
+        this.product !== 'claude' &&
+        (this.product === 'opencode' ? this.adapter.current() : await this.adapter.check()) ===
+          true &&
+        !this.closed &&
         proc === this.proc && this.threads.has(thread)
       ) {
         return this.adapter.deliver(

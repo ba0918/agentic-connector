@@ -61,15 +61,14 @@ impl Turn {
             }
         }
     }
-    pub fn resume(&mut self) -> bool {
-        if self.state == State::Closed || (!self.disconnected && self.state != State::Paused) {
-            return false;
-        }
+    pub fn can_resume(&self) -> bool {
+        self.state != State::Closed && (self.disconnected || self.state == State::Paused)
+    }
+    pub fn resume(&mut self) {
         self.disconnected = false;
         if self.state == State::Paused {
             self.remaining = 8;
             self.state = State::Open;
         }
-        true
     }
 }

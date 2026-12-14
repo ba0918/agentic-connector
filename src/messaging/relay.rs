@@ -171,7 +171,11 @@ impl Hub {
             self.verified(id, string(params, "challenge"), params["active"] == true);
             return;
         }
-        if self.challenges.values().any(|check| check.caller == id) {
+        if self
+            .challenges
+            .values()
+            .any(|check| check.caller == id && check.request["method"] == "join")
+        {
             self.send(id, error("not_joined"), r);
             return;
         }
@@ -182,26 +186,7 @@ impl Hub {
             if params["caller"] == true
                 && let Some(peer) = result["id"].as_str()
             {
-                let challenge = new_id();
-                let screens: HashSet<_> =
-                    self.peers[peer].views.values().flatten().copied().collect();
-                for screen in &screens {
-                    self.send(
-                        *screen,
-                        json!({"event":"verify","challenge":challenge,"to":peer}),
-                        &Value::Null,
-                    );
-                }
-                self.challenges.insert(
-                    challenge,
-                    Challenge {
-                        caller: id,
-                        peer: peer.to_owned(),
-                        screens,
-                        request: r.clone(),
-                        since: Instant::now(),
-                    },
-                );
+                self.challenge(id, peer, r);
                 return;
             }
             result
@@ -229,10 +214,32 @@ impl Hub {
         } else if method == "peers" {
             json!({"items":self.peers.iter().filter_map(|(k,p)|(k!=&me && p.screen().is_some() && !p.undo).then_some(&p.public)).collect::<Vec<_>>()})
         } else {
-            self.operation(id, &me, r);
+            self.operation(id, &me, r, None);
             return;
         };
         self.send(id, result, r);
+    }
+    fn challenge(&mut self, caller: usize, peer: &str, request: &Value) {
+        let challenge = new_id();
+        let screens: HashSet<_> = self.peers[peer].views.values().flatten().copied().collect();
+        let resume = request["method"] == "thread_control";
+        for screen in &screens {
+            self.send(
+                *screen,
+                json!({"event":"verify","challenge":challenge,"to":peer,"resume":resume}),
+                &Value::Null,
+            );
+        }
+        self.challenges.insert(
+            challenge,
+            Challenge {
+                caller,
+                peer: peer.to_owned(),
+                screens,
+                request: request.clone(),
+                since: Instant::now(),
+            },
+        );
     }
     fn verified(&mut self, id: usize, key: &str, active: bool) {
         let Some(check) = self.challenges.get_mut(key) else {
@@ -248,7 +255,14 @@ impl Hub {
         let Some(check) = self.challenges.remove(key) else {
             return;
         };
-        if valid && let Some(c) = self.clients.get_mut(&check.caller) {
+        if check.request["method"] == "thread_control" {
+            if valid && let Some(c) = self.clients.get(&check.caller) {
+                let me = c.peer.clone();
+                self.operation(check.caller, &me, &check.request, Some(id));
+            } else {
+                self.send(check.caller, error("unavailable"), &check.request);
+            }
+        } else if valid && let Some(c) = self.clients.get_mut(&check.caller) {
             c.peer = check.peer.clone();
             c.caller = true;
             self.send(check.caller, json!({"id":check.peer}), &check.request);

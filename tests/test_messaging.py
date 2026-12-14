@@ -21,6 +21,13 @@ class Screen:
         self.write(method=method, params=params)
         return self.read()
 
+    def resume(self, thread, recipient, available=True):
+        self.write(method="thread_control", params={"thread": thread, "action": "resume"})
+        check = recipient.read()
+        recipient.write(method="verified", params={"challenge": check["challenge"],
+                                                   "active": available})
+        return self.read()
+
 
 class Messaging(Sandbox):
     def test_preserve_claude_permission_globs(self):
@@ -143,7 +150,9 @@ class Messaging(Sandbox):
         back.call("availability", undo=False)
         args = dict(thread=thread, to_message=message, text="next", kind="answer")
         self.assertIn("error", back.call("reply", **args))
-        self.assertEqual(a.call("thread_control", thread=thread, action="resume")["state"], "open")
+        self.assertIn("error", a.resume(thread, back, available=False))
+        self.assertEqual(a.call("thread_status", thread=thread)["state"], "disconnected")
+        self.assertEqual(a.resume(thread, back)["state"], "open")
         self.assertEqual(back.read()["next"], b.id)
         self.assertEqual(back.call("reply", **args)["status"], "accepted")
         self.assertEqual(self.accept(a)["text"], "next")
@@ -217,7 +226,7 @@ class Messaging(Sandbox):
         b.proc.stdin.close()
         self.assertEqual(a.read()["state"], "disconnected")
         back = self.screen("b", proof=b.proof)
-        resumed = a.call("thread_control", thread=result["thread"], action="resume")
+        resumed = a.resume(result["thread"], back)
         self.assertEqual(resumed["state"], "waiting")
         self.assertEqual(back.read()["state"], "waiting")
         self.assertIn("error", back.call("reply", **args))
@@ -380,7 +389,8 @@ class Messaging(Sandbox):
         b = self.screen("b", proof=b.proof)
         self.assertIn("error", b.call("reply", thread=thread, to_message=msg["message"],
                                       kind="question", text="next"))
-        self.assertEqual(a.call("thread_control", thread=thread, action="resume")["state"], "open")
+        self.assertIn("error", a.resume(thread, b, available=False))
+        self.assertEqual(a.resume(thread, b)["state"], "open")
         self.assertEqual(b.read()["next"], b.id)
         for _ in range(8):
             b.call("reply", thread=thread, to_message=msg["message"], kind="answer", text="next")

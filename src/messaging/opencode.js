@@ -53,7 +53,7 @@ async function setup(api) {
     if (openings.get(id) !== opening) return;
     if (!active || !visible().has(id) || session.parentID) return remove(id);
     const cwd = session.location.directory;
-    const undo = !!session.revert;
+    const undo = !!(session.revert || api.data.session.get(id)?.revert);
     const old = screens.get(id);
     if (old?.view.cwd === cwd) {
       if (old.view.undo !== undo) {
@@ -83,8 +83,11 @@ async function setup(api) {
       },
       async check() {
         const current = await api.client.session.get({ sessionID: id });
-        return current.id === id && current.location.directory === cwd && !current.parentID &&
-          this.current() && (current.revert ? 'undo' : true);
+        if (current.id !== id || current.location.directory !== cwd || current.parentID) {
+          return false;
+        }
+        const visible = this.current();
+        return visible === true && current.revert ? 'undo' : visible;
       },
       async deliver(text) {
         const accepted = await api.client.session.synthetic({

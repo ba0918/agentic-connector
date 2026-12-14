@@ -2,10 +2,12 @@ use crate::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
+const MAX_TRANSITIONS: usize = 65536;
+
 #[derive(PartialEq, Eq, Hash)]
 enum Transition {
-    Permission(Value),
-    Tool(Value, String),
+    Permission([u8; 32]),
+    Tool([u8; 32]),
     Plan([u8; 32]),
 }
 
@@ -26,6 +28,7 @@ pub struct Progress {
     idle: f64,
     total: f64,
     last: f64,
+    message_checkpoint: Option<f64>,
     seen: HashSet<Transition>,
 }
 impl Progress {
@@ -34,6 +37,7 @@ impl Progress {
             idle,
             total,
             last: 0.,
+            message_checkpoint: None,
             seen: HashSet::new(),
         }
     }
@@ -52,10 +56,22 @@ impl Progress {
         status: &str,
         transition: Option<Transition>,
     ) -> Option<Value> {
-        if at >= self.limit().0 || transition.is_some_and(|key| !self.seen.insert(key)) {
+        // Eviction would let replayed IDs keep a stalled agent alive indefinitely.
+        if at >= self.limit().0
+            || transition
+                .is_some_and(|key| self.seen.len() >= MAX_TRANSITIONS || !self.seen.insert(key))
+        {
             return None;
         }
         self.last = at;
+        if kind == "message" {
+            if self.message_checkpoint.is_some_and(|last| at - last < 1.) {
+                return None;
+            }
+            self.message_checkpoint = Some(at);
+        } else {
+            self.message_checkpoint = None;
+        }
         Some(json!({"kind":kind,"status":status}))
     }
     pub fn permission(&mut self, at: f64, id: &Value) -> Option<Value> {
@@ -63,7 +79,9 @@ impl Progress {
             at,
             "permission",
             "requested",
-            Some(Transition::Permission(id.clone())),
+            Some(Transition::Permission(
+                Sha256::digest(serde_json::to_vec(id).ok()?).into(),
+            )),
         )
     }
     pub fn update(&mut self, at: f64, event: &Value) -> Option<Value> {
@@ -87,8 +105,10 @@ impl Progress {
                     "tool",
                     status,
                     Some(Transition::Tool(
-                        event.get("toolCallId")?.clone(),
-                        status.into(),
+                        Sha256::digest(
+                            serde_json::to_vec(&(event.get("toolCallId")?, status)).ok()?,
+                        )
+                        .into(),
                     )),
                 )
             }
@@ -104,6 +124,29 @@ impl Progress {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn excess_ids_do_not_evict_replay_protection_or_block_text() {
+        let mut state = Progress::new(5., 30.);
+        for i in 0..MAX_TRANSITIONS {
+            assert!(state.permission(1., &json!(i)).is_some());
+        }
+        assert!(state.permission(2., &json!("new")).is_none());
+        assert!(state.permission(3., &json!(0)).is_none());
+        assert_eq!(state.limit(), (6., "idle"));
+        let chunk = json!({"sessionUpdate":"agent_message_chunk","content":{"text":"x"}});
+        assert!(state.update(4., &chunk).is_some());
+    }
+    #[test]
+    fn continuous_text_extends_idle_without_a_checkpoint_per_chunk() {
+        let mut state = Progress::new(5., 30.);
+        let chunk = json!({"sessionUpdate":"agent_message_chunk","content":{"text":"x"}});
+        assert!(state.update(1., &chunk).is_some());
+        assert!(state.update(1.5, &chunk).is_none());
+        assert_eq!(state.limit(), (6.5, "idle"));
+        assert!(state.update(2., &chunk).is_some());
+        assert!(state.permission(2.1, &json!(1)).is_some());
+        assert!(state.update(2.2, &chunk).is_some());
+    }
     #[test]
     fn replayed_plans_and_cosmetic_changes_do_not_reset_idle() {
         let mut state = Progress::new(5., 30.);

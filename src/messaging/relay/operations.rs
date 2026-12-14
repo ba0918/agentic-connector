@@ -34,7 +34,7 @@ impl Hub {
         let method = string(r, "method");
         if method == "send_message" {
             let to = string(args, "to");
-            let Some(other) = self
+            let Some(_) = self
                 .peers
                 .get(to)
                 .filter(|p| to != me && p.screen().is_some())
@@ -44,15 +44,13 @@ impl Hub {
             };
             let key = new_id();
             let subject = string(args, "subject");
-            let archive =
-                Archive::create(&key, subject, [&self.peers[me].public, &other.public]).ok();
             let t = Thread {
                 originals: None,
                 id: key,
                 subject: subject.into(),
                 parties: [me.into(), to.into()],
                 turn: Turn::default(),
-                archive,
+                archive: None,
                 pending: None,
                 last: String::new(),
                 delivery: "pending",
@@ -73,7 +71,7 @@ impl Hub {
         let Some(mut t) = self.threads.remove(key) else {
             return;
         };
-        if t.archive.as_ref().is_some_and(|a| !a.exists()) {
+        if t.archive.as_ref().is_some_and(Archive::removed) {
             t.archive = None;
         }
         match method {
@@ -151,12 +149,22 @@ impl Hub {
         t.reason = "";
         let mut event = json!({"event":"deliver","thread":t.id,"message":t.last,"from":t.parties[side],"to":to,
             "sender":self.peers[&t.parties[side]].public,"subject":t.subject,"kind":kind,"text":r["params"]["text"]});
-        if let Some(a) = &mut t.archive
+        if kind == "proposal" {
+            t.archive = Archive::create(
+                &event,
+                t.parties.each_ref().map(|id| &self.peers[id].public),
+            )
+            .ok();
+        } else if let Some(a) = &mut t.archive
             && a.append(&event).is_err()
         {
             t.archive = None;
         }
-        self.send(id,json!({"status":"accepted","thread":t.id,"message":t.last,"recorded":t.archive.is_some()}),r);
+        self.send(
+            id,
+            json!({"status":"accepted","thread":t.id,"message":t.last,"recorded":t.recorded()}),
+            r,
+        );
         for view in t
             .parties
             .iter()
@@ -172,7 +180,7 @@ impl Hub {
                 &Value::Null,
             );
         }
-        event["recorded"] = json!(t.archive.is_some());
+        event["recorded"] = json!(t.recorded());
         let offer = json!({"event":"offer","thread":t.id,"message":t.last,"to":to});
         t.pending = Some(Pending {
             since: Instant::now(),

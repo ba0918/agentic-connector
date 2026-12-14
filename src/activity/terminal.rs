@@ -185,6 +185,9 @@ fn message(item: &Value) -> String {
         out.push_str(text);
     }
     if item["status"] == "missing" {
+        if let Some(delivery) = item["delivery"].as_str() {
+            out.push_str(&format!(" [{delivery}]"));
+        }
         out.push_str("\n[missing from here]")
     }
     clean(&out)

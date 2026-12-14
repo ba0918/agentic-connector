@@ -150,6 +150,9 @@ impl Text {
             out.actor(view, field(item, "to"));
             let state = field(item, "status");
             out.push(&format!("  [{state}]"), status(state));
+            if let Some(delivery) = item["delivery"].as_str() {
+                out.push(&format!(" [{delivery}]"), status(delivery));
+            }
             let timestamp = time(&item["time"]);
             let clock = timestamp.get(11..19).unwrap_or("-");
             if let Some(round) = item["round"].as_u64() {

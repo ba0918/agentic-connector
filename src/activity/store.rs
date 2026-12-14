@@ -111,10 +111,14 @@ impl View {
         acquire(&lock, Duration::from_millis(100))?;
         let mut file = File::open(entry.dir.join("meta"))?;
         let running = Entry::running(&entry.dir)?;
+        let live = super::thread::live(&entry.dir)?;
         drop(lock);
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
         let mut meta: Value = serde_json::from_slice(&bytes)?;
+        if !live && meta["thread"].is_string() {
+            meta["state"] = json!("closed");
+        }
         if !running
             && meta["thread"].is_string()
             && let Some(last) = meta["jobs"].as_array_mut().and_then(|jobs| jobs.last_mut())

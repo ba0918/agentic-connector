@@ -66,10 +66,13 @@ struct Thread {
     reason: &'static str,
 }
 impl Thread {
+    fn recorded(&self) -> bool {
+        self.archive.as_ref().is_some_and(Archive::complete)
+    }
     fn status(&self) -> Value {
         json!({"thread":self.id,"state":self.turn.label(),"next":(self.turn.state!=State::Closed).then_some(&self.parties[self.turn.next]),
             "message":self.last,"delivery":self.delivery,"reason":self.reason,
-            "activity_id":self.archive.as_ref().map(Archive::id),"recorded":self.archive.is_some()})
+            "activity_id":self.archive.as_ref().map(Archive::id),"recorded":self.recorded()})
     }
     fn record(&mut self) {
         if let Some(a) = &mut self.archive

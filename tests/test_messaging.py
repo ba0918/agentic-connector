@@ -197,13 +197,21 @@ class Messaging(Sandbox):
             config = Path(self.env.get("CLAUDE_CONFIG_DIR", self.root)) / ".claude.json"
             server = json.loads(config.read_text())["mcpServers"]["agentic-message"]
             return Path(server["args"][0]).parent
-        if product == "dsh":
-            config = Path(self.env.get("DSH_HOME", self.root / ".dsh")) / "cordis.patch.yml"
-            lines = iter(line.strip() for line in config.read_text().splitlines())
-            next(line for line in lines if line.removeprefix("- ").strip() == "id: agentic-message")
-            entry = next(line for line in lines if line.startswith("name:"))
-            return Path(json.loads(entry.removeprefix("name:"))).parent
         config = Path(self.env.get("XDG_CONFIG_HOME", self.root / ".config"))
+        if product == "dsh":
+            # Let status parse the Cordis patch. Mask each candidate only in its
+            # own namespace: only hiding the registered plugin disables DSH.
+            self.assertTrue(json.loads(self.run_cli("messaging", "status"))["dsh"]["enabled"])
+            for package in config.rglob("package.json"):
+                manifest = json.loads(package.read_text())
+                if manifest.get("name") != "agentic-message" or "dsh" not in manifest:
+                    continue
+                masked = self.sandbox[:-1] + ["--tmpfs", str(package.parent), "--"]
+                status = subprocess.check_output(masked + self.cli + ["messaging", "status"],
+                                                 cwd=self.work, env=self.env)
+                if not json.loads(status)["dsh"]["enabled"]:
+                    return package.parent
+            self.fail("No DSH plugin matched the active settings")
         plugins = json.loads((config / "opencode/opencode.json").read_text())["plugins"]
         for plugin in plugins:
             package = Path(plugin) / "package.json"

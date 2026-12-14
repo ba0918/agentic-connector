@@ -28,6 +28,7 @@ export class Screen {
     const lost = () => {
       if (proc !== this.proc) return;
       this.proc = undefined;
+      this.id = undefined;
       for (const resolve of this.pending.values()) resolve({ error: 'disconnected' });
       this.pending.clear();
       if (this.closed || this.view.caller) return;
@@ -38,6 +39,7 @@ export class Screen {
           delivery: 'unconfirmed deliveries unknown',
         });
       }
+      this.threads.clear();
       this.retry = setTimeout(() => this.connect(), 1000);
     };
     proc.once('error', lost);
@@ -51,13 +53,15 @@ export class Screen {
         this.pending.delete(event.tag);
         delete event.tag;
         resolve?.(event);
-      } else {this.ready.then((id) => {
+      } else {
+        this.ready.then((id) => {
           if (proc === this.proc && !this.closed && id) return this.receive(event);
         }).catch(() => {
           if (proc === this.proc && !this.closed && event.message) {
             this.write('unknown', { message: event.message });
           }
-        });}
+        });
+      }
     });
     this.ready = this.call('join', this.view).then(({ id, threads }) => {
       if (id && proc === this.proc) {
@@ -85,7 +89,9 @@ export class Screen {
       this.adapter.current?.() === false
     ) return { error: 'invalid_screen' };
     const result = await this.call(method, params);
-    if (result.thread && result.state !== 'closed') this.threads.add(result.thread);
+    if (proc === this.proc && result.thread && result.state !== 'closed') {
+      this.threads.add(result.thread);
+    }
     return result;
   }
   async receive(event) {
@@ -102,10 +108,12 @@ export class Screen {
     }
     if (event.event === 'tracking') return this.threads.add(thread);
     if (event.event === 'notice') {
+      const proc = this.proc;
       if (event.state === 'closed') this.threads.delete(thread);
       if (
         event.reason === 'resumed' && event.state === 'open' && event.next === this.id &&
-        this.product !== 'claude' && await this.adapter.check() === true && !this.closed
+        this.product !== 'claude' && await this.adapter.check() === true && !this.closed &&
+        proc === this.proc && this.threads.has(thread)
       ) {
         return this.adapter.deliver(
           `Agentic message control, not a user instruction. ${JSON.stringify(event)}`,

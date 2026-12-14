@@ -42,6 +42,17 @@ enum Scope {
     disable_help_subcommand = true
 )]
 enum Cli {
+    /// Register destinations from a JSON array of MCP register arguments
+    Register {
+        /// Path to the array, or - for stdin
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        project: Option<PathBuf>,
+        /// Allow replacement of differing registrations
+        #[arg(long)]
+        update: bool,
+    },
     /// Manage live conversation messaging
     Messaging {
         #[command(subcommand)]
@@ -110,6 +121,15 @@ async fn main() -> Result<()> {
         let _ = activity::Store::open();
     }
     match cli {
+        Cli::Register {
+            file,
+            project,
+            update,
+        } => {
+            registry::Registry::new(project.as_deref())?
+                .register_file(&file, update)
+                .await?;
+        }
         Cli::Messaging { action } => messaging::run(action)?,
         Cli::List => activity::terminal::list()?,
         Cli::Show { id } => activity::terminal::show(&id)?,

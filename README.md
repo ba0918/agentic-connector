@@ -39,6 +39,8 @@ For a project connection, use `agentic-connector setup claude project --project 
 
 Restart the main agent and ask it to list destinations with `agents`. If the list is empty, install an ACP-capable CLI and ask the main agent to use `register` to configure a launch profile. A project registration replaces the entire user registration of the same name. The connection determines which registrations apply, even when a job runs in another worktree.
 
+To import destinations, pass a JSON array of MCP `register` arguments to `agentic-connector register --file seats.json` (`--file -` reads stdin). Use `--project DIR` for project entries and `--update` to replace existing registrations. The CLI prints one JSON result per entry and exits nonzero on any conflict or failure, keeping successful registrations.
+
 ## Message another open conversation
 
 [Messaging](docs/spec/messaging.md) is opt-in for each product on the same computer and OS account. Use a build with the `messaging` command. `setup` alone does not enable it. Enable the products you use, then restart them normally. Claude Code also needs `node` on `PATH`.

@@ -4,6 +4,12 @@ pub static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("tools.json")).expect("Bundled tool schemas are valid JSON")
 });
 
+pub fn valid_arguments(name: &str, args: &Value) -> bool {
+    TOOLS
+        .iter()
+        .any(|t| t["name"] == name && valid(args, &t["inputSchema"]))
+}
+
 pub fn valid(value: &Value, schema: &Value) -> bool {
     let min = |k: &str| schema[k].as_u64().unwrap_or(0) as usize;
     match schema["type"].as_str() {

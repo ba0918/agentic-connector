@@ -16,6 +16,41 @@ class Version(Sandbox):
 
 
 class Registry(Sandbox):
+    def test_register_file_reports_each_result_and_requires_explicit_update(self):
+        client = self.connect()
+        client("register", **registration("a"))
+        changed = dict(registration("a"), model="new", update=True)
+        seats = [changed, {"name": "bad", "private": "not-for-output"}, registration("b")]
+        path = self.work / "seats.json"
+        path.write_text(json.dumps(seats))
+        args = ["register", "--file", str(path)]
+        result = subprocess.run(self.sandbox + self.cli + args, cwd=self.work, env=self.env,
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("not-for-output", result.stdout + result.stderr)
+        self.assertEqual([json.loads(line) for line in result.stdout.splitlines()], [
+            {"name": "a", "status": "conflict"},
+            {"name": "bad", "error": "invalid_arguments"},
+            {"name": "b", "status": "added"},
+        ])
+        self.assertEqual(client("agents"), [registration("a"), registration("b")])
+        path.write_text(json.dumps([changed, registration("b")]))
+        lines = self.run_cli(*args, "--update").splitlines()
+        self.assertEqual([json.loads(line)["status"] for line in lines], ["updated", "unchanged"])
+        self.assertEqual(client("agents")[0]["model"], "new")
+
+    def test_register_stdin_scopes_project_seats(self):
+        item = dict(registration(), scope="project")
+        for flags, expected in [([], {"error": "project_required"}),
+                                (["--project", str(self.work)], {"status": "added"})]:
+            result = subprocess.run(self.sandbox + self.cli + ["register", "--file", "-", *flags],
+                                    input=json.dumps([item]), env=self.env, cwd=self.work,
+                                    text=True, capture_output=True)
+            self.assertEqual(json.loads(result.stdout), dict(name=item["name"], **expected))
+            self.assertEqual(result.returncode, int("error" in expected))
+        self.assertEqual(self.connect()("agents"), [])
+        self.assertEqual(self.connect(self.work)("agents"), [item])
+
     def test_equivalent_timeouts_preserve_registration(self):
         client = self.connect()
         item = registration()

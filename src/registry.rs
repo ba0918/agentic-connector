@@ -1,11 +1,9 @@
-use crate::{
-    Value, directory, json, storage,
-    tools::{TOOLS, valid},
-};
+use crate::{Value, directory, json, storage, tools::valid_arguments};
 use anyhow::{Context, Result, ensure};
 use serde_json::Map;
 use std::{
     fs,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -30,14 +28,10 @@ impl Registry {
         }
         let data: Value = toml::from_str(&fs::read_to_string(&self.path)?)
             .map_err(|_| anyhow::anyhow!("Invalid agent registry"))?;
-        let schema = &TOOLS
-            .iter()
-            .find(|t| t["name"] == "register")
-            .context("Missing schema")?["inputSchema"];
         for (scope, entries) in data.as_object().context("Invalid registry")? {
             for (name, item) in entries.as_object().context("Invalid scope")? {
                 ensure!(
-                    valid(item, schema)
+                    valid_arguments("register", item)
                         && item["name"] == *name
                         && item["scope"] == if scope == "user" { "user" } else { "project" },
                     "Invalid agent registration"
@@ -60,6 +54,40 @@ impl Registry {
         }
         Ok(entries)
     }
+    pub async fn register_file(&self, path: &Path, update: bool) -> Result<()> {
+        let mut text = String::new();
+        if path == Path::new("-") {
+            io::stdin().read_to_string(&mut text)?;
+        } else {
+            text = fs::read_to_string(path)?;
+        }
+        let Some(Value::Array(items)) = crate::json_input::strict_json(&text) else {
+            anyhow::bail!("Expected a JSON array of register arguments with unique keys");
+        };
+        let mut failed = false;
+        for mut item in items {
+            let name = item["name"].as_str().map(str::to_owned);
+            let result = if valid_arguments("register", &item) {
+                // Only the operator, not a file supplied to the CLI, can authorize replacement.
+                item["update"] = json!(update);
+                self.register(item)
+                    .await
+                    .unwrap_or_else(|_| json!({"error":"registry_error"}))
+            } else {
+                json!({"error":"invalid_arguments"})
+            };
+            failed |= result == "conflict" || result.get("error").is_some();
+            let row = if let Some(error) = result.get("error") {
+                json!({"name":name,"error":error})
+            } else {
+                json!({"name":name,"status":result})
+            };
+            writeln!(io::stdout(), "{row}")?;
+        }
+        ensure!(!failed, "One or more registrations failed");
+        Ok(())
+    }
+
     pub async fn register(&self, mut item: Value) -> Result<Value> {
         let scope = if item["scope"] == "project" {
             let Some(scope) = &self.project else {

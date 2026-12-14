@@ -1,7 +1,7 @@
 use crate::{
     NAME, Value, json,
     registry::Registry,
-    tools::{TOOLS, valid},
+    tools::{TOOLS, valid_arguments},
 };
 use anyhow::Result;
 use futures_util::{StreamExt, stream::FuturesUnordered};
@@ -42,10 +42,7 @@ async fn call(
     args: &Value,
     cancel: &watch::Receiver<bool>,
 ) -> Result<Value> {
-    if !TOOLS
-        .iter()
-        .any(|t| t["name"] == name && valid(args, &t["inputSchema"]))
-    {
+    if !valid_arguments(name, args) {
         return Ok(json!({"error":"invalid_arguments"}));
     }
     match name {

@@ -39,6 +39,8 @@ agentic-connector setup dsh user       # DeepSeek Harness
 
 プロジェクトだけに接続する場合は `agentic-connector setup claude project --project "$PWD"` を使う。OpenCode は `claude` を `opencode` に置き換える。Antigravity CLI と DeepSeek Harness はユーザー全体のみ対応する。DSH は全プロファイルで `$DSH_HOME/cordis.patch.yml`（既定は `~/.dsh/cordis.patch.yml`）を読み込む。
 
+CLI で一括登録するには、MCP `register` の引数を JSON 配列にして `agentic-connector register --file seats.json` に渡す。`--file -` なら標準入力から読める。プロジェクト登録は `--project DIR`、既存の登録を置き換える場合は `--update` を指定する。結果は1件1行の JSON。競合や失敗があれば終了コードは非0で、成功分は残る。
+
 ## 開いている別のメインに相談する
 
 [メイン間通信](docs/spec/messaging.md)では、同じPC・同じOSユーザーで開いている会話同士で提案を送受信できる。`messaging` コマンドを含むビルドを使う。`setup` だけでは参加しない。使う製品ごとに連携を有効にし、通常どおり再起動する。Claude Code では `PATH` に `node` が必要になる。

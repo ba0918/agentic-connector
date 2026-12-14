@@ -226,9 +226,6 @@ fn install_files(product: Product) -> Result<()> {
     ensure!(!dir.is_symlink(), "conflict");
     let secret = dir.join(".binding");
     ensure!(!secret.is_symlink(), "conflict");
-    if !secret.try_exists()? {
-        storage::replace(&secret, &uuid::Uuid::new_v4().to_string())?;
-    }
     let manifest = dir.join(".managed");
     let previous = read(&manifest)?;
     let previous: Value = if previous.is_empty() {
@@ -271,6 +268,9 @@ fn install_files(product: Product) -> Result<()> {
         }
         let normalized = format!("{}\n", contents.strip_suffix('\n').unwrap_or(contents));
         hashes[*name] = json!(Sha256::digest(normalized.as_bytes()).as_slice());
+    }
+    if !secret.try_exists()? {
+        storage::replace(&secret, &uuid::Uuid::new_v4().to_string())?;
     }
     for (name, contents) in files {
         if previous[name] != hashes[name] || !dir.join(name).try_exists()? {

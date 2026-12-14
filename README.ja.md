@@ -41,7 +41,7 @@ agentic-connector setup dsh user       # DeepSeek Harness
 
 ## 開いている別のメインに相談する
 
-同じPC・同じOSユーザーで開いている会話同士で提案を送受信できる。`messaging` コマンドを含むビルドを使う。`setup` だけでは参加しない。使う製品ごとに連携を有効にし、通常どおり再起動する。Claude Code では `PATH` に `node` が必要になる。
+[メイン間通信](docs/spec/messaging.md)では、同じPC・同じOSユーザーで開いている会話同士で提案を送受信できる。`messaging` コマンドを含むビルドを使う。`setup` だけでは参加しない。使う製品ごとに連携を有効にし、通常どおり再起動する。Claude Code では `PATH` に `node` が必要になる。
 
 ```bash
 agentic-connector messaging enable claude    # Claude Code 対話 CLI

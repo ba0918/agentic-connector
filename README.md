@@ -41,7 +41,7 @@ Restart the main agent and ask it to list destinations with `agents`. If the lis
 
 ## Message another open conversation
 
-Messaging is opt-in for each product on the same computer and OS account. Use a build with the `messaging` command. `setup` alone does not enable it. Enable the products you use, then restart them normally. Claude Code also needs `node` on `PATH`.
+[Messaging](docs/spec/messaging.md) is opt-in for each product on the same computer and OS account. Use a build with the `messaging` command. `setup` alone does not enable it. Enable the products you use, then restart them normally. Claude Code also needs `node` on `PATH`.
 
 ```bash
 agentic-connector messaging enable claude    # Claude Code interactive CLI

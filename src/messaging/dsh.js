@@ -25,7 +25,7 @@ export function apply(ctx) {
         output: { schema: { type: 'string' }, render: (_, text) => [{ type: 'text', text }] },
         async execute(args, exec) {
           const screen = [...screens.values()].find((s) =>
-            s.view.session === agent.session.id && !s.closed
+            s.adapter.agent === agent && s.adapter.current()
           );
           if (!screen || exec.agent !== agent || ctx.agents.get(agent.id) !== agent) {
             return '{"error":"not_joined"}';
@@ -42,7 +42,7 @@ export function apply(ctx) {
       auth: 'required',
       async handler(req, res, peer) {
         if (
-          peer?.principal.kind !== 'owner' || req.method !== 'POST' ||
+          peer?.principal?.kind !== 'owner' || req.method !== 'POST' ||
           req.headers['sec-fetch-site'] !== 'same-origin'
         ) {
           res.writeHead(403).end();
@@ -63,48 +63,75 @@ export function apply(ctx) {
           res.writeHead(400).end();
           return;
         }
+        if (!data || typeof data !== 'object' || Array.isArray(data)) {
+          res.writeHead(400).end();
+          return;
+        }
         const { session, proof, leave, check } = data;
-        if (leave) {
+        if (typeof leave === 'string' && leave && !check && !session) {
           screens.get(leave)?.close();
           screens.delete(leave);
           res.end();
           return;
         }
-        if (check) {
+        if (typeof check === 'string' && check && typeof proof === 'string' && !session && !leave) {
           checks.get(check)?.(proof);
           res.end();
           return;
         }
+        if (
+          check !== undefined || leave !== undefined || typeof session !== 'string' || !session ||
+          typeof proof !== 'string' || !proof ||
+          (data.title !== undefined && typeof data.title !== 'string')
+        ) {
+          res.writeHead(400).end();
+          return;
+        }
+        if (screens.has(proof)) {
+          res.writeHead(409).end();
+          return;
+        }
         const agent = ctx.agents.list().find((a) => a.session.id === session);
-        if (!agent || agent.session.header.origin === 'subagent' || typeof proof !== 'string') {
+        if (
+          !agent || agent.session.header.origin === 'subagent' ||
+          ctx.agents.get(agent.id) !== agent ||
+          (data.cwd !== undefined && agent.session.header.cwd !== data.cwd)
+        ) {
           res.writeHead(404).end();
           return;
         }
         const cwd = agent.session.header.cwd;
-        const view = { session, proof, cwd, service, title: data.title };
+        const view = { session, proof, cwd, service, title: data.title || session };
+        if (res.destroyed || res.writableEnded) return;
         res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' });
         res.flushHeaders();
+        const activeChecks = new Set();
         const screen = new Screen('dsh', view, {
+          agent,
+          current() {
+            return screens.get(proof) === screen && !screen.closed && !res.destroyed &&
+              !res.writableEnded &&
+              ctx.agents.get(agent.id) === agent && agent.session.id === session &&
+              agent.session.header.cwd === cwd &&
+              agent.session.header.origin !== 'subagent';
+          },
           check() {
-            if (
-              screens.get(proof) !== screen || res.destroyed ||
-              ctx.agents.get(agent.id) !== agent || agent.session.header.cwd !== cwd
-            ) return false;
+            if (!this.current()) return false;
             return new Promise((resolve) => {
               const check = randomUUID();
-              const timer = setTimeout(() => {
-                checks.delete(check);
-                resolve(false);
-              }, 5000);
+              activeChecks.add(check);
+              const timer = setTimeout(() => checks.get(check)?.(), 5000);
               checks.set(check, (p) => {
                 clearTimeout(timer);
                 checks.delete(check);
-                resolve(p === proof && screens.get(proof) === screen && !res.destroyed);
+                activeChecks.delete(check);
+                resolve(p === proof && this.current());
               });
               res.write(JSON.stringify({ check }) + '\n');
             });
           },
           deliver(text) {
+            if (!this.current()) return 'reject';
             const id = randomUUID();
             agent.followup({
               role: 'user',
@@ -115,17 +142,19 @@ export function apply(ctx) {
             return inserted.delete(id) ? 'delivered' : 'unknown';
           },
           notify(notice) {
-            res.write(JSON.stringify({ notice }) + '\n');
+            if (this.current()) res.write(JSON.stringify({ notice }) + '\n');
+          },
+          dispose() {
+            if (screens.get(proof) === screen) screens.delete(proof);
+            for (const check of activeChecks) checks.get(check)?.();
+            if (!res.destroyed && !res.writableEnded) {
+              res.end(JSON.stringify({ closed: true }) + '\n');
+            }
           },
         });
         screens.set(proof, screen);
-        res.once('close', () => {
-          if (screens.get(proof) === screen) {
-            screen.closed = true;
-            screen.proc?.stdin.end();
-            screens.delete(proof);
-          }
-        });
+        res.once('close', () => screen.close(false));
+        res.once('error', () => screen.close(false));
       },
     })
   );

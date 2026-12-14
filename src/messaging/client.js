@@ -10,6 +10,7 @@ window.__ModuleLoader__.load({
           if (!view) return;
           const old = view;
           view = undefined;
+          clearTimeout(old.retry);
           fetch(path, {
             method: 'POST',
             body: JSON.stringify({ leave: old.proof }),
@@ -31,7 +32,11 @@ window.__ModuleLoader__.load({
               buffer = lines.pop();
               for (const line of lines) {
                 if (view !== current) return;
-                const { check, notice } = JSON.parse(line);
+                const { check, notice, closed } = JSON.parse(line);
+                if (closed) {
+                  current.stopped = true;
+                  return;
+                }
                 if (check) {
                   await fetch(path, {
                     method: 'POST',
@@ -51,8 +56,8 @@ window.__ModuleLoader__.load({
             }
           } catch {
           } finally {
-            if (view === current) {
-              setTimeout(() => {
+            if (view === current && !current.stopped) {
+              current.retry = setTimeout(() => {
                 if (view === current) connect(current);
               }, 1000);
             }

@@ -1,3 +1,4 @@
+use super::account::directory;
 use super::{Value, json, relay::Hub};
 use crate::storage;
 use anyhow::{Context, Result, ensure};
@@ -5,7 +6,7 @@ use std::{
     fs::{self, File, Permissions},
     io::{self, BufRead, BufReader, Read, Write},
     os::unix::{
-        fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+        fs::PermissionsExt,
         net::{UnixListener, UnixStream},
         process::CommandExt,
     },
@@ -15,20 +16,6 @@ use std::{
     thread,
     time::Duration,
 };
-
-pub(super) fn directory() -> Result<File> {
-    let path = storage::coordinator()?.with_file_name("messaging");
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .recursive(true)
-        .create(&path)?;
-    let m = path.symlink_metadata()?;
-    ensure!(
-        m.is_dir() && m.uid() == nix::unistd::Uid::effective().as_raw() && m.mode() & 0o077 == 0,
-        "Private messaging directory required"
-    );
-    Ok(File::open(path)?)
-}
 
 fn socket(dir: &File) -> PathBuf {
     storage::pinned(dir).join("relay.sock")

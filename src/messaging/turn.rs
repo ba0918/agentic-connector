@@ -45,13 +45,21 @@ impl Turn {
             && !self.target.is_empty()
             && (self.state == State::Open || self.state == State::Waiting && kind != "waiting")
     }
+    pub fn reply_target_after<'a>(&'a self, kind: &str, message: &'a str) -> (usize, &'a str) {
+        if kind == "waiting" {
+            (self.next, &self.target)
+        } else {
+            (1 - self.next, message)
+        }
+    }
     pub fn delivered(&mut self, kind: &str, message: &str) {
         match kind {
             "waiting" => self.state = State::Waiting,
             "conclusion" => self.state = State::Closed,
             _ => {
-                self.next = 1 - self.next;
-                self.target = message.into();
+                let (next, target) = self.reply_target_after(kind, message);
+                self.target = target.into();
+                self.next = next;
                 if matches!(kind, "question" | "answer") {
                     self.remaining -= 1;
                 }

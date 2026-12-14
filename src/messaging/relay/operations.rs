@@ -43,11 +43,10 @@ impl Hub {
                         self.send(id, error("out_of_turn"), r);
                     }
                 } else if let Some(pending) = &mut t.pending {
-                    if pending.started
-                        && pending.event["to"] == me
-                        && t.last == target
-                        && pending.early.len() < 32
-                    {
+                    let expected = t
+                        .turn
+                        .reply_target_after(string(&pending.event, "kind"), &t.last);
+                    if pending.started && expected == (side, target) && pending.early.len() < 32 {
                         pending.early.push((id, r.clone()))
                     } else {
                         self.send(id, error("delivery_pending"), r)

@@ -602,6 +602,21 @@ class Messaging(Sandbox):
         self.assertEqual(receiver.read()["delivery"], "delivered")
         return data
 
+    def test_decision_before_waiting_ack_keeps_original_reply_target(self):
+        a, b = self.screen("a"), self.screen("b")
+        proposal = a.call("send_message", to=b.id, subject="s", text="start")
+        self.accept(b)
+        target = dict(thread=proposal["thread"], to_message=proposal["message"])
+        waiting = b.call("reply", **target, kind="waiting", text="need approval")
+        self.assertEqual(a.read()["message"], waiting["message"])
+        self.assertEqual(a.call("ready", message=waiting["message"])["kind"], "waiting")
+        b.write(method="reply", params=dict(**target, kind="answer", text="decided"), tag="answer")
+        b.write(method="thread_status", params={"thread": proposal["thread"]}, tag="barrier")
+        self.assertEqual(b.read()["tag"], "barrier")
+        self.assertEqual(a.call("delivered", message=waiting["message"])["state"], "waiting")
+        self.assertEqual(b.read()["status"], "accepted")
+        self.assertEqual(self.accept(a)["text"], "decided")
+
     def test_early_answer_and_waiting(self):
         a, b = self.screen("a"), self.screen("b")
         result = a.call("send_message", to=b.id, subject="s", text="start")

@@ -14,7 +14,7 @@ export function apply(ctx) {
     if (leave) old.screen.withdraw();
   }
   const checks = new Map();
-  const inserted = new Set();
+  const pendingInsertions = new Set();
   const retired = new WeakSet();
   function retire(agent) {
     retired.add(agent);
@@ -27,7 +27,7 @@ export function apply(ctx) {
   }
   ctx.on('agent/disposed', ({ agent }) => retire(agent));
   ctx.on('agent/inbox/inserted', ({ message }) => {
-    if (message.source?.kind === 'agentic-message') inserted.add(message.id);
+    if (message.source?.kind === 'agentic-message') pendingInsertions.delete(message.id);
   });
   ctx.on('agent/created', ({ agent }) => {
     if (agent.session.header.origin === 'subagent') return;
@@ -176,13 +176,18 @@ export function apply(ctx) {
           deliver(text) {
             if (!this.current()) return 'reject';
             const id = randomUUID();
-            agent.followup({
-              role: 'user',
-              id,
-              content: [{ type: 'text', text }],
-              source: { kind: 'agentic-message' },
-            });
-            return inserted.delete(id) ? 'delivered' : 'unknown';
+            pendingInsertions.add(id);
+            try {
+              agent.followup({
+                role: 'user',
+                id,
+                content: [{ type: 'text', text }],
+                source: { kind: 'agentic-message' },
+              });
+              return pendingInsertions.has(id) ? 'unknown' : 'delivered';
+            } finally {
+              pendingInsertions.delete(id);
+            }
           },
           notify(notice) {
             if (this.current()) res.write(JSON.stringify({ notice }) + '\n');

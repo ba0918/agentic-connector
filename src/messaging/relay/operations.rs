@@ -20,7 +20,11 @@ impl Hub {
             if only.is_some_and(|s| s != side) {
                 continue;
             }
-            if let Some(id) = self.peers.get(peer).and_then(Peer::screen) {
+            let views = self.views(peer);
+            for (i, id) in views.into_iter().enumerate() {
+                if i != 0 && t.reason == "resumed" {
+                    continue;
+                }
                 self.send(id, data.clone(), &Value::Null)
             }
         }
@@ -33,7 +37,7 @@ impl Hub {
             let Some(other) = self
                 .peers
                 .get(to)
-                .filter(|p| to != me && p.screen().is_some() && !p.undo)
+                .filter(|p| to != me && p.screen().is_some())
             else {
                 self.send(id, error("unavailable"), r);
                 return;
@@ -93,6 +97,7 @@ impl Hub {
                     && t.parties
                         .iter()
                         .all(|k| self.peers.get(k).and_then(Peer::screen).is_some())
+                    && !self.peers[&t.parties[t.turn.next]].undo
                     && t.turn.resume() =>
             {
                 t.reason = "resumed";
@@ -125,6 +130,13 @@ impl Hub {
         }
         self.threads.insert(t.id.clone(), t);
     }
+    fn views(&self, peer: &str) -> Vec<usize> {
+        self.peers
+            .get(peer)
+            .into_iter()
+            .flat_map(|p| p.views.values().flatten().copied())
+            .collect()
+    }
     fn offer(&mut self, id: usize, r: &Value, mut t: Thread, kind: &str) {
         let side = t.turn.next;
         let to = &t.parties[1 - side];
@@ -145,9 +157,15 @@ impl Hub {
             t.archive = None;
         }
         self.send(id,json!({"status":"accepted","thread":t.id,"message":t.last,"recorded":t.archive.is_some()}),r);
-        if self.clients[&id].caller
-            && let Some(view) = self.peers[&t.parties[side]].screen()
+        for view in t
+            .parties
+            .iter()
+            .flat_map(|peer| self.views(peer))
+            .collect::<Vec<_>>()
         {
+            if view == id || view == screen {
+                continue;
+            }
             self.send(
                 view,
                 json!({"event":"tracking","thread":t.id}),
@@ -277,7 +295,19 @@ impl Hub {
                         .is_none_or(|p| !p.views.keys().any(|proof| original.contains(proof)))
                 })
             });
-            if lost_original || (last && explicit) || t.pending.is_some() {
+            if !last
+                && let Some(p) = &mut t.pending
+                && !p.started
+                && p.screen == id
+                && let Some(other) = self.peers.get(me).and_then(Peer::screen)
+            {
+                p.screen = other;
+                self.send(
+                    other,
+                    json!({"event":"offer","thread":t.id,"message":t.last,"to":me}),
+                    &Value::Null,
+                );
+            } else if lost_original || (last && explicit) || t.pending.is_some() {
                 self.close(
                     &mut t,
                     if explicit && id != usize::MAX {

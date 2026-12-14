@@ -224,6 +224,11 @@ fn install_files(product: Product) -> Result<()> {
         .mode(0o700)
         .create(&dir)?;
     ensure!(!dir.is_symlink(), "conflict");
+    let secret = dir.join(".binding");
+    ensure!(!secret.is_symlink(), "conflict");
+    if !secret.try_exists()? {
+        storage::replace(&secret, &uuid::Uuid::new_v4().to_string())?;
+    }
     let manifest = dir.join(".managed");
     let previous = read(&manifest)?;
     let previous: Value = if previous.is_empty() {

@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 
 export const tools = JSON.parse(readFileSync(new URL('./tools.json', import.meta.url)));
 export function service(pid) {
@@ -12,7 +12,9 @@ export function service(pid) {
 export class Screen {
   constructor(product, view, adapter) {
     this.product = product;
-    this.view = view;
+    const binding = createHmac('sha256', readFileSync(new URL('./.binding', import.meta.url)))
+      .update(JSON.stringify([product, view.service, view.session, view.cwd])).digest('hex');
+    this.view = { ...view, binding };
     this.adapter = adapter;
     this.pending = new Map();
     this.threads = new Set();
@@ -50,8 +52,8 @@ export class Screen {
         resolve?.(event);
       } else this.receive(event).catch(() => this.write('unknown', { message: event.message }));
     });
-    this.ready = this.call('join', this.view).then(({ id }) => {
-      if (id && this.id && this.id !== id) this.threads.clear();
+    this.ready = this.call('join', this.view).then(({ id, threads }) => {
+      if (id) this.threads = new Set(threads);
       this.id = id;
       return id;
     });

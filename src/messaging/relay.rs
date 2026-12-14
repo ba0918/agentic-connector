@@ -31,6 +31,8 @@ struct Client {
     caller: bool,
 }
 struct Peer {
+    binding: String,
+    absent: HashMap<String, Instant>,
     key: Value,
     public: Value,
     views: HashMap<String, Option<usize>>,
@@ -185,27 +187,36 @@ impl Hub {
         self.send(id, result, r);
     }
     fn join(&mut self, id: usize, args: &Value) -> Value {
-        if ["service", "session", "cwd"]
+        if ["service", "session", "cwd", "binding"]
             .iter()
             .any(|k| string(args, k).is_empty())
             || !std::path::Path::new(string(args, "cwd")).is_absolute()
         {
             return error("invalid_screen");
         }
-        let Some(c) = self.clients.get_mut(&id) else {
+        let Some(c) = self.clients.get(&id) else {
             return error("disconnected");
         };
         let key = json!([c.product, args["service"], args["session"], args["cwd"]]);
         let proof = string(args, "proof");
-        let existing = self
+        let binding = string(args, "binding");
+        let mut existing = self
             .peers
             .iter()
-            .filter(|(_, p)| p.key == key && (p.views.contains_key(proof) || p.screen().is_some()))
-            .max_by_key(|(_, p)| p.views.contains_key(proof))
+            .find(|(_, p)| p.key == key)
             .map(|(k, _)| k.clone());
+        if existing
+            .as_ref()
+            .is_some_and(|k| self.peers[k].binding != binding)
+        {
+            return error("invalid_screen");
+        }
         if args["caller"] == true && c.product == "opencode" {
-            let Some(peer) = existing else {
+            let Some(peer) = existing.filter(|k| self.peers[k].screen().is_some()) else {
                 return error("not_joined");
+            };
+            let Some(c) = self.clients.get_mut(&id) else {
+                return error("disconnected");
             };
             c.peer = peer.clone();
             c.caller = true;
@@ -214,8 +225,21 @@ impl Hub {
         if proof.is_empty() {
             return error("invalid_screen");
         }
+        if let Some(old) = &existing
+            && self.peers[old].screen().is_none()
+            && !self.peers[old].views.contains_key(proof)
+        {
+            self.peers.remove(old);
+            self.depart(old, usize::MAX, true, true);
+            existing = None;
+        }
+        let Some(c) = self.clients.get_mut(&id) else {
+            return error("disconnected");
+        };
         let peer = existing.unwrap_or_else(new_id);
         let p = self.peers.entry(peer.clone()).or_insert_with(|| Peer {
+            binding: binding.into(),
+            absent: HashMap::new(),
             key,
             public: json!({"id":peer,"product":c.product,"cwd":args["cwd"],"title":args["title"]}),
             views: HashMap::new(),
@@ -226,11 +250,18 @@ impl Hub {
             return error("duplicate_screen");
         }
         p.views.insert(proof.into(), Some(id));
+        p.absent.remove(proof);
         p.lost = None;
         p.undo = args["undo"] == true;
         c.peer = peer.clone();
         c.proof = proof.into();
-        json!({"id":peer})
+        let threads: Vec<_> = self
+            .threads
+            .values()
+            .filter(|t| t.turn.state != State::Closed && t.parties.contains(&peer))
+            .map(|t| &t.id)
+            .collect();
+        json!({"id":peer,"threads":threads})
     }
     fn leave(&mut self, id: usize, explicit: bool) {
         let Some(c) = self.clients.get_mut(&id) else {
@@ -238,6 +269,7 @@ impl Hub {
         };
         let me = std::mem::take(&mut c.peer);
         if c.caller {
+            c.caller = false;
             return;
         }
         let Some(p) = self.peers.get_mut(&me) else {
@@ -247,6 +279,7 @@ impl Hub {
             p.views.remove(&c.proof);
         } else {
             p.views.insert(c.proof.clone(), None);
+            p.absent.insert(c.proof.clone(), Instant::now());
         }
         let last = p.screen().is_none();
         if last {
@@ -279,6 +312,20 @@ impl Hub {
         self.expire_at(Instant::now());
     }
     fn expire_at(&mut self, now: Instant) {
+        let mut changed = vec![];
+        for (key, p) in &mut self.peers {
+            p.absent.retain(|proof, since| {
+                if now.duration_since(*since) < Duration::from_secs(300) {
+                    return true;
+                }
+                p.views.remove(proof);
+                changed.push(key.clone());
+                false
+            });
+        }
+        for key in changed {
+            self.depart(&key, usize::MAX, false, false);
+        }
         let unconfirmed: Vec<_> = self
             .threads
             .iter()
@@ -308,6 +355,10 @@ impl Hub {
             self.peers.remove(&me);
             self.depart(&me, usize::MAX, true, true);
         }
+        self.threads.retain(|_, t| {
+            t.turn.state != State::Closed
+                || t.parties.iter().any(|key| self.peers.contains_key(key))
+        });
     }
 }
 
@@ -322,7 +373,8 @@ mod tests {
         hub.add(0, socket.try_clone()?);
         hub.add(1, socket.try_clone()?);
         hub.input(1, &json!({"product":"dsh"}));
-        let view = json!({"session":"a","service":"web","proof":"old","cwd":"/work"});
+        let view =
+            json!({"session":"a","service":"web","proof":"old","cwd":"/work","binding":"private"});
         let before = hub.join(1, &view);
         hub.remove(1);
         let lost = hub.peers[string(&before, "id")].lost.expect("disconnected");

@@ -12,7 +12,10 @@ class Screen:
         print(json.dumps(data), file=self.proc.stdin, flush=True)
 
     def read(self):
-        return json.loads(self.proc.stdout.readline())
+        while True:
+            item = json.loads(self.proc.stdout.readline())
+            if item.get("event") != "tracking":
+                return item
 
     def call(self, method, **params):
         self.write(method=method, params=params)
@@ -55,7 +58,7 @@ class Messaging(Sandbox):
         self.assertIn("error", back.call("thread_status", thread=result["thread"]))
         self.assertIn("error", back.call("send_message", to=b.id, subject="s", text="x"))
 
-    def screen(self, name, path=None, proof=None):
+    def channel(self):
         self.run_cli("messaging", "enable", "opencode")
         proc = subprocess.Popen(self.sandbox + self.cli + ["messaging", "connect", "opencode"],
                                 cwd=self.work, env=self.env, text=True, stdin=subprocess.PIPE,
@@ -63,11 +66,53 @@ class Messaging(Sandbox):
         self.addCleanup(proc.stdout.close)
         self.addCleanup(self.wait_for_exit, proc)
         self.addCleanup(proc.stdin.close)
-        s = Screen(proc)
-        s.proof = proof or f"screen-{proc.pid}"
+        return Screen(proc)
+
+    def screen(self, name, path=None, proof=None):
+        s = self.channel()
+        s.proof = proof or f"screen-{s.proc.pid}"
         s.id = s.call("join", service="test", session=name, cwd=str(path or self.work),
-                      title="same", proof=s.proof)["id"]
+                      title="same", proof=s.proof, binding="private-"+name)["id"]
         return s
+
+    def test_public_identifiers_do_not_authorize_view_or_tool(self):
+        a = self.screen("a")
+        for caller in (True, False):
+            other = self.channel()
+            public = dict(service="test", session="a", cwd=str(self.work), title="same")
+            result = other.call("join", **public, caller=caller, proof="new", binding=a.id)
+            self.assertIn("error", result)
+            self.assertIn("error", other.call("peers"))
+
+    def test_rejoining_after_replacement_cannot_restore_old_thread(self):
+        a, b = self.screen("a"), self.screen("b")
+        thread = a.call("send_message", to=b.id, subject="s", text="x")["thread"]
+        self.accept(b)
+        b.proc.stdin.close()
+        self.assertEqual(a.read()["state"], "disconnected")
+        replacement = self.screen("b")
+        returned = self.screen("b", proof=b.proof)
+        self.assertEqual(returned.id, replacement.id)
+        self.assertNotEqual(returned.id, b.id)
+        self.assertIn("error", returned.call("thread_status", thread=thread))
+
+    def test_pre_handoff_view_exit_uses_remaining_view(self):
+        a, b = self.screen("a"), self.screen("b")
+        a.call("send_message", to=b.id, subject="s", text="x")
+        b.read()
+        other = self.screen("b")
+        b.call("leave")
+        self.assertEqual(self.accept(other)["text"], "x")
+
+    def test_selected_peer_enters_undo_before_new_send(self):
+        a, b = self.screen("a"), self.screen("b")
+        target = a.call("peers")["items"][0]["id"]
+        b.call("availability", undo=True)
+        result = a.call("send_message", to=target, subject="s", text="x")
+        self.assertEqual(result["status"], "accepted")
+        notice = a.read()
+        self.assertEqual((notice["delivery"], notice["reason"]), ("undelivered", "undo"))
+        self.assertEqual(notice["state"], "closed")
 
     def test_reconnection_requires_original_view_and_human_resume(self):
         a, b = self.screen("a"), self.screen("b")
@@ -80,6 +125,9 @@ class Messaging(Sandbox):
         self.assertIn("error", a.call("thread_control", thread=thread, action="resume"))
         back = self.screen("b", proof=b.proof)
         self.assertEqual(back.id, b.id)
+        back.call("availability", undo=True)
+        self.assertIn("error", a.call("thread_control", thread=thread, action="resume"))
+        back.call("availability", undo=False)
         args = dict(thread=thread, to_message=message, text="next", kind="answer")
         self.assertIn("error", back.call("reply", **args))
         self.assertEqual(a.call("thread_control", thread=thread, action="resume")["state"], "open")

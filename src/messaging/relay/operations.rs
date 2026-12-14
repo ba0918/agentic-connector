@@ -98,7 +98,7 @@ impl Hub {
                 let next = &t.parties[t.turn.next];
                 let peer = &self.peers[next];
                 if peer.public["product"] == "opencode" && verified.is_none() {
-                    self.challenge(id, next, r);
+                    self.challenge(id, next, r, Some(t.turn.pause_generation));
                 } else if let Some(screen) = verified.or_else(|| peer.screen())
                     && self.clients.get(&screen).is_some_and(|c| c.peer == *next)
                 {
@@ -354,7 +354,7 @@ impl Hub {
                             .collect()
                     })
                 });
-                t.turn.disconnected = true;
+                t.turn.disconnect();
                 t.reason = "disconnected";
                 t.record();
                 self.notify(&t, None);

@@ -370,8 +370,7 @@ class Messaging(Sandbox):
         self.assertEqual(b.read()["state"], "closed")
         self.assertIn("error", b.call("reply", **args))
 
-    def test_pause_and_resume_only_by_parties(self):
-        a, b, c = self.screen("a"), self.screen("b"), self.screen("c")
+    def pause_at_limit(self, a, b):
         result = a.call("send_message", to=b.id, subject="s", text="start")
         thread = result["thread"]
         msg = self.accept(b)
@@ -382,6 +381,37 @@ class Messaging(Sandbox):
             a, b = b, a
         self.assertEqual(a.read()["state"], "paused")
         self.assertEqual(b.read()["state"], "paused")
+        return thread, msg
+
+    def test_disconnect_invalidates_pending_resume(self):
+        for initial in ("paused", "disconnected"):
+            with self.subTest(initial=initial):
+                a, b = self.screen(initial), self.screen(initial + "-next")
+                thread, msg = self.pause_at_limit(a, b)
+
+                def reconnect(screen):
+                    screen.proc.stdin.close()
+                    self.assertEqual(b.read()["state"], "disconnected")
+                    back = self.screen(initial, proof=screen.proof)
+                    self.assertEqual(back.id, screen.id)
+                    return back
+
+                if initial == "disconnected":
+                    a = reconnect(a)
+                b.write(method="thread_control", params={"thread": thread, "action": "resume"})
+                check = b.read()
+                a = reconnect(a)
+                b.write(method="verified", params={"challenge": check["challenge"], "active": True})
+                result = b.read()
+                status = a.call("thread_status", thread=thread)
+                self.assertEqual(status["state"], "disconnected")
+                self.assertIn("error", result)
+                self.assertEqual(b.resume(thread, b)["state"], "open")
+                self.assertEqual(b.read()["to_message"], msg["message"])
+
+    def test_pause_and_resume_only_by_parties(self):
+        a, b, c = self.screen("a"), self.screen("b"), self.screen("c")
+        thread, msg = self.pause_at_limit(a, b)
         self.assertIn("error", b.call("reply", thread=thread, to_message=msg["message"], kind="question", text="next"))
         self.assertIn("error", c.call("thread_control", thread=thread, action="resume"))
         b.proc.stdin.close()

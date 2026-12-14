@@ -32,6 +32,7 @@ struct Client {
 }
 struct Challenge {
     caller: usize,
+    pause_generation: Option<u64>,
     peer: String,
     screens: HashSet<usize>,
     request: Value,
@@ -174,7 +175,7 @@ impl Hub {
         if self
             .challenges
             .values()
-            .any(|check| check.caller == id && check.request["method"] == "join")
+            .any(|check| check.caller == id && check.pause_generation.is_none())
         {
             self.send(id, error("not_joined"), r);
             return;
@@ -186,7 +187,7 @@ impl Hub {
             if params["caller"] == true
                 && let Some(peer) = result["id"].as_str()
             {
-                self.challenge(id, peer, r);
+                self.challenge(id, peer, r, None);
                 return;
             }
             result
@@ -219,10 +220,16 @@ impl Hub {
         };
         self.send(id, result, r);
     }
-    fn challenge(&mut self, caller: usize, peer: &str, request: &Value) {
+    fn challenge(
+        &mut self,
+        caller: usize,
+        peer: &str,
+        request: &Value,
+        pause_generation: Option<u64>,
+    ) {
         let challenge = new_id();
         let screens: HashSet<_> = self.peers[peer].views.values().flatten().copied().collect();
-        let resume = request["method"] == "thread_control";
+        let resume = pause_generation.is_some();
         for screen in &screens {
             self.send(
                 *screen,
@@ -234,6 +241,7 @@ impl Hub {
             challenge,
             Challenge {
                 caller,
+                pause_generation,
                 peer: peer.to_owned(),
                 screens,
                 request: request.clone(),
@@ -255,8 +263,15 @@ impl Hub {
         let Some(check) = self.challenges.remove(key) else {
             return;
         };
-        if check.request["method"] == "thread_control" {
-            if valid && let Some(c) = self.clients.get(&check.caller) {
+        if let Some(generation) = check.pause_generation {
+            let thread = string(&check.request["params"], "thread");
+            if valid
+                && self
+                    .threads
+                    .get(thread)
+                    .is_some_and(|t| t.turn.pause_generation == generation)
+                && let Some(c) = self.clients.get(&check.caller)
+            {
                 let me = c.peer.clone();
                 self.operation(check.caller, &me, &check.request, Some(id));
             } else {

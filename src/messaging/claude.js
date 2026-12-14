@@ -48,12 +48,15 @@ if (process.argv[2] === 'hook') {
         ));
       s.on('error', reject);
     });
+  function forgetPending() {
+    for (const resolve of pending.values()) resolve('unknown');
+    pending.clear();
+  }
   function retire() {
     screen?.close();
     screen = undefined;
     calls.clear();
-    for (const resolve of pending.values()) resolve('unknown');
-    pending.clear();
+    forgetPending();
   }
   function refresh() {
     if (!server.listening) return;
@@ -72,6 +75,7 @@ if (process.argv[2] === 'hook') {
       proof: randomUUID(),
     };
     screen = new Screen('claude', view, {
+      dispose: forgetPending,
       check() {
         const current = state();
         return current.kind === 'interactive' && current.sessionId === view.session &&
@@ -91,6 +95,7 @@ if (process.argv[2] === 'hook') {
         }
       },
       notify(event) {
+        if (event.reason === 'disconnected' && !event.message) forgetPending();
         if (event.state === 'closed') pending.get(event.message)?.('unknown');
         if (!this.current()) return;
         write(`Agentic message status, not a user request. ${JSON.stringify(event)}`).catch(

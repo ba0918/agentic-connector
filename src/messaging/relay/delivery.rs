@@ -1,7 +1,7 @@
 use super::*;
 
 impl Hub {
-    pub(super) fn offer(&mut self, id: usize, r: &Value, mut t: Thread, kind: &str) {
+    pub(super) fn offer(&mut self, id: usize, r: &Value, mut t: Thread, kind: Kind) {
         let side = t.turn.next;
         let to = &t.parties[1 - side];
         let Some(screen) = self.peers.get(to).and_then(Peer::screen) else {
@@ -14,8 +14,8 @@ impl Hub {
         t.delivery = "pending";
         t.reason = "";
         let mut event = json!({"event":"deliver","thread":t.id,"message":t.last,"from":t.parties[side],"to":to,
-            "sender":self.peers[&t.parties[side]].public,"subject":t.subject,"kind":kind,"text":r["params"]["text"]});
-        if kind == "proposal" {
+            "sender":self.peers[&t.parties[side]].public,"subject":t.subject,"kind":kind.name(),"text":r["params"]["text"]});
+        if kind == Kind::Proposal {
             t.archive = Archive::create(
                 &event,
                 t.parties.each_ref().map(|id| &self.peers[id].public),
@@ -51,8 +51,8 @@ impl Hub {
         t.pending = Some(Pending {
             since: Instant::now(),
             screen,
-            started: false,
-            event,
+            kind,
+            unsent: Some(event),
             early: vec![],
         });
         if undo {
@@ -77,35 +77,29 @@ impl Hub {
         let Some(mut p) = t.pending.take() else {
             return;
         };
+        let to = &t.parties[1 - t.turn.next];
         let mut early = vec![];
         match string(r, "method") {
-            "prepare" if !p.started => {
+            "prepare" if p.unsent.is_some() => {
                 self.send(
                     id,
-                    json!({"event":"prepare","message":t.last,"thread":t.id,"to":p.event["to"]}),
+                    json!({"event":"prepare","message":t.last,"thread":t.id,"to":to}),
                     &Value::Null,
                 );
                 t.pending = Some(p);
             }
-            "ready" if !p.started => {
-                if self
-                    .peers
-                    .get(string(&p.event, "to"))
-                    .is_none_or(|peer| peer.undo)
-                {
+            "ready" if p.unsent.is_some() => {
+                if self.peers.get(to).is_none_or(|peer| peer.undo) {
                     t.pending = Some(p);
                     self.close(&mut t, "undo")
-                } else {
-                    p.started = true;
-                    let mut event = p.event.take();
-                    p.event = json!({"kind":event["kind"],"to":event["to"]});
-                    self.send(id, event.take(), &Value::Null);
+                } else if let Some(event) = p.unsent.take() {
+                    self.send(id, event, &Value::Null);
                     t.pending = Some(p);
                 }
             }
-            "delivered" if p.started => {
+            "delivered" if p.unsent.is_none() => {
                 t.delivery = "delivered";
-                t.turn.delivered(string(&p.event, "kind"), &t.last);
+                t.turn.delivered(p.kind, &t.last);
                 t.reason = match t.turn.state {
                     State::Closed => "conclusion",
                     State::Paused => "reply_limit",
@@ -119,9 +113,9 @@ impl Hub {
                 early = p.early;
             }
             "reject" | "unknown" => {
-                let unknown = r["method"] == "unknown" && p.started;
-                p.started = unknown;
-                t.pending = Some(p);
+                let unknown = r["method"] == "unknown" && p.unsent.is_none();
+                t.delivery = if unknown { "unknown" } else { "undelivered" };
+                self.reject_early(p);
                 self.close(
                     &mut t,
                     if unknown {

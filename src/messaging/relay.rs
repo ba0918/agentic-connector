@@ -1,4 +1,4 @@
-use super::turn::{State, Turn};
+use super::turn::{Kind, State, Turn};
 use super::{Product, Value, config, json};
 use crate::activity::thread::Archive;
 use clap::ValueEnum;
@@ -66,11 +66,14 @@ struct Peer {
     views: HashMap<String, View>,
     undo: bool,
 }
+const MAX_EARLY_REPLIES: usize = 32;
+
 struct Pending {
     since: Instant,
     screen: usize,
-    started: bool,
-    event: Value,
+    kind: Kind,
+    // Ownership of the payload passes to the product exactly once.
+    unsent: Option<Value>,
     early: Vec<(usize, Value)>,
 }
 struct Continuation {

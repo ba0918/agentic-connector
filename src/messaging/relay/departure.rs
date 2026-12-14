@@ -28,7 +28,7 @@ impl Hub {
             });
             if !last
                 && let Some(p) = &mut t.pending
-                && !p.started
+                && p.unsent.is_some()
                 && p.screen == id
                 && let Some(other) = self.peers.get(me).and_then(Peer::screen)
             {

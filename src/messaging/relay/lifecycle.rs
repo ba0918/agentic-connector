@@ -38,12 +38,19 @@ impl Hub {
             }
         }
     }
+    pub(super) fn reject_early(&mut self, pending: Pending) {
+        for (id, request) in pending.early {
+            self.send(id, error("closed"), &request);
+        }
+    }
     pub(super) fn close(&mut self, t: &mut Thread, reason: &'static str) {
         if let Some(p) = t.pending.take() {
-            t.delivery = if p.started { "unknown" } else { "undelivered" };
-            for (id, r) in p.early {
-                self.send(id, error("closed"), &r);
-            }
+            t.delivery = if p.unsent.is_some() {
+                "undelivered"
+            } else {
+                "unknown"
+            };
+            self.reject_early(p);
         }
         t.turn.state = State::Closed;
         t.reason = if t.continuation.is_some() {

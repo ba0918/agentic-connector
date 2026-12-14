@@ -34,19 +34,26 @@ impl Hub {
                 self.request_resume(&mut t, id, r, verified);
             }
             "reply" => {
-                let kind = string(args, "kind");
+                let Some(kind) = Kind::reply(string(args, "kind")) else {
+                    self.store_thread(t);
+                    return self.send(id, error("invalid_arguments"), r);
+                };
                 let target = string(args, "to_message");
                 if let Some(resume) = &mut t.continuation {
-                    if t.turn.next == side && t.turn.target == target && resume.early.len() < 32 {
+                    if t.turn.next == side
+                        && t.turn.target == target
+                        && resume.early.len() < MAX_EARLY_REPLIES
+                    {
                         resume.early.push((id, r.clone()));
                     } else {
                         self.send(id, error("out_of_turn"), r);
                     }
                 } else if let Some(pending) = &mut t.pending {
-                    let expected = t
-                        .turn
-                        .reply_target_after(string(&pending.event, "kind"), &t.last);
-                    if pending.started && expected == (side, target) && pending.early.len() < 32 {
+                    let expected = t.turn.reply_target_after(pending.kind, &t.last);
+                    if pending.unsent.is_none()
+                        && expected == (side, target)
+                        && pending.early.len() < MAX_EARLY_REPLIES
+                    {
                         pending.early.push((id, r.clone()))
                     } else {
                         self.send(id, error("delivery_pending"), r)
@@ -88,6 +95,6 @@ impl Hub {
             delivery: "pending",
             reason: "",
         };
-        self.offer(id, r, t, "proposal");
+        self.offer(id, r, t, Kind::Proposal);
     }
 }

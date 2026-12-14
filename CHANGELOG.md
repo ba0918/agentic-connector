@@ -2,9 +2,11 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-14
+
 ### Changed
 
-- **Breaking:** `setup` now exits with code 1 on conflicts. It still prints `conflict` on stdout.
+- **BREAKING:** `setup` now exits with code 1 on conflicts. It still prints `conflict` on stdout. Scripts should handle this exit code before continuing.
 
 ### Fixed
 
@@ -12,17 +14,15 @@
 - Keep idle tracking responsive during streamed answers by limiting repeated recovery writes. Bound the memory used to recognize replayed progress events.
 - Preserve existing settings permissions, refuse to replace symlinks and avoid leaving setup lock files in project directories.
 - Keep activity listings usable during pruning, reduce idle watch scans and preserve indentation in terminal output.
-- Continue restoring messaging settings after a rollback error, report unavailable resume targets consistently and pass reply choices to DSH.
 - Fall back to legacy model switching on resume when the ACP model option ID is empty.
 - `serve` gives pending registrations and queued responses a bounded interval to finish after stdin closes, while still cancelling delegated work immediately.
-- OpenCode messaging now supports separate `opencode.json` and `opencode.jsonc` settings.
 
 ### Added
 
-- Antigravity CLI (`messaging enable agy`) can join a discussion from an interactive conversation with a per-conversation join command.
 - `register --file PATH` imports a JSON array of MCP registrations, reporting one JSON result per line. Pass `--update` to replace conflicting entries.
 - `setup --command PATH` stores a stable absolute MCP launcher path, including a mise shim or symlink.
 - Use `agentic-connector messaging enable <claude|opencode|dsh>` and the `agentic-message` skill to discuss proposals between open Claude Code CLI, OpenCode V2 TUI and DSH Web conversations on the same OS account. Use `messaging status` to see whether messaging is enabled for each product and how many conversations are participating. Use `messaging disable <product>` to leave.
+- Antigravity CLI (`messaging enable agy`) can join from an interactive conversation with a per-conversation join command. OpenCode messaging supports separate `opencode.json` and `opencode.jsonc` settings.
 - Each thread has one shared activity record, readable from either working directory. Message bodies count toward the existing archive limit. Deleting the record from either side removes it for both.
 
 ## [0.2.1] - 2026-12-14
@@ -63,7 +63,8 @@
 - Find consultations by working directory and resume the original session when the agent supports it. The connector keeps recovery metadata without storing prompts or answers. Unconfirmed stops remain `unknown` until you decide how to proceed.
 - Check shared usage limits for Codex, Antigravity CLI, OpenCode Go, and Claude Code from MCP or the command line.
 
-[Unreleased]: https://github.com/ba0918/agentic-connector/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/ba0918/agentic-connector/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/ba0918/agentic-connector/releases/tag/v0.3.0
 [0.2.1]: https://github.com/ba0918/agentic-connector/releases/tag/v0.2.1
 [0.2.0]: https://github.com/ba0918/agentic-connector/releases/tag/v0.2.0
 [0.1.1]: https://github.com/ba0918/agentic-connector/releases/tag/v0.1.1

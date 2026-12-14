@@ -40,13 +40,16 @@ if (process.argv[2] === 'hook') {
     }
   };
   const write = (text) =>
-    new Promise((resolve, reject) => {
-      const s = connect(inbox, () =>
+    new Promise((resolve) => {
+      let started = false;
+      const s = connect(inbox, () => {
+        started = true;
         s.end(
           JSON.stringify({ type: 'user', message: { role: 'user', content: text } }) + '\n',
-          resolve,
-        ));
-      s.on('error', reject);
+          (error) => resolve(error ? 'unknown' : 'written'),
+        );
+      });
+      s.on('error', () => resolve(started ? 'unknown' : 'reject'));
     });
   function forgetPending() {
     for (const resolve of pending.values()) resolve('unknown');
@@ -88,8 +91,8 @@ if (process.argv[2] === 'hook') {
       async deliver(text, { message }) {
         const ack = new Promise((resolve) => pending.set(message, resolve));
         try {
-          await write(text);
-          return await ack;
+          const result = await write(text);
+          return result === 'written' ? await ack : result;
         } finally {
           pending.delete(message);
         }

@@ -87,7 +87,25 @@ class MessagingDelivery(MessagingCase):
         reply = b.call("reply", thread=thread, to_message=offer["message"],
                        kind="question", text="next")
         self.assertEqual(reply["status"], "accepted")
+        self.assertFalse(reply["recorded"])
+        self.assertFalse(self.accept(a)["recorded"])
         self.assertEqual(client("activities")["locations"], [])
+
+    def test_closed_thread_restricts_status_and_tracks_archive_removal(self):
+        a, b, other = self.screen("a"), self.screen("b"), self.screen("other")
+        thread = a.call("send_message", to=b.id, subject="s", text="proposal")["thread"]
+        self.accept(b)
+        a.write(method="thread_control", params={"thread": thread, "action": "close"})
+        notice = b.read()
+        self.assertEqual(notice["state"], "closed")
+        self.assertIsNone(notice["next"])
+        self.assertIn("error", other.call("thread_status", thread=thread))
+        self.assertEqual(b.call("thread_status", thread=thread)["activity_id"], notice["activity_id"])
+        self.run_cli("prune", "--id", notice["activity_id"], "--apply")
+        status = b.call("thread_status", thread=thread)
+        self.assertFalse(status["recorded"])
+        self.assertIsNone(status["activity_id"])
+        self.assertEqual(status["delivery"], "delivered")
 
     def test_same_location_live_archive(self):
         a, b = self.screen("a"), self.screen("b")

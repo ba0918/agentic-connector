@@ -9,28 +9,41 @@ impl Hub {
             return;
         }
         let key = string(args, "thread");
+        if let Some(record) = self.closed.get_mut(key) {
+            let result = if !record.parties.iter().any(|p| p == me) {
+                error("invalid_thread")
+            } else if method == "thread_status" {
+                record.check_archive();
+                record.status("closed", None)
+            } else if method == "reply" {
+                error("out_of_turn")
+            } else {
+                error("invalid_control")
+            };
+            return self.send(id, result, r);
+        }
         let Some(side) = self
             .threads
             .get(key)
-            .or_else(|| self.closed.get(key))
-            .and_then(|t| t.parties.iter().position(|p| p == me))
+            .and_then(|t| t.record.parties.iter().position(|p| p == me))
         else {
             self.send(id, error("invalid_thread"), r);
             return;
         };
-        let Some(mut t) = self.threads.remove(key).or_else(|| self.closed.remove(key)) else {
+        let Some(mut t) = self.threads.remove(key) else {
             return;
         };
-        if t.archive.as_ref().is_some_and(Archive::removed) {
-            t.archive = None;
-        }
         match method {
-            "thread_status" => self.send(id, t.status(), r),
-            "thread_control" if args["action"] == "close" && t.turn.state != State::Closed => {
+            "thread_status" => {
+                t.record.check_archive();
+                self.send(id, t.status(), r);
+            }
+            "thread_control" if args["action"] == "close" => {
                 self.close(&mut t, "closed_by_user");
                 self.send(id, t.status(), r);
             }
             "thread_control" if args["action"] == "resume" && self.can_resume(&t) => {
+                t.record.check_archive();
                 self.request_resume(&mut t, id, r, verified);
             }
             "reply" => {
@@ -49,7 +62,7 @@ impl Hub {
                         self.send(id, error("out_of_turn"), r);
                     }
                 } else if let Some(pending) = &mut t.pending {
-                    let expected = t.turn.reply_target_after(pending.kind, &t.last);
+                    let expected = t.turn.reply_target_after(pending.kind, &t.record.last);
                     if pending.unsent.is_none()
                         && expected == (side, target)
                         && pending.early.len() < MAX_EARLY_REPLIES
@@ -85,15 +98,17 @@ impl Hub {
         let t = Thread {
             continuation: None,
             originals: None,
-            id: key,
             subject: subject.into(),
-            parties: [me.into(), to.into()],
             turn: Turn::default(),
-            archive: None,
             pending: None,
-            last: String::new(),
-            delivery: "pending",
-            reason: "",
+            record: ThreadRecord {
+                id: key,
+                parties: [me.into(), to.into()],
+                archive: None,
+                last: String::new(),
+                delivery: "pending",
+                reason: "",
+            },
         };
         self.offer(id, r, t, Kind::Proposal);
     }

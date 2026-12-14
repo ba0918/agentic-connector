@@ -3,35 +3,36 @@ use super::*;
 impl Hub {
     pub(super) fn offer(&mut self, id: usize, r: &Value, mut t: Thread, kind: Kind) {
         let side = t.turn.next;
-        let to = &t.parties[1 - side];
+        let to = &t.record.parties[1 - side];
         let Some(screen) = self.peers.get(to).and_then(Peer::screen) else {
             self.send(id, error("unavailable"), r);
-            self.threads.insert(t.id.clone(), t);
+            self.threads.insert(t.record.id.clone(), t);
             return;
         };
         let undo = self.peers[to].undo;
-        t.last = new_id();
-        t.delivery = "pending";
-        t.reason = "";
-        let mut event = json!({"event":"deliver","thread":t.id,"message":t.last,"from":t.parties[side],"to":to,
-            "sender":self.peers[&t.parties[side]].public,"subject":t.subject,"kind":kind.name(),"text":r["params"]["text"]});
+        t.record.last = new_id();
+        t.record.delivery = "pending";
+        t.record.reason = "";
+        let mut event = json!({"event":"deliver","thread":t.record.id,"message":t.record.last,"from":t.record.parties[side],"to":to,
+            "sender":self.peers[&t.record.parties[side]].public,"subject":t.subject,"kind":kind.name(),"text":r["params"]["text"]});
         if kind == Kind::Proposal {
-            t.archive = Archive::create(
+            t.record.archive = Archive::create(
                 &event,
-                t.parties.each_ref().map(|id| &self.peers[id].public),
+                t.record.parties.each_ref().map(|id| &self.peers[id].public),
             )
             .ok();
-        } else if let Some(a) = &mut t.archive
+        } else if let Some(a) = &mut t.record.archive
             && a.append(&event).is_err()
         {
-            t.archive = None;
+            t.record.archive = None;
         }
         self.send(
             id,
-            json!({"status":"accepted","thread":t.id,"message":t.last,"recorded":t.recorded()}),
+            json!({"status":"accepted","thread":t.record.id,"message":t.record.last,"recorded":t.record.recorded()}),
             r,
         );
         for view in t
+            .record
             .parties
             .iter()
             .flat_map(|peer| self.views(peer))
@@ -42,12 +43,12 @@ impl Hub {
             }
             self.send(
                 view,
-                json!({"event":"tracking","thread":t.id}),
+                json!({"event":"tracking","thread":t.record.id}),
                 &Value::Null,
             );
         }
-        event["recorded"] = json!(t.recorded());
-        let offer = json!({"event":"offer","thread":t.id,"message":t.last,"to":to});
+        event["recorded"] = json!(t.record.recorded());
+        let offer = json!({"event":"offer","thread":t.record.id,"message":t.record.last,"to":to});
         t.pending = Some(Pending {
             since: Instant::now(),
             screen,
@@ -67,7 +68,8 @@ impl Hub {
         let message = string(args, "message");
         let key = self.awaiting.get(message).filter(|key| {
             self.threads.get(*key).is_some_and(|thread| {
-                thread.last == message && thread.pending.as_ref().is_some_and(|p| p.screen == id)
+                thread.record.last == message
+                    && thread.pending.as_ref().is_some_and(|p| p.screen == id)
             })
         });
         let Some(mut t) = key.and_then(|key| self.threads.remove(key)) else {
@@ -77,13 +79,13 @@ impl Hub {
         let Some(mut p) = t.pending.take() else {
             return;
         };
-        let to = &t.parties[1 - t.turn.next];
+        let to = &t.record.parties[1 - t.turn.next];
         let mut early = vec![];
         match string(r, "method") {
             "prepare" if p.unsent.is_some() => {
                 self.send(
                     id,
-                    json!({"event":"prepare","message":t.last,"thread":t.id,"to":to}),
+                    json!({"event":"prepare","message":t.record.last,"thread":t.record.id,"to":to}),
                     &Value::Null,
                 );
                 t.pending = Some(p);
@@ -98,23 +100,23 @@ impl Hub {
                 }
             }
             "delivered" if p.unsent.is_none() => {
-                t.delivery = "delivered";
-                t.turn.delivered(p.kind, &t.last);
-                t.reason = match t.turn.state {
+                t.record.delivery = "delivered";
+                t.turn.delivered(p.kind, &t.record.last);
+                t.record.reason = match t.turn.state {
                     State::Closed => "conclusion",
                     State::Paused => "reply_limit",
                     State::Open | State::Waiting => "",
                 };
-                t.record();
+                t.persist();
                 self.send(id, t.status(), r);
-                if !t.reason.is_empty() {
+                if !t.record.reason.is_empty() {
                     self.notify(&t);
                 }
                 early = p.early;
             }
             "reject" | "unknown" => {
                 let unknown = r["method"] == "unknown" && p.unsent.is_none();
-                t.delivery = if unknown { "unknown" } else { "undelivered" };
+                t.record.delivery = if unknown { "unknown" } else { "undelivered" };
                 self.reject_early(p);
                 self.close(
                     &mut t,

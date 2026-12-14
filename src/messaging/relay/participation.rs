@@ -90,16 +90,18 @@ impl Hub {
         p.undo = args["undo"] == true;
         c.peer = peer.clone();
         c.proof = proof.into();
-        let threads: Vec<_> = self
+        let mut threads = vec![];
+        let mut disconnected = vec![];
+        for t in self
             .threads
             .values()
-            .filter(|t| t.turn.state != State::Closed && t.parties.contains(&peer))
-            .map(|t| &t.id)
-            .collect();
-        let disconnected: Vec<_> = threads
-            .iter()
-            .filter(|id| self.threads[**id].turn.disconnected)
-            .collect();
+            .filter(|t| t.record.parties.contains(&peer))
+        {
+            threads.push(&t.record.id);
+            if t.turn.disconnected {
+                disconnected.push(&t.record.id);
+            }
+        }
         json!({"id":peer,"threads":threads,"disconnected":disconnected})
     }
     fn withdraw(&mut self, product: &str, args: &Value) {

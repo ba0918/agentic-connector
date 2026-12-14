@@ -16,14 +16,16 @@ fn expired_view_cannot_reclaim_participation() -> std::io::Result<()> {
         &json!({"session":"b","service":"web","proof":"other","cwd":"/work","binding":"private"}),
     );
     hub.store_thread(Thread {
-        id: "discussion".into(),
-        parties: [string(&before, "id").into(), string(&other, "id").into()],
         subject: "topic".into(),
         turn: Turn::default(),
-        last: "proposal".into(),
-        delivery: "delivered",
-        reason: "",
-        archive: None,
+        record: ThreadRecord {
+            id: "discussion".into(),
+            parties: [string(&before, "id").into(), string(&other, "id").into()],
+            last: "proposal".into(),
+            delivery: "delivered",
+            reason: "",
+            archive: None,
+        },
         originals: None,
         pending: None,
         continuation: None,
@@ -35,8 +37,7 @@ fn expired_view_cannot_reclaim_participation() -> std::io::Result<()> {
     hub.expire_at(lost + Duration::from_secs(299));
     assert!(hub.peers.contains_key(string(&before, "id")));
     hub.expire_at(lost + Duration::from_secs(300));
-    let status = hub.closed["discussion"].status();
-    assert_eq!(status["reason"], "disconnected");
+    assert_eq!(hub.closed["discussion"].reason, "disconnected");
     hub.add(2, socket);
     hub.input(2, &json!({"product":"dsh"}));
     assert_ne!(hub.join(2, &view)["id"], before["id"]);

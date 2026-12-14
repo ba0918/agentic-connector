@@ -6,8 +6,7 @@ impl Hub {
             .threads
             .iter()
             .filter_map(|(k, t)| {
-                (t.turn.state != State::Closed
-                    && t.parties.iter().any(|p| p == me)
+                (t.record.parties.iter().any(|p| p == me)
                     && (last
                         || t.turn.disconnected
                         || t.continuation.as_ref().is_some_and(|p| p.screen == id)
@@ -20,7 +19,7 @@ impl Hub {
                 continue;
             };
             let lost_original = t.originals.as_ref().is_some_and(|views| {
-                t.parties.iter().zip(views).any(|(key, original)| {
+                t.record.parties.iter().zip(views).any(|(key, original)| {
                     self.peers
                         .get(key)
                         .is_none_or(|p| !p.views.keys().any(|proof| original.contains(proof)))
@@ -35,7 +34,7 @@ impl Hub {
                 p.screen = other;
                 self.send(
                     other,
-                    json!({"event":"offer","thread":t.id,"message":t.last,"to":me}),
+                    json!({"event":"offer","thread":t.record.id,"message":t.record.last,"to":me}),
                     &Value::Null,
                 );
             } else if lost_original
@@ -56,13 +55,14 @@ impl Hub {
             } else if last {
                 t.originals.get_or_insert_with(|| {
                     // Earlier disconnects still have their own unexpired proofs.
-                    t.parties
+                    t.record
+                        .parties
                         .each_ref()
                         .map(|key| self.peers[key].views.keys().cloned().collect())
                 });
                 t.turn.disconnect();
-                t.reason = "disconnected";
-                t.record();
+                t.record.reason = "disconnected";
+                t.persist();
                 self.notify(&t);
             }
             self.store_thread(t);

@@ -87,30 +87,49 @@ struct Continuation {
 struct Thread {
     continuation: Option<Continuation>,
     originals: Option<[HashSet<String>; 2]>,
-    id: String,
-    parties: [String; 2],
     subject: String,
     turn: Turn,
     pending: Option<Pending>,
+    record: ThreadRecord,
+}
+
+// Closed discussions only need participant checks and the final status.
+struct ThreadRecord {
+    id: String,
+    parties: [String; 2],
     last: String,
     delivery: &'static str,
     archive: Option<Archive>,
     reason: &'static str,
 }
-impl Thread {
+impl ThreadRecord {
     fn recorded(&self) -> bool {
         self.archive.as_ref().is_some_and(Archive::complete)
     }
-    fn status(&self) -> Value {
-        json!({"thread":self.id,"state":self.turn.label(),"next":(self.turn.state!=State::Closed).then_some(&self.parties[self.turn.next]),
-            "message":self.last,"delivery":self.delivery,"reason":self.reason,
-            "activity_id":self.archive.as_ref().map(Archive::id),"recorded":self.recorded()})
+    fn status(&self, state: &str, next: Option<usize>) -> Value {
+        json!({
+            "thread": self.id, "state": state,
+            "next": next.map(|side| &self.parties[side]),
+            "message": self.last, "delivery": self.delivery, "reason": self.reason,
+            "activity_id": self.archive.as_ref().map(Archive::id), "recorded": self.recorded()
+        })
     }
-    fn record(&mut self) {
-        if let Some(a) = &mut self.archive
-            && a.update(self.turn.label(), self.delivery).is_err()
-        {
+    fn check_archive(&mut self) {
+        if self.archive.as_ref().is_some_and(Archive::removed) {
             self.archive = None;
+        }
+    }
+}
+impl Thread {
+    fn status(&self) -> Value {
+        let next = (self.turn.state != State::Closed).then_some(self.turn.next);
+        self.record.status(self.turn.label(), next)
+    }
+    fn persist(&mut self) {
+        if let Some(a) = &mut self.record.archive
+            && a.update(self.turn.label(), self.record.delivery).is_err()
+        {
+            self.record.archive = None;
         }
     }
 }
@@ -135,7 +154,7 @@ pub(super) struct Hub {
     // Both are tied to the thread's last message until it is settled.
     awaiting: HashMap<String, String>,
     threads: HashMap<String, Thread>,
-    closed: HashMap<String, Thread>,
+    closed: HashMap<String, ThreadRecord>,
 }
 impl Hub {
     pub fn add(&mut self, id: usize, out: UnixStream) {
@@ -284,13 +303,9 @@ impl Hub {
         // Keep the socket alive until the final state has been persisted.
         let departing = self.clients.remove(&id);
         if self.clients.is_empty() {
-            for t in self
-                .threads
-                .values_mut()
-                .filter(|t| t.turn.state != State::Closed)
-            {
+            for t in self.threads.values_mut() {
                 t.turn.state = State::Closed;
-                t.record();
+                t.persist();
             }
             self.peers.clear();
             self.threads.clear();

@@ -5,7 +5,7 @@ impl Hub {
         t.pending.is_none()
             && t.continuation.is_none()
             && t.originals.as_ref().is_none_or(|views| {
-                t.parties.iter().zip(views).all(|(key, original)| {
+                t.record.parties.iter().zip(views).all(|(key, original)| {
                     self.peers.get(key).is_some_and(|p| {
                         p.views.iter().any(|(proof, view)| {
                             matches!(view, View::Connected(_)) && original.contains(proof)
@@ -13,10 +13,11 @@ impl Hub {
                     })
                 })
             })
-            && t.parties
+            && t.record
+                .parties
                 .iter()
                 .all(|k| self.peers.get(k).and_then(Peer::screen).is_some())
-            && !self.peers[&t.parties[t.turn.next]].undo
+            && !self.peers[&t.record.parties[t.turn.next]].undo
             && t.turn.can_resume()
     }
     pub(super) fn request_resume(
@@ -26,7 +27,7 @@ impl Hub {
         r: &Value,
         verified: Option<usize>,
     ) {
-        let next = &t.parties[t.turn.next];
+        let next = &t.record.parties[t.turn.next];
         let peer = &self.peers[next];
         if peer.public["product"] == "opencode" && verified.is_none() {
             self.challenge(id, next, r, Some(t.turn.pause_generation));
@@ -48,8 +49,8 @@ impl Hub {
         };
         self.send(
             screen,
-            json!({"event":"resume","control":token,"thread":t.id,
-            "to":t.parties[t.turn.next],"to_message":t.turn.target,"waiting":waiting,
+            json!({"event":"resume","control":token,"thread":t.record.id,
+            "to":t.record.parties[t.turn.next],"to_message":t.turn.target,"waiting":waiting,
             "instruction":instruction}),
             &Value::Null,
         );
@@ -78,12 +79,12 @@ impl Hub {
         match string(args, "status") {
             "delivered" => {
                 t.turn.resume();
-                t.reason = "resumed";
+                t.record.reason = "resumed";
                 t.originals = None;
-                t.record();
+                t.persist();
                 if let Some(p) = t.continuation.take() {
                     self.send(p.caller, t.status(), &p.request);
-                    let peer = t.parties[t.turn.next].clone();
+                    let peer = t.record.parties[t.turn.next].clone();
                     self.store_thread(t);
                     for (caller, request) in p.early {
                         if self.clients.get(&caller).is_some_and(|c| c.peer == peer) {
@@ -96,7 +97,7 @@ impl Hub {
                 }
             }
             "reject" => {
-                t.reason = "resume_undelivered";
+                t.record.reason = "resume_undelivered";
                 self.resume_error(&mut t);
                 self.notify(&t);
             }
@@ -107,10 +108,10 @@ impl Hub {
     pub(super) fn resume_error(&mut self, t: &mut Thread) {
         if let Some(p) = t.continuation.take() {
             let mut result = t.status();
-            result["error"] = json!(t.reason);
+            result["error"] = json!(t.record.reason);
             self.send(p.caller, result, &p.request);
             for (id, request) in p.early {
-                self.send(id, error(t.reason), &request);
+                self.send(id, error(t.record.reason), &request);
             }
         }
     }

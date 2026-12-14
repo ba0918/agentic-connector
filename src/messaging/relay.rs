@@ -62,6 +62,7 @@ struct Pending {
     early: Vec<(usize, Value)>,
 }
 struct Continuation {
+    early: Vec<(usize, Value)>,
     token: String,
     screen: usize,
     caller: usize,

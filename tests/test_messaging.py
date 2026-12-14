@@ -467,6 +467,36 @@ class Messaging(Sandbox):
                 self.assertEqual(b.resume(thread, b)["state"], "open")
                 self.assertEqual(b.notification["to_message"], msg["message"])
 
+    def test_reply_before_resume_acknowledgement(self):
+        for outcome in ("delivered", "reject", "unknown", "close"):
+            with self.subTest(outcome=outcome):
+                a, b = self.screen("a-" + outcome), self.screen("b-" + outcome)
+                thread, msg = self.pause_at_limit(a, b)
+                a.write(method="thread_control", params={"thread": thread, "action": "resume"})
+                b.write(method="verified", params={"challenge": b.read()["challenge"], "active": True})
+                control = b.read()["control"]
+                args = dict(thread=thread, to_message=msg["message"], kind="answer", text="early")
+                b.write(method="reply", params=args, tag="reply")
+                b.write(method="thread_status", params={"thread": thread}, tag="barrier")
+                self.assertEqual(b.read()["tag"], "barrier")
+                if outcome == "close":
+                    b.write(method="thread_control", params={"thread": thread, "action": "close"})
+                b.write(method="continued", params={"thread": thread, "control": control,
+                                                     "status": "delivered" if outcome == "close" else outcome})
+                result = a.read()
+                reply = b.read()
+                self.assertEqual(reply["tag"], "reply")
+                if outcome == "delivered":
+                    self.assertEqual(result["state"], "open")
+                    self.assertEqual(reply["status"], "accepted")
+                    self.assertEqual(self.accept(a)["text"], "early")
+                    self.assertEqual(a.call("thread_status", thread=thread)["next"], a.id)
+                else:
+                    self.assertIn("error", result)
+                    self.assertIn("error", reply)
+                    self.assertEqual(a.read()["message"], msg["message"])
+                    self.assertEqual(a.call("thread_status", thread=thread)["message"], msg["message"])
+
     def test_resume_requires_notification_acceptance(self):
         a, b = self.screen("a"), self.screen("b")
         thread, _ = self.pause_at_limit(a, b)

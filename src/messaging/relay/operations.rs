@@ -47,6 +47,7 @@ impl Hub {
             &Value::Null,
         );
         t.continuation = Some(Continuation {
+            early: Vec::new(),
             token,
             screen,
             caller,
@@ -75,6 +76,16 @@ impl Hub {
                 t.record();
                 if let Some(p) = t.continuation.take() {
                     self.send(p.caller, t.status(), &p.request);
+                    let peer = t.parties[t.turn.next].clone();
+                    self.store_thread(t);
+                    for (caller, request) in p.early {
+                        if self.clients.get(&caller).is_some_and(|c| c.peer == peer) {
+                            self.input(caller, &request);
+                        } else {
+                            self.send(caller, error("not_joined"), &request);
+                        }
+                    }
+                    return;
                 }
             }
             "reject" => {
@@ -91,6 +102,9 @@ impl Hub {
             let mut result = t.status();
             result["error"] = json!(t.reason);
             self.send(p.caller, result, &p.request);
+            for (id, request) in p.early {
+                self.send(id, error(t.reason), &request);
+            }
         }
     }
     pub(super) fn operation(&mut self, id: usize, me: &str, r: &Value, verified: Option<usize>) {
@@ -180,7 +194,13 @@ impl Hub {
             "reply" => {
                 let kind = string(args, "kind");
                 let target = string(args, "to_message");
-                if let Some(pending) = &mut t.pending {
+                if let Some(resume) = &mut t.continuation {
+                    if t.turn.next == side && t.turn.target == target && resume.early.len() < 32 {
+                        resume.early.push((id, r.clone()));
+                    } else {
+                        self.send(id, error("out_of_turn"), r);
+                    }
+                } else if let Some(pending) = &mut t.pending {
                     if pending.started
                         && pending.event["to"] == me
                         && t.last == target

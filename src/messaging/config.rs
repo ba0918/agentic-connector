@@ -67,13 +67,13 @@ fn files(product: Product) -> Result<Vec<PathBuf>> {
     })
 }
 
-fn array(text: &mut String, keys: &[&str], item: &Value, install: bool) -> Result<bool> {
+fn array(text: &mut String, keys: &[&str], item: &Value, install: Option<bool>) -> Result<bool> {
     let data = unique(&parse(text, true)?).context("conflict")?;
     let mut node = &data;
     for key in keys {
         ensure!(node.is_object(), "conflict");
         let Some(next) = node.get(key) else {
-            if install {
+            if install == Some(true) {
                 setup::edit(text, keys, &json!([item]))?;
             }
             return Ok(false);
@@ -96,7 +96,9 @@ fn array(text: &mut String, keys: &[&str], item: &Value, install: bool) -> Resul
             kept.push(value);
         }
     }
-    if install != found {
+    if let Some(install) = install
+        && install != found
+    {
         if install {
             kept.push(item);
         }
@@ -128,7 +130,12 @@ fn array(text: &mut String, keys: &[&str], item: &Value, install: bool) -> Resul
     Ok(found)
 }
 
-fn change(product: Product, path: &Path, old: &str, install: bool) -> Result<(String, bool)> {
+fn change(
+    product: Product,
+    path: &Path,
+    old: &str,
+    install: Option<bool>,
+) -> Result<(String, bool)> {
     let dir = root(product)?;
     let entry = dir.join("index.js");
     let mut text = if old.trim().is_empty() {
@@ -144,6 +151,9 @@ fn change(product: Product, path: &Path, old: &str, install: bool) -> Result<(St
                 .and_then(|mut v| v.pop())
                 .context("invalid patch")?;
             let found = rows.contains(&row);
+            let Some(install) = install else {
+                return Ok((text, found));
+            };
             let rest = old.replacen(&patch, "", 1);
             ensure!(!rest.contains(ID) && !rest.contains(BASE), "conflict");
             text = old.to_owned();
@@ -175,7 +185,9 @@ fn change(product: Product, path: &Path, old: &str, install: bool) -> Result<(St
             if found {
                 ensure!(servers[ID] == item, "conflict");
             }
-            if install != found {
+            if let Some(install) = install
+                && install != found
+            {
                 if install {
                     servers.insert(ID.to_owned(), item);
                 } else {
@@ -234,7 +246,7 @@ fn read(path: &Path) -> Result<String> {
 
 pub fn enabled(product: Product) -> Result<bool> {
     for p in files(product)? {
-        if !change(product, &p, &read(&p)?, false)?.1 {
+        if !change(product, &p, &read(&p)?, None)?.1 {
             return Ok(false);
         }
     }
@@ -314,8 +326,13 @@ pub fn set(product: Product, install: bool) -> Result<()> {
     let mut edits = vec![];
     for path in paths {
         let old = snapshot(&path)?;
-        let (new, found) = change(product, &path, old.as_deref().unwrap_or_default(), install)
-            .context("messaging settings conflict")?;
+        let (new, found) = change(
+            product,
+            &path,
+            old.as_deref().unwrap_or_default(),
+            Some(install),
+        )
+        .context("messaging settings conflict")?;
         if found != install {
             edits.push((path, old, new));
         }

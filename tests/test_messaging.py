@@ -31,6 +31,18 @@ class Screen:
 
 
 class Messaging(Sandbox):
+    def test_status_reads_annotated_settings_without_rewriting(self):
+        self.run_cli("messaging", "enable", "opencode")
+        self.run_cli("messaging", "enable", "dsh")
+        oc = self.root / ".config/opencode/opencode.json"
+        web = self.root / ".dsh/cordis.patch.yml"
+        oc.write_text(oc.read_text().replace("[", "[ /* plugin */ ", 1))
+        web.write_text(web.read_text().replace("name:", "name:  "))
+        before = oc.read_bytes(), web.read_bytes()
+        status = json.loads(self.run_cli("messaging", "status"))
+        self.assertTrue(status["opencode"]["enabled"] and status["dsh"]["enabled"])
+        self.assertEqual((oc.read_bytes(), web.read_bytes()), before)
+
     def test_preserve_claude_permission_globs(self):
         settings = self.root / ".claude/settings.json"
         settings.parent.mkdir()

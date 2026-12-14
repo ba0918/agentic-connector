@@ -4,7 +4,7 @@
 
 ### Added
 
-- Use `agentic-connector messaging enable <claude|opencode|dsh>` and the `agentic-message` skill to discuss proposals between open Claude Code CLI, OpenCode V2 TUI and DSH Web conversations on the same OS account. Use `messaging status` to see participants and `messaging disable <product>` to leave.
+- Use `agentic-connector messaging enable <claude|opencode|dsh>` and the `agentic-message` skill to discuss proposals between open Claude Code CLI, OpenCode V2 TUI and DSH Web conversations on the same OS account. Use `messaging status` to see whether messaging is enabled for each product and how many conversations are participating. Use `messaging disable <product>` to leave.
 - Each thread has one shared activity record, readable from either working directory. Message bodies count toward the existing archive limit. Deleting the record from either side removes it for both.
 
 ## [0.2.1] - 2026-12-14

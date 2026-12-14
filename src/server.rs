@@ -207,8 +207,15 @@ pub async fn serve(reg: &Registry) -> Result<()> {
                     }
                     continue;
                 };
-                if tasks.len() >= MAX_PENDING { break; }
                 let key = id.to_string();
+                if active.contains_key(&key) {
+                    let error = json!({"jsonrpc":"2.0","id":id,
+                        "error":{"code":-32600,"message":"Request ID already in use"}});
+                    let Some(reply) = Reply::reserve(&error, &budget) else { break };
+                    if output.try_send(reply).is_err() { break; }
+                    continue;
+                }
+                if tasks.len() >= MAX_PENDING { break; }
                 let (tx, rx) = watch::channel(false);
                 let cancel_on_eof = req["method"] == "tools/call" && req["params"]["name"] != "register";
                 active.insert(key.clone(), Active {cancel: tx, cancel_on_eof});

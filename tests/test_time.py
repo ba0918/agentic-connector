@@ -9,6 +9,28 @@ from .support import PEER, Sandbox, job, registration
 
 
 class Interrupt(Sandbox):
+    def test_allow_profile_rejects_new_actions_after_cancel(self):
+        client = self.connect()
+        entry = registration("a", PEER, "a", "wait", "gate", "ask-on-stop")
+        entry["profiles"]["read"]["permission"] = "allow"
+        client("register", **entry)
+        os.mkfifo(self.work / "ready-a")
+        client.start("delegate", cwd=str(self.work), jobs=[job("a")], subject="x")
+        (self.work / "ready-a").read_text()
+        client.process.stdin.close()
+        client.process.wait(5)
+        self.assertEqual((self.work / "stop-choices").read_text(), ",".join(["reject_once"] * 3))
+
+    def test_duplicate_id_does_not_cancel_pending_request(self):
+        process = self.waiting({"a": "respond"})
+        print(json.dumps(dict(jsonrpc="2.0", id=2, method="ping")), file=process.stdin, flush=True)
+        reply = json.loads(process.stdout.readline())
+        self.assertEqual(reply["error"]["code"], -32600)
+        self.assertFalse((self.work / "cancel-a").exists())
+        process.stdin.close()
+        process.wait(5)
+        self.assertTrue((self.work / "cancel-a").exists())
+
     def test_stdin_eof_flushes_pipelined_registration_replies(self):
         process = self.connect().process
         requests = [dict(jsonrpc="2.0", id=i, method="tools/call",

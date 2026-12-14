@@ -42,6 +42,8 @@ for line in sys.stdin:
     match msg["method"]:
         case "session/cancel":
             assert params["sessionId"] == session
+            if "ask-on-stop" in flags:
+                Path("stop-choices").write_text(authorize())
             if "progress-fault" in flags:
                 Path("agentic-connector").chmod(0o700)
                 update("agent_message_chunk", "-during-cancel")

@@ -54,10 +54,11 @@ impl Agent {
         let params = &p["params"];
         let scoped = matches_session(params, self.session.as_deref());
         if p["method"] == "session/request_permission" {
+            let allow = self.allow && matches!(phase, Phase::Active(_));
             if scoped && let Phase::Active(t) = phase {
                 t.observe_permission(&p["id"], self.sent)?
             }
-            let choice = permission(params, self.session.as_deref(), self.allow);
+            let choice = permission(params, self.session.as_deref(), allow);
             return Ok(Some(json!({"id":p["id"],"result":{"outcome":choice}})));
         }
         if p.get("id").is_some() {

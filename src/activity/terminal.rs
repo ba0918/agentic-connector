@@ -180,14 +180,14 @@ fn message(item: &Value) -> String {
         field(item, "kind"),
         field(item, "status")
     );
+    if let Some(delivery) = item["delivery"].as_str() {
+        out.push_str(&format!(" [{delivery}]"));
+    }
     if let Some(text) = item["text"].as_str() {
         out.push('\n');
         out.push_str(text);
     }
     if item["status"] == "missing" {
-        if let Some(delivery) = item["delivery"].as_str() {
-            out.push_str(&format!(" [{delivery}]"));
-        }
         out.push_str("\n[missing from here]")
     }
     clean(&out)

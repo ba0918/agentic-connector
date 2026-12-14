@@ -69,7 +69,9 @@ if (process.argv[2] === 'hook') {
       !token || !inbox || data.kind !== 'interactive' || data.messagingSocketPath !== inbox ||
       !data.sessionId || ended === data.sessionId || typeof data.cwd !== 'string'
     ) return retire();
-    if (screen?.view.session === data.sessionId && screen.view.cwd === data.cwd) return;
+    if (screen?.view.session === data.sessionId && screen.view.cwd === data.cwd) {
+      return screen.rename(data.name || data.sessionId);
+    }
     retire();
     const view = {
       service: service(pid),

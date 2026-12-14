@@ -69,7 +69,17 @@ window.__ModuleLoader__.load({
           );
           if (selected.length > 1) return;
           const [id, row] = selected[0] || [];
-          if (view && view.session === id && row.cwd === view.cwd) return;
+          if (view && view.session === id && row.cwd === view.cwd) {
+            const title = row.title || id;
+            if (view.title !== title) {
+              view.title = title;
+              fetch(path, {
+                method: 'POST',
+                body: JSON.stringify({ rename: view.proof, title }),
+              }).catch(() => {});
+            }
+            return;
+          }
           leave();
           if (!row || row.origin === 'subagent') return;
           view = {

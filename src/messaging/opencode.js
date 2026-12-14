@@ -56,6 +56,7 @@ async function setup(api) {
     const undo = !!(session.revert || api.data.session.get(id)?.revert);
     const old = screens.get(id);
     if (old?.view.cwd === cwd) {
+      old.rename(session.title || id);
       if (old.view.undo !== undo) {
         old.view.undo = undo;
         await old.call('availability', { undo });

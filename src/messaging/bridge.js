@@ -92,6 +92,11 @@ export class Screen {
       this.write(method, params, tag);
     });
   }
+  rename(title) {
+    if (!title || this.view.title === title || this.closed) return;
+    this.view.title = title;
+    this.call('rename', { title });
+  }
   async invoke(method, params) {
     const proc = this.proc;
     if (

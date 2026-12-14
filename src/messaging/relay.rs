@@ -225,6 +225,11 @@ impl Hub {
         ) {
             self.confirm(id, r);
             return;
+        } else if method == "rename" && !c.caller && params["title"].is_string() {
+            if let Some(p) = self.peers.get_mut(&me) {
+                p.public["title"] = params["title"].clone();
+            }
+            json!({"ok":true})
         } else if method == "availability" {
             if let Some(p) = self.peers.get_mut(&me) {
                 p.undo = params["undo"] == true;
@@ -359,6 +364,7 @@ impl Hub {
             return error("duplicate_screen");
         }
         p.views.insert(proof.into(), Some(id));
+        p.public["title"] = args["title"].clone();
         p.absent.remove(proof);
         p.lost = None;
         p.undo = args["undo"] == true;

@@ -76,6 +76,14 @@ export function apply(ctx) {
           return;
         }
         const { session, proof, leave, check } = data;
+        if (
+          typeof data.rename === 'string' && typeof data.title === 'string' &&
+          Object.keys(data).length === 2
+        ) {
+          screens.get(data.rename)?.rename(data.title);
+          res.end();
+          return;
+        }
         if (typeof leave === 'string' && leave && Object.keys(data).length === 1) {
           screens.get(leave)?.close();
           screens.delete(leave);

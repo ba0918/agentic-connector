@@ -140,11 +140,16 @@ export class Screen {
     if (!['offer', 'prepare', 'deliver'].includes(event.event)) return;
     this.threads.add(thread);
     const proc = this.proc;
-    const check = event.to === this.id &&
-      (event.event === 'deliver' ? (this.adapter.current?.() ?? true) : await this.adapter.check());
+    let check;
+    try {
+      check = event.to === this.id &&
+        (event.event === 'deliver' ? (this.adapter.current?.() ?? true) : await this.adapter.check());
+    } catch {
+      check = 'verification_failed';
+    }
     if (this.closed || proc !== this.proc || !this.threads.has(thread)) return;
     if (check !== true) {
-      return this.write('reject', { message, reason: check === 'undo' ? 'undo' : 'screen_closed' });
+      return this.write('reject', { message, reason: check || 'verification_failed' });
     }
     if (event.event === 'offer') return this.write('prepare', { message });
     if (event.event === 'prepare') return this.write('ready', { message });

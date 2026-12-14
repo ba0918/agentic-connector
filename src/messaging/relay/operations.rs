@@ -268,6 +268,8 @@ impl Hub {
                         "unconfirmed"
                     } else if args["reason"] == "undo" {
                         "undo"
+                    } else if args["reason"] == "verification_failed" || r["method"] == "unknown" {
+                        "verification_failed"
                     } else {
                         "rejected"
                     },

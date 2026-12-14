@@ -5,7 +5,7 @@ use std::{
     io::{self, Write},
     os::{
         fd::AsRawFd,
-        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
 };
@@ -133,14 +133,30 @@ fn lock_path(path: &Path) -> PathBuf {
     name.into()
 }
 
+pub fn parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+// A directory lock survives atomic replacement without leaving a sidecar
+// in the user's repository. Lock each directory just once per transaction.
+pub fn lock_settings_dir(dir: &Path) -> io::Result<File> {
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let file = File::open(dir)?;
+    file.lock()?;
+    Ok(file)
+}
+
 fn open_lock(path: &Path) -> io::Result<File> {
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(path.parent().unwrap_or(Path::new(".")))?;
+        .create(parent(path))?;
     File::options()
         .append(true)
         .create(true)
+        .custom_flags(nix::libc::O_NOFOLLOW)
         .open(lock_path(path))
 }
 
@@ -201,6 +217,14 @@ impl Drop for RecordLock<'_> {
 }
 
 pub fn replace(path: &Path, text: &str) -> io::Result<()> {
+    atomic_replace(
+        path,
+        &format!("{}\n", text.strip_suffix('\n').unwrap_or(text)),
+        None,
+    )
+}
+
+pub fn replace_settings(path: &Path, text: &str) -> io::Result<()> {
     replace_exact(
         path,
         &format!("{}\n", text.strip_suffix('\n').unwrap_or(text)),
@@ -208,9 +232,23 @@ pub fn replace(path: &Path, text: &str) -> io::Result<()> {
 }
 
 pub(crate) fn replace_exact(path: &Path, text: &str) -> io::Result<()> {
-    let parent = path.parent().unwrap_or(Path::new("."));
+    let mode = match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() => Some(meta.mode() & 0o777),
+        Ok(_) => return Err(io::ErrorKind::InvalidInput.into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    atomic_replace(path, text, mode)
+}
+
+fn atomic_replace(path: &Path, text: &str, mode: Option<u32>) -> io::Result<()> {
+    let parent = parent(path);
     let mut temp = NamedTempFile::new_in(parent)?;
     temp.write_all(text.as_bytes())?;
+    if let Some(mode) = mode {
+        temp.as_file()
+            .set_permissions(fs::Permissions::from_mode(mode))?;
+    }
     temp.as_file().sync_all()?;
     temp.persist(path)?;
     File::open(parent)?.sync_all()

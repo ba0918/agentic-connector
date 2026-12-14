@@ -83,10 +83,11 @@ pub fn install(
         Product::Claude => {
             let path = match project {
                 Some(base) => base.join(".mcp.json"),
-                None => env::var_os("CLAUDE_CONFIG_DIR")
-                    .map(PathBuf::from)
-                    .unwrap_or(storage::home()?)
-                    .join(".claude.json"),
+                None => match env::var_os("CLAUDE_CONFIG_DIR").filter(|s| !s.is_empty()) {
+                    Some(dir) => PathBuf::from(dir),
+                    None => storage::home()?,
+                }
+                .join(".claude.json"),
             };
             (
                 vec![path],
@@ -99,15 +100,16 @@ pub fn install(
         ),
         Product::Opencode => {
             args.insert(0, json!(exe));
-            let base = project
-                .map(PathBuf::from)
-                .unwrap_or(storage::config()?.join("opencode"));
+            let base = match project {
+                Some(dir) => dir.to_owned(),
+                None => storage::config()?.join("opencode"),
+            };
             let mut roots = vec![base.clone()];
             let hidden = base.join(".opencode");
             if link_escapes_project(&hidden, project) {
                 return Ok("conflict");
             }
-            if project.is_some() && hidden.exists() {
+            if project.is_some() && hidden.is_dir() {
                 let hidden = hidden.canonicalize()?;
                 if hidden != base {
                     roots.push(hidden)
@@ -125,7 +127,7 @@ pub fn install(
         entry,
         product,
     };
-    installation.apply(project, update)
+    installation.apply(update)
 }
 
 struct Plan {
@@ -144,7 +146,7 @@ impl Installation {
         })
     }
 
-    fn plan(&self, project: Option<&Path>, update: bool) -> Result<Option<Plan>> {
+    fn plan(&self, update: bool) -> Result<Option<Plan>> {
         let (keys, jsonc): (&[KeyPath], bool) = match self.product {
             Product::Opencode => (&[NESTED, DIRECT], true),
             _ => (&[SERVERS], false),
@@ -152,7 +154,7 @@ impl Installation {
         let mut configs = Vec::new();
         let mut found = false;
         for path in &self.paths {
-            if link_escapes_project(path, project) {
+            if path.is_symlink() {
                 return Ok(None);
             }
             if !path.try_exists()? {
@@ -200,12 +202,12 @@ impl Installation {
         Ok(Some(Plan { configs, status }))
     }
 
-    fn apply(&self, project: Option<&Path>, update: bool) -> Result<&'static str> {
-        let _lock = storage::lock(&self.paths[0])?;
+    fn apply(&self, update: bool) -> Result<&'static str> {
+        let _lock = storage::lock_settings_dir(storage::parent(&self.paths[0]))?;
         let Some(Plan {
             mut configs,
             status,
-        }) = self.plan(project, update)?
+        }) = self.plan(update)?
         else {
             return Ok("conflict");
         };
@@ -216,7 +218,7 @@ impl Installation {
             }
         }
         for config in &configs {
-            storage::replace(&config.path, &config.text)?;
+            storage::replace_settings(&config.path, &config.text)?;
         }
         Ok(status)
     }

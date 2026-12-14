@@ -95,6 +95,43 @@ class Registry(Sandbox):
 
 
 class Setup(Sandbox):
+    def test_setup_keeps_project_clean_and_preserves_shared_mode(self):
+        path = self.work / ".mcp.json"
+        path.write_text("{}")
+        path.chmod(0o640)
+        self.run_cli("setup", "claude", "project", "--project", str(self.work))
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(list(self.work.iterdir()), [path])
+
+    def test_setup_does_not_follow_project_lock_link(self):
+        other = self.root / "outside"
+        (self.work / ".mcp.json.lock").symlink_to(other)
+        self.run_cli("setup", "claude", "project", "--project", str(self.work))
+        self.assertFalse(other.exists())
+
+    def test_setup_preserves_user_and_internal_project_links(self):
+        target = self.work / "managed"
+        target.write_text("{}")
+        for path, args in [(self.root / ".claude.json", ["user"]),
+                           (self.work / ".mcp.json", ["project", "--project", str(self.work)])]:
+            with self.subTest(path=path):
+                path.symlink_to(target)
+                self.assert_setup_conflict("setup", "claude", *args, "--update")
+                self.assertTrue(path.is_symlink())
+                self.assertEqual(target.read_text(), "{}")
+
+    def test_empty_claude_config_dir_uses_home(self):
+        self.env["CLAUDE_CONFIG_DIR"] = ""
+        self.run_cli("setup", "claude", "user")
+        self.assertTrue((self.root / ".claude.json").exists())
+        self.assertFalse((self.work / ".claude.json").exists())
+
+    def test_opencode_ignores_non_directory_hidden_file(self):
+        (self.work / ".opencode").write_text("keep")
+        self.run_cli("setup", "opencode", "project", "--project", str(self.work))
+        self.assertTrue((self.work / "opencode.json").exists())
+        self.assertEqual((self.work / ".opencode").read_text(), "keep")
+
     def test_command_keeps_the_launcher_path_across_version_changes(self):
         launcher = self.root / "stable launcher"
         launcher.symlink_to(self.cli[0])

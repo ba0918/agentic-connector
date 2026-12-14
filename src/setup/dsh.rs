@@ -112,7 +112,7 @@ pub(crate) fn settings() -> Result<std::path::PathBuf> {
 pub(super) fn install(exe: &Path, update: bool) -> Result<&'static str> {
     let path = settings()?;
     let desired = patch(exe.to_str().context("Executable path must be UTF-8")?)?;
-    let _lock = storage::lock(&path)?;
+    let _lock = storage::lock_settings_dir(storage::parent(&path))?;
     if path.is_symlink() {
         return Ok("conflict");
     }
@@ -125,7 +125,7 @@ pub(super) fn install(exe: &Path, update: bool) -> Result<&'static str> {
         return Ok("conflict");
     };
     if result != text {
-        storage::replace(&path, &result)?;
+        storage::replace_settings(&path, &result)?;
     }
     Ok(status)
 }

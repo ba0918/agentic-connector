@@ -67,7 +67,9 @@ fn files(product: Product, plugin: &Path) -> Result<Vec<PathBuf>> {
         }
         Product::Claude => {
             let home = storage::home()?;
-            let cfg = env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+            let cfg = env::var_os("CLAUDE_CONFIG_DIR")
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
             vec![
                 cfg.as_ref().unwrap_or(&home).join(".claude.json"),
                 cfg.unwrap_or_else(|| home.join(".claude"))
@@ -220,20 +222,15 @@ pub fn set(product: Product, install: bool) -> Result<()> {
     let mut entries = installations(original.as_deref())?;
     let current = reconcile_profiles(product, &mut entries, install)?;
     let targets = settings_targets(&entries, current.as_ref())?;
-    // Taking a lock creates its parent and file, even for a deleted profile.
-    let mut lock_paths = BTreeSet::new();
+    let mut directories = BTreeSet::new();
     for (path, target) in &targets {
         if target.selected {
-            lock_paths.insert(path.clone());
-            // setup serializes edits to both OpenCode files on the JSON lock.
-            if product == Product::Opencode {
-                lock_paths.insert(path.with_extension("json"));
-            }
+            directories.insert(storage::parent(path));
         }
     }
-    let _locks = lock_paths
-        .iter()
-        .map(|path| storage::lock(path))
+    let _locks = directories
+        .into_iter()
+        .map(storage::lock_settings_dir)
         .collect::<std::io::Result<Vec<_>>>()?;
     let mut edits = plan_settings(product, targets, install)?;
     if !install {

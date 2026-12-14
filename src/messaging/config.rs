@@ -253,21 +253,20 @@ pub fn enabled(product: Product) -> Result<bool> {
     Ok(root(product)?.join("index.js").is_file())
 }
 
-fn install_files(product: Product) -> Result<()> {
-    let dir = root(product)?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)?;
+type Edit = (PathBuf, Option<String>, String);
+
+fn install_files(product: Product, dir: &Path) -> Result<Vec<Edit>> {
+    let mut edits = vec![];
     ensure!(!dir.is_symlink(), "conflict");
     let secret = dir.join(".binding");
     ensure!(!secret.is_symlink(), "conflict");
     let manifest = dir.join(".managed");
-    let previous = read(&manifest)?;
+    let original = snapshot(&manifest)?;
+    let previous = original.as_deref().unwrap_or_default();
     let previous: Value = if previous.is_empty() {
         json!({})
     } else {
-        serde_json::from_str(&previous).context("conflict: invalid plugin manifest")?
+        serde_json::from_str(previous).context("conflict: invalid plugin manifest")?
     };
     let mut files = vec![];
     let mut package = json!({"name":ID,"version":crate::VERSION,"type":"module","main":"./index.js","exports":{".":"./index.js","./cli":"./index.js","./server":"./index.js","./tui":"./index.js","./package.json":"./package.json"}});
@@ -293,28 +292,24 @@ fn install_files(product: Product) -> Result<()> {
     ));
     files.push(("tools.json", include_str!("tools.json").to_owned()));
     let mut hashes = json!({});
-    for (name, contents) in &files {
+    if !secret.try_exists()? {
+        edits.push((secret, None, format!("{}\n", uuid::Uuid::new_v4())));
+    }
+    for (name, contents) in files {
         let path = dir.join(name);
-        if path.try_exists()? {
-            let old = read(&path)?;
+        let old = snapshot(&path)?;
+        if let Some(old) = &old {
             ensure!(
-                previous[*name] == json!(Sha256::digest(old.as_bytes()).as_slice()),
+                previous[name] == json!(Sha256::digest(old.as_bytes()).as_slice()),
                 "conflict: unmanaged or edited plugin file {name}"
             );
         }
-        let normalized = format!("{}\n", contents.strip_suffix('\n').unwrap_or(contents));
-        hashes[*name] = json!(Sha256::digest(normalized.as_bytes()).as_slice());
+        let normalized = format!("{}\n", contents.strip_suffix('\n').unwrap_or(&contents));
+        hashes[name] = json!(Sha256::digest(normalized.as_bytes()).as_slice());
+        edits.push((path, old, normalized));
     }
-    if !secret.try_exists()? {
-        storage::replace(&secret, &uuid::Uuid::new_v4().to_string())?;
-    }
-    for (name, contents) in files {
-        if previous[name] != hashes[name] || !dir.join(name).try_exists()? {
-            storage::replace(&dir.join(name), &contents)?;
-        }
-    }
-    storage::replace(&manifest, &hashes.to_string())?;
-    Ok(())
+    edits.push((manifest, original, format!("{hashes}\n")));
+    Ok(edits)
 }
 
 pub fn set(product: Product, install: bool) -> Result<()> {
@@ -333,12 +328,24 @@ pub fn set(product: Product, install: bool) -> Result<()> {
             Some(install),
         )
         .context("messaging settings conflict")?;
-        if found != install {
+        if found || install {
             edits.push((path, old, new));
         }
     }
     if install {
-        install_files(product)?;
+        let dir = root(product)?;
+        let mut managed = install_files(product, &dir)?;
+        managed.extend(edits);
+        let create = !dir.try_exists()?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)?;
+        return apply(&managed).inspect_err(|_| {
+            if create {
+                let _ = fs::remove_dir(dir);
+            }
+        });
     }
     apply(&edits)
 }
@@ -351,12 +358,17 @@ fn snapshot(path: &Path) -> Result<Option<String>> {
         Err(e) => Err(e.into()),
     }
 }
-fn apply(edits: &[(PathBuf, Option<String>, String)]) -> Result<()> {
+fn apply(edits: &[Edit]) -> Result<()> {
     for (i, (path, old, new)) in edits.iter().enumerate() {
         let unchanged = snapshot(path).is_ok_and(|current| current == *old);
+        if unchanged && old.as_ref() == Some(new) {
+            continue;
+        }
         if !unchanged || storage::replace_exact(path, new).is_err() {
             for (p, previous, written) in edits[..i + usize::from(unchanged)].iter().rev() {
-                if snapshot(p).is_ok_and(|s| s.as_ref() == Some(written)) {
+                if previous.as_ref() != Some(written)
+                    && snapshot(p).is_ok_and(|s| s.as_ref() == Some(written))
+                {
                     if let Some(text) = previous {
                         storage::replace_exact(p, text)?;
                     } else {

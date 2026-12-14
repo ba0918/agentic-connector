@@ -23,7 +23,9 @@ if (process.argv[2] === 'hook') {
   if (inbox && token && event.session_id) {
     const client = connect(socket, () => client.end(JSON.stringify(event)));
     client.on('error', () => {});
-    client.setTimeout(2000, () => client.destroy());
+    // PreToolUse must wait for the server's FIN after it registers the call.
+    // Claude bounds the hook itself; a shorter local timeout races tools/call.
+    if (event.hook_event_name !== 'PreToolUse') client.setTimeout(2000, () => client.destroy());
   }
 } else {
   const pending = new Map();

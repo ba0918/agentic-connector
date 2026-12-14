@@ -384,7 +384,7 @@ fn settings_targets<'a>(
                 target.plugin == dir,
                 "conflict: different plugins for shared settings"
             );
-            target.selected |= current == Some(entry);
+            target.selected |= current.is_none_or(|profile| profile == entry);
         }
     }
     Ok(targets)
@@ -415,9 +415,11 @@ pub fn set(product: Product, install: bool) -> Result<()> {
         None
     };
     let settings = settings_targets(&entries, current.as_ref())?;
+    // Taking a lock creates its parent and file, even for a deleted profile.
     let _locks = settings
-        .keys()
-        .map(|p| storage::lock(p))
+        .iter()
+        .filter(|(_, target)| target.selected)
+        .map(|(path, _)| storage::lock(path))
         .collect::<std::io::Result<Vec<_>>>()?;
     let mut edits = vec![];
     for (path, target) in settings {
@@ -427,17 +429,15 @@ pub fn set(product: Product, install: bool) -> Result<()> {
             ensure!(path == active, "conflict: OpenCode settings moved");
         }
         let old = snapshot(&path)?;
-        // Enabling one profile must not reinstall plugins in other profiles.
-        let edit = !install || target.selected;
         let (new, found) = change(
             product,
             target.plugin,
             &path,
             old.as_deref().unwrap_or_default(),
-            edit.then_some(install),
+            target.selected.then_some(install),
         )
         .context("messaging settings conflict")?;
-        if edit && (found || install) {
+        if target.selected && (found || install) {
             edits.push((path, old, new));
         }
     }

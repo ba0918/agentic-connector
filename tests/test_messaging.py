@@ -1,5 +1,6 @@
 import hmac
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from tests.support import Sandbox
@@ -114,6 +115,22 @@ class Messaging(Sandbox):
                     self.run_cli("messaging", "disable", "opencode")
                     self.assertEqual(json.loads(renamed.read_text())["plugins"], ["local"])
                     self.assertFalse(path.exists())
+
+    def test_enable_leaves_unselected_profiles_untouched(self):
+        removed = self.root / "removed"
+        empty = self.root / "empty"
+        for profile in (removed, empty):
+            self.env["CLAUDE_CONFIG_DIR"] = str(profile)
+            self.run_cli("messaging", "enable", "claude")
+            shutil.rmtree(profile)
+        empty.mkdir()
+        self.env["CLAUDE_CONFIG_DIR"] = str(self.root / "active")
+        self.run_cli("messaging", "enable", "claude")
+        self.assertTrue(json.loads(self.run_cli("messaging", "status"))["claude"]["enabled"])
+        with self.subTest(profile="removed"):
+            self.assertFalse(removed.exists())
+        with self.subTest(profile="empty"):
+            self.assertEqual(list(empty.iterdir()), [])
 
     def test_reset_shared_settings_cannot_register_a_second_plugin(self):
         profile = self.root / "profile"

@@ -14,6 +14,8 @@ agentic-connector は、同じ PC 上でメインに MCP ツールを提供し�
 
 例えば `agentic-connector setup claude user --update` で既存の起動コマンドを変更すると、既定では `~/.claude.json` の `mcpServers.agentic-connector` を更新し、標準出力に `updated` を表示して終了コード 0 を返す。`setup` が競合を検出した場合は標準出力に `conflict` を表示し、終了コード 1 を返す。
 
+`setup --command PATH` で MCP の起動に使う実行ファイルを指定できる。実行可能な通常ファイルを指す UTF-8 の絶対パスだけを受け付け、シンボリックリンクは解決せず指定どおり登録する。省略時は実行中のコネクタの実体パスを使う。`messaging enable` の登録先はこの指定の対象外。
+
 セットアップに対応していない製品も、同じ MCP ツールを呼び出せればメインになれる。個々の依頼のためにメインが委譲先の CLI コマンドを組み立てる必要はない。
 
 ## 委譲先の登録と解決

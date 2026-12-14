@@ -62,7 +62,9 @@ agentic-connector messaging status
 
 バージョンを固定した場合は、新しいバージョンを指定して `mise use -g` を再実行する。`@latest` の場合は `mise upgrade github:ba0918/agentic-connector` を実行する。ソースから導入した場合は新版のソースで再インストールする。
 
-`setup` は絶対パスを登録するため、mise でのコネクタのバージョン変更、Python 版からの移行、実行ファイルの移動後は、接続元ごとに同じ `setup` に `--update` を付けて実行する。
+MCP の起動用に固定パスを登録するには `agentic-connector setup claude user --command "$HOME/.local/share/mise/shims/agentic-connector" --update` を使う。実行可能なファイルの絶対パスを指定する。リンク先の版が変わっても登録したパスは変わらない。shim が起動先を選ぶため、各メインの実行環境で使う版を確認する。
+
+`--command` を使わない場合は、mise でのコネクタのバージョン変更、Python 版からの移行、実行ファイルの移動後に、接続元ごとに同じ `setup` に `--update` を付けて実行する。
 
 ```bash
 agentic-connector setup claude user --update

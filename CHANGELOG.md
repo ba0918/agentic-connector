@@ -2,8 +2,19 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `setup` now exits with code 1 on conflicts. It still prints `conflict` on stdout.
+
+### Fixed
+
+- `serve` gives pending registrations and queued responses a bounded interval to finish after stdin closes, while still cancelling delegated work immediately.
+- OpenCode messaging now supports separate `opencode.json` and `opencode.jsonc` settings.
+
 ### Added
 
+- `register --file PATH` imports a JSON array of MCP registrations, reporting one JSON result per line. Pass `--update` to replace conflicting entries.
+- `setup --command PATH` stores a stable absolute MCP launcher path, including a mise shim or symlink.
 - Use `agentic-connector messaging enable <claude|opencode|dsh>` and the `agentic-message` skill to discuss proposals between open Claude Code CLI, OpenCode V2 TUI and DSH Web conversations on the same OS account. Use `messaging status` to see whether messaging is enabled for each product and how many conversations are participating. Use `messaging disable <product>` to leave.
 - Each thread has one shared activity record, readable from either working directory. Message bodies count toward the existing archive limit. Deleting the record from either side removes it for both.
 

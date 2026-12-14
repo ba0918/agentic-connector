@@ -28,6 +28,8 @@ export PATH="$HOME/.local/bin:$PATH"
 
 Run the command for your main agent. `setup` registers the absolute executable path and the `serve` argument.
 
+To keep a stable MCP launcher path, use `agentic-connector setup claude user --command "$HOME/.local/share/mise/shims/agentic-connector" --update`. Specify an absolute path to an executable file. Symlinks are preserved. Check which version the shim selects in each main agent's environment.
+
 ```bash
 agentic-connector setup claude user    # Claude Code
 agentic-connector setup opencode user  # OpenCode
@@ -60,7 +62,7 @@ After a disconnect or eight questions and answers, ask a participant to resume t
 
 ## Upgrade and resume
 
-For a pinned version, repeat `mise use -g` with the new version. For `@latest`, run `mise upgrade github:ba0918/agentic-connector`. For a source install, reinstall from updated source. Because `setup` saves an absolute path, repeat it with `--update` for **each existing connection** after changing connector versions in mise, switching from Python or moving the executable. For example:
+For a pinned version, repeat `mise use -g` with the new version. For `@latest`, run `mise upgrade github:ba0918/agentic-connector`. For a source install, reinstall from updated source. Unless you registered a stable launcher with `--command`, repeat `setup` with `--update` for **each existing connection** after changing connector versions in mise, switching from Python or moving the executable. For example:
 
 ```bash
 agentic-connector setup claude user --update

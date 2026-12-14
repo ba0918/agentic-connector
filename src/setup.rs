@@ -54,8 +54,26 @@ struct Installation {
     product: Product,
 }
 
-pub fn install(product: Product, project: Option<&Path>, update: bool) -> Result<&'static str> {
-    let exe = env::current_exe()?;
+pub fn install(
+    product: Product,
+    project: Option<&Path>,
+    update: bool,
+    command: Option<&Path>,
+) -> Result<&'static str> {
+    let exe = match command {
+        None => env::current_exe()?,
+        Some(path) => {
+            use nix::unistd::{AccessFlags, access};
+            anyhow::ensure!(
+                path.is_absolute()
+                    && path.to_str().is_some()
+                    && path.is_file()
+                    && access(path, AccessFlags::X_OK).is_ok(),
+                "--command requires an absolute UTF-8 path to an executable file"
+            );
+            path.to_owned()
+        }
+    };
     let mut args = vec![json!("serve")];
     if let Some(dir) = project {
         args.extend([json!("--project"), json!(dir)])

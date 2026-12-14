@@ -95,6 +95,34 @@ class Registry(Sandbox):
 
 
 class Setup(Sandbox):
+    def test_command_keeps_the_launcher_path_across_version_changes(self):
+        launcher = self.root / "stable launcher"
+        launcher.symlink_to(self.cli[0])
+        for product, file in [("claude", ".claude.json"), ("opencode", ".config/opencode/opencode.json"),
+                              ("dsh", ".dsh/cordis.patch.yml"), ("gemini", ".gemini/config/mcp_config.json")]:
+            with self.subTest(product=product):
+                args = ["setup", product, "user"]
+                self.run_cli(*args)
+                self.assert_setup_conflict(*args, "--command", str(launcher))
+                self.assertEqual(self.run_cli(*args, "--command", str(launcher), "--update"), "updated")
+                text = (self.root / file).read_text()
+                self.assertIn(str(launcher), text)
+                self.assertNotIn(self.cli[0], text)
+        launcher.unlink()
+        launcher.symlink_to("/bin/true")
+        self.assertEqual(self.run_cli("setup", "claude", "user", "--command", str(launcher)), "unchanged")
+
+    def test_invalid_launcher_does_not_replace_existing_settings(self):
+        self.run_cli("setup", "claude", "user")
+        settings = self.root / ".claude.json"
+        before = settings.read_bytes()
+        for path in ["relative", self.work, self.root / "missing", settings]:
+            with self.subTest(path=path), self.assertRaises(subprocess.CalledProcessError):
+                subprocess.check_output(self.sandbox + self.cli + ["setup", "claude", "user",
+                                        "--command", str(path), "--update"], cwd=self.work,
+                                        env=self.env, stderr=subprocess.PIPE)
+            self.assertEqual(before, settings.read_bytes())
+
     def test_dsh_installs_once_and_updates_only_its_own_command(self):
         path = self.root / ".dsh/cordis.patch.yml"
         path.parent.mkdir()

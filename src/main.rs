@@ -92,6 +92,9 @@ enum Cli {
     Setup {
         product: Product,
         scope: Scope,
+        /// Store this absolute executable path without resolving symlinks
+        #[arg(long)]
+        command: Option<PathBuf>,
         #[arg(long)]
         project: Option<PathBuf>,
         #[arg(long)]
@@ -154,6 +157,7 @@ async fn main() -> Result<ExitCode> {
         Cli::Setup {
             product,
             scope,
+            command,
             project,
             update,
         } => {
@@ -168,7 +172,7 @@ async fn main() -> Result<ExitCode> {
                 usage("--project DIR is required only for project scope")
             }
             let project = project.as_deref().map(directory).transpose()?;
-            let status = setup::install(product, project.as_deref(), update)?;
+            let status = setup::install(product, project.as_deref(), update, command.as_deref())?;
             println!("{status}");
             if status == "conflict" {
                 return Ok(ExitCode::FAILURE);

@@ -45,11 +45,12 @@ export class Screen {
       this.retry = setTimeout(() => this.connect(), 1000);
     };
     proc.once('error', lost);
-    proc.once('exit', lost);
-    proc.stdin.on('error', lost);
+    proc.once('close', lost);
+    proc.stdin.on('error', () => proc.kill());
     createInterface({ input: proc.stdout }).on('line', (line) => {
       if (this.proc !== proc) return;
       const event = JSON.parse(line);
+      if (event.event === 'disabled') return this.close(false);
       if (event.tag) {
         const resolve = this.pending.get(event.tag);
         this.pending.delete(event.tag);
@@ -70,6 +71,8 @@ export class Screen {
         // The relay may still be releasing the previous channel for this view.
         // Reconnect through lost(), without replaying any tool call.
         proc.stdin.end();
+      } else if (error && error !== 'disconnected' && proc === this.proc) {
+        this.close(false);
       }
       if (id && proc === this.proc) {
         this.threads = new Set(threads);
@@ -103,7 +106,6 @@ export class Screen {
   }
   async receive(event) {
     const { message, thread } = event;
-    if (event.event === 'disabled') return this.close();
     if (event.event === 'verify') {
       const proc = this.proc;
       const active = event.to === this.id &&

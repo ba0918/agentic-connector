@@ -58,7 +58,11 @@ pub fn run(action: Command) -> Result<()> {
         }
         Command::Relay => transport::serve()?,
         Command::Connect { product } => {
-            ensure!(config::enabled(product)?, "Messaging disabled");
+            let enabled = config::enabled(product)?;
+            if !enabled {
+                println!("{}", json!({"event":"disabled"}));
+            }
+            ensure!(enabled, "Messaging disabled");
             transport::connect(product.name())?;
         }
     }

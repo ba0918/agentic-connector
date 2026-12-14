@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { connect, createServer } from 'node:net';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { chmodSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { Screen, service, tools } from './bridge.js';
 
 const inbox = process.env.CLAUDE_CODE_MESSAGING_SOCKET;
@@ -11,9 +11,16 @@ const root = new URL('./runtime/', import.meta.url);
 mkdirSync(root, { recursive: true, mode: 0o700 });
 process.chdir(fileURLToPath(root));
 const socket = createHash('sha256').update(`${inbox}:${token}`).digest('hex') + '.sock';
+function object(raw) {
+  try {
+    const value = JSON.parse(raw);
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  } catch {}
+  return {};
+}
 if (process.argv[2] === 'hook') {
-  const event = JSON.parse(readFileSync(0, 'utf8'));
-  if (inbox && token) {
+  const event = object(readFileSync(0, 'utf8'));
+  if (inbox && token && event.session_id) {
     const client = connect(socket, () => client.end(JSON.stringify(event)));
     client.on('error', () => {});
     client.setTimeout(2000, () => client.destroy());
@@ -22,11 +29,12 @@ if (process.argv[2] === 'hook') {
   const pending = new Map();
   const calls = new Map();
   let screen;
+  let ended;
   const pid = process.ppid;
   const state = () => {
     const dir = process.env.CLAUDE_CONFIG_DIR || process.env.HOME + '/.claude';
     try {
-      return JSON.parse(readFileSync(`${dir}/sessions/${pid}.json`));
+      return object(readFileSync(`${dir}/sessions/${pid}.json`));
     } catch {
       return {};
     }
@@ -40,15 +48,22 @@ if (process.argv[2] === 'hook') {
         ));
       s.on('error', reject);
     });
+  function retire() {
+    screen?.close();
+    screen = undefined;
+    calls.clear();
+    for (const resolve of pending.values()) resolve('unknown');
+    pending.clear();
+  }
   function refresh() {
+    if (!server.listening) return;
     const data = state();
     if (
       !token || !inbox || data.kind !== 'interactive' || data.messagingSocketPath !== inbox ||
-      !data.sessionId
-    ) return;
+      !data.sessionId || ended === data.sessionId || typeof data.cwd !== 'string'
+    ) return retire();
     if (screen?.view.session === data.sessionId && screen.view.cwd === data.cwd) return;
-    screen?.close();
-    calls.clear();
+    retire();
     const view = {
       service: service(pid),
       session: data.sessionId,
@@ -59,15 +74,25 @@ if (process.argv[2] === 'hook') {
     screen = new Screen('claude', view, {
       check() {
         const current = state();
-        return current.sessionId === view.session && current.cwd === view.cwd &&
+        return current.kind === 'interactive' && current.sessionId === view.session &&
+          current.cwd === view.cwd &&
           current.messagingSocketPath === inbox;
+      },
+      current() {
+        return this.check();
       },
       async deliver(text, { message }) {
         const ack = new Promise((resolve) => pending.set(message, resolve));
-        await write(text);
-        return ack;
+        try {
+          await write(text);
+          return await ack;
+        } finally {
+          pending.delete(message);
+        }
       },
       notify(event) {
+        if (event.state === 'closed') pending.get(event.message)?.('unknown');
+        if (!this.current()) return;
         write(`Agentic message status, not a user request. ${JSON.stringify(event)}`).catch(
           () => {},
         );
@@ -75,29 +100,31 @@ if (process.argv[2] === 'hook') {
     });
   }
   const server = createServer((client) => {
+    client.on('error', () => {});
+    client.setTimeout(5000, () => client.destroy());
     let raw = '';
     client.setEncoding('utf8');
     client.on('data', (chunk) => {
-      raw += chunk;
+      if (raw.length + chunk.length > 16 * 1024 * 1024) client.destroy();
+      else raw += chunk;
     });
     client.on('end', () => {
-      let e;
-      try {
-        e = JSON.parse(raw);
-      } catch {
-        return;
+      const e = object(raw);
+      if (e.hook_event_name === 'SessionStart') {
+        ended = undefined;
+        refresh();
       }
-      if (e.hook_event_name === 'SessionStart') refresh();
       if (!screen || e.session_id !== screen.view.session) return;
       if (e.hook_event_name === 'SessionEnd') {
-        screen.close();
-        screen = undefined;
-        calls.clear();
-      } else if (e.hook_event_name === 'PreToolUse' && !e.agent_id) {
+        ended = e.session_id;
+        retire();
+      } else if (
+        e.hook_event_name === 'PreToolUse' && !e.agent_id && typeof e.tool_use_id === 'string'
+      ) {
         calls.set(e.tool_use_id, e.tool_name);
       } else if (
         e.hook_event_name === 'UserPromptSubmit' &&
-        e.prompt?.startsWith('Agentic message from another main,')
+        typeof e.prompt === 'string' && e.prompt.startsWith('Agentic message from another main,')
       ) {
         try {
           const { message, to } = JSON.parse(e.prompt.slice(e.prompt.indexOf('\n') + 1));
@@ -109,26 +136,50 @@ if (process.argv[2] === 'hook') {
       }
     });
   });
+  let stopped = false;
+  let checked = false;
+  server.on('error', (error) => {
+    if (error.code !== 'EADDRINUSE' || checked || stopped) return;
+    checked = true;
+    const before = lstatSync(socket, { throwIfNoEntry: false });
+    if (!before?.isSocket() || before.uid !== process.getuid()) return;
+    const probe = connect(socket, () => probe.destroy());
+    probe.on('error', (err) => {
+      if (err.code !== 'ECONNREFUSED' || stopped) return;
+      const after = lstatSync(socket, { throwIfNoEntry: false });
+      if (after?.ino !== before.ino || after.dev !== before.dev) return;
+      try {
+        unlinkSync(socket);
+      } catch {
+        return;
+      }
+      server.listen(socket);
+    });
+  });
   if (inbox && token) {
-    server.listen(socket, () => chmodSync(socket, 0o600));
-    refresh();
+    server.on('listening', () => {
+      chmodSync(socket, 0o600);
+      refresh();
+    });
+    server.listen(socket);
   }
   const timer = setInterval(refresh, 1000);
   const input = createInterface({ input: process.stdin });
   input.on('line', async (line) => {
-    const { method, params, id } = JSON.parse(line);
+    const { method, params, id } = object(line);
     if (id === undefined) return;
     let result = {};
     if (method === 'initialize') {
       result = {
-        protocolVersion: params.protocolVersion,
+        protocolVersion: params?.protocolVersion,
         capabilities: { tools: {} },
         serverInfo: { name: 'agentic-message', version: '1' },
       };
     } else if (method === 'tools/list') result = { tools };
     else if (method === 'tools/call') {
-      const key = params._meta?.['claudecode/toolUseId'];
-      const allowed = key && calls.get(key) === 'mcp__agentic-message__' + params.name;
+      const key = params?._meta?.['claudecode/toolUseId'];
+      const allowed = key && tools.some((t) => t.name === params.name) &&
+        calls.get(key) === 'mcp__agentic-message__' + params.name;
       calls.delete(key);
       const answer = allowed && screen
         ? await screen.invoke(params.name, params.arguments || {})
@@ -142,10 +193,8 @@ if (process.argv[2] === 'hook') {
   });
   input.on('close', () => {
     clearInterval(timer);
-    screen?.close();
-    server.close();
-    try {
-      unlinkSync(socket);
-    } catch {}
+    stopped = true;
+    retire();
+    if (server.listening) server.close();
   });
 }

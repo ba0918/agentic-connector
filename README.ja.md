@@ -1,6 +1,6 @@
 # agentic-connector
 
-[English](README.md)
+[English](README.md) · [MIT ライセンス](LICENSE)
 
 普段使っているエージェントから MCP 経由で、同じ PC 上の複数の ACP 対応エージェントに作業を並列で依頼できる。以前の相談を指定して、元の会話の続きを依頼することもできる。
 
@@ -8,7 +8,7 @@
 
 ## メインに接続する
 
-x86-64 の Linux または WSL では [mise](https://mise.jdx.dev/) でリリース版をインストールできる。非公開リポジトリの場合は、読み取り権限のあるアカウントで [mise の GitHub 認証](https://mise.jdx.dev/dev-tools/github-tokens.html)を設定する。
+x86-64 の Linux または WSL では [mise](https://mise.jdx.dev/) でリリース版をインストールできる。
 
 ```bash
 mise use -g github:ba0918/agentic-connector@0.3.0
@@ -123,7 +123,7 @@ Claude Code は全モデル共通の週間枠を確認し、5時間枠が表示�
 
 [委譲スキル](.agents/skills/agentic-connector/SKILL.md)には、メインが独立したレビューや並列調査を外部エージェントに任せるか判断するための指針がある。スキルの導入と MCP の接続設定は別々に行う。
 
-この非公開リポジトリを Git で読み取れる環境で、APM または `npx skills` を使って導入する。
+スキルの導入には APM または `npx skills` を使う。
 
 [議論スキル](.agents/skills/agentic-discussion/SKILL.md)は、モデル同士の議論を明示的に依頼したときに使う。例えば「通知の重複をどう防ぐか、2社のモデルで議論して。修正案と、まだ意見が割れている点を教えて」と頼む。既定では2モデルが独立に提案し、互いの案を読んで見直す（合計4回の依頼）。メインが根拠を確認し、どの反論で何が変わったかをまとめる。
 

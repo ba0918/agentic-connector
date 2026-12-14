@@ -1,6 +1,6 @@
 # agentic-connector
 
-[日本語](README.ja.md)
+[日本語](README.ja.md) · [MIT License](LICENSE)
 
 Connect your main agent to multiple local ACP agents through MCP. Send jobs in parallel, then use a consultation ID to continue the original conversation.
 
@@ -8,7 +8,7 @@ Connect your main agent to multiple local ACP agents through MCP. Send jobs in p
 
 ## Install and connect
 
-On x86-64 Linux or WSL, install the release with [mise](https://mise.jdx.dev/). For a private repository, [authenticate mise with GitHub](https://mise.jdx.dev/dev-tools/github-tokens.html) using an account with read access.
+On x86-64 Linux or WSL, install the release with [mise](https://mise.jdx.dev/).
 
 ```bash
 mise use -g github:ba0918/agentic-connector@0.3.0
@@ -120,7 +120,7 @@ An active limit or zero balance means `exhausted`. Otherwise, the lowest remaini
 
 ## Use the delegation and discussion skills in another project
 
-The [skill](.agents/skills/agentic-connector/SKILL.md) helps the main agent decide when to delegate independent reviews and parallel investigations. Install it separately from MCP using a Git account with access to this private repository.
+The [skill](.agents/skills/agentic-connector/SKILL.md) helps the main agent decide when to delegate independent reviews and parallel investigations. Install it separately from MCP using APM or `npx skills`.
 
 For [discussion](.agents/skills/agentic-discussion/SKILL.md), ask explicitly: “Have models from two providers debate how to prevent duplicate notifications. Give me the revised plan and remaining disagreements.” By default, two models propose independently and then critique each other's proposals and revise their own (four jobs total). The main agent checks the evidence and explains what changed.
 

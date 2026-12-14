@@ -26,11 +26,14 @@ pub fn call(tool: &str, args: &Value) -> Result<Value> {
         let Some(entry) = store.find(id) else {
             return Ok(json!({"error":"not_found"}));
         };
-        let (entry, meta) = store.snapshot(entry)?;
+        let Some((entry, meta)) = store.snapshot_if_present(entry)? else {
+            return Ok(json!({"error":"not_found"}));
+        };
         if meta["cwd"] != cwd && meta["peer_cwd"] != cwd {
             return Ok(json!({"error":"not_found"}));
         }
-        return message_page(&entry, &meta, args);
+        return Ok(store::if_present(message_page(&entry, &meta, args))?
+            .unwrap_or_else(|| json!({"error":"not_found"})));
     }
     list_page(&store, cwd, args["cursor"].as_str().unwrap_or_default())
 }
@@ -41,7 +44,9 @@ fn list_page(store: &store::View, cwd: &str, cursor: &str) -> Result<Value> {
 
     let mut items = BTreeMap::new();
     for entry in store.local() {
-        let (entry, meta) = store.snapshot(entry)?;
+        let Some((entry, meta)) = store.snapshot_if_present(entry)? else {
+            continue;
+        };
         let location = meta["cwd"].as_str().context("Missing location")?;
         if cwd.is_empty() && location > cursor {
             items.insert(location.to_owned(), json!(location));

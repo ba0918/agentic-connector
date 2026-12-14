@@ -5,6 +5,16 @@ from .support import ActivitySandbox, PEER, job, registration
 
 
 class ArchiveStorage(ActivitySandbox):
+    def test_incomplete_archive_does_not_hide_other_records(self):
+        result, = self.batch([job("a")])
+        key = result["activity_id"]
+        orphan = self.store / ("a" * 32)
+        orphan.mkdir()
+        (orphan / "owner").touch()
+        self.assertIn(key, self.run_cli("list"))
+        self.assertEqual(self.other("activities", cwd=self.cwd)["items"][0]["id"], key)
+        self.assertEqual(json.loads(self.run_cli("prune", "--cwd", self.cwd))["matched"], 1)
+
     def test_temporarily_permissive_store_stays_in_user_wide_usage(self):
         text = "x" * 100000
         first, = self.batch([dict(job("a"), prompt=text)])

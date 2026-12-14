@@ -2,6 +2,21 @@ use super::watch::Display;
 use super::*;
 
 #[test]
+fn code_indentation_and_crlf_survive_terminal_sanitizing() {
+    assert_eq!(clean("x\r\n\ty\x1b[0m"), "x\n    y�[0m");
+}
+
+#[test]
+fn watch_refreshes_on_changes_and_periodically_checks_for_lost_leases() {
+    let start = std::time::Instant::now();
+    let stamp = Some((1, std::time::SystemTime::UNIX_EPOCH));
+    let refresh = watch::Refresh::new(start, stamp);
+    assert!(!refresh.due(start + std::time::Duration::from_millis(150), stamp));
+    assert!(refresh.due(start + std::time::Duration::from_millis(300), None));
+    assert!(refresh.due(start + std::time::Duration::from_secs(3), None));
+}
+
+#[test]
 fn thread_speakers_identify_their_working_directory() {
     let row = json!({"thread":"t","mains":[{"id":"left","cwd":"/one","product":"opencode"},{"id":"right","cwd":"/two","product":"opencode"}]});
     let item =

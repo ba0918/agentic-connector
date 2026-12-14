@@ -11,7 +11,8 @@ use crossterm::{
 };
 use std::{
     io::{self, Write},
-    time::Duration,
+    os::unix::fs::MetadataExt,
+    time::{Duration, Instant, SystemTime},
 };
 struct Screen;
 impl Drop for Screen {
@@ -67,17 +68,50 @@ impl Display {
     }
 }
 
-fn key() -> Result<KeyCode> {
-    if event::poll(Duration::from_millis(150))?
-        && let Event::Key(k) = event::read()?
-        && k.kind != KeyEventKind::Release
-    {
-        if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
-            return Ok(KeyCode::Char('q'));
-        }
-        return Ok(k.code);
+type Stamp = Option<(u64, SystemTime)>;
+
+// Reservations, commits and pruning atomically replace the account index.
+// A lease can also disappear without a write, so periodically recheck it.
+fn stamp(path: &std::path::Path) -> Stamp {
+    let meta = path.metadata().ok()?;
+    Some((meta.ino(), meta.modified().ok()?))
+}
+
+pub(super) struct Refresh {
+    start: Instant,
+    initial: Stamp,
+}
+
+impl Refresh {
+    pub(super) fn new(start: Instant, initial: Stamp) -> Self {
+        Self { start, initial }
     }
-    Ok(KeyCode::Null)
+
+    pub(super) fn due(&self, now: Instant, current: Stamp) -> bool {
+        self.initial != current || now.duration_since(self.start) >= Duration::from_secs(2)
+    }
+
+    fn key(&self, path: &std::path::Path) -> Result<KeyCode> {
+        loop {
+            if event::poll(Duration::from_millis(150))? {
+                match event::read()? {
+                    Event::Key(k) if k.kind != KeyEventKind::Release => {
+                        if k.modifiers.contains(KeyModifiers::CONTROL)
+                            && k.code == KeyCode::Char('c')
+                        {
+                            return Ok(KeyCode::Char('q'));
+                        }
+                        return Ok(k.code);
+                    }
+                    Event::Resize(..) => return Ok(KeyCode::Null),
+                    _ => (),
+                }
+            }
+            if self.due(Instant::now(), stamp(path)) {
+                return Ok(KeyCode::Null);
+            }
+        }
+    }
 }
 
 pub fn watch(mut id: Option<String>) -> Result<()> {
@@ -88,14 +122,16 @@ pub fn watch(mut id: Option<String>) -> Result<()> {
     let mut reader = Reader::default();
     let mut display = Display::default();
     let color = std::env::var_os("NO_COLOR").is_none_or(|s| s.is_empty());
+    let index = crate::storage::coordinator()?.join(".stores");
     loop {
+        let refresh = Refresh::new(Instant::now(), stamp(&index));
         let size @ (cols, rows) = terminal::size()?;
         let width = usize::from(cols.saturating_sub(1)).max(2);
         let height = usize::from(rows);
         if let Some(key_id) = &id {
             let (screen, available) = reader.screen(key_id, width, height, color)?;
             display.draw(&mut io::stdout().lock(), screen, size)?;
-            match key()? {
+            match refresh.key(&index)? {
                 KeyCode::Char('q') => return Ok(()),
                 KeyCode::Esc => {
                     id = None;
@@ -114,7 +150,7 @@ pub fn watch(mut id: Option<String>) -> Result<()> {
             selected = selected.min(rows.len().saturating_sub(1));
             let screen = list_screen(&rows, selected, width, height, color);
             display.draw(&mut io::stdout().lock(), screen, size)?;
-            match key()? {
+            match refresh.key(&index)? {
                 KeyCode::Char('q') => return Ok(()),
                 KeyCode::Up => selected = selected.saturating_sub(1),
                 KeyCode::Down => selected += 1,

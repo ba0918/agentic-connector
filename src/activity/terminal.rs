@@ -9,15 +9,16 @@ mod format;
 use format::Text;
 
 fn clean(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_control() && c != '\n' {
-                '�'
-            } else {
-                c
-            }
-        })
-        .collect()
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\r' => (),
+            '\t' => out.push_str("    "),
+            c if c.is_control() && c != '\n' => out.push('�'),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn field<'a>(row: &'a Value, key: &str) -> &'a str {
@@ -73,7 +74,9 @@ fn listing() -> Result<Vec<Value>> {
     let store = Store::open()?.into_view()?;
     let mut rows = vec![];
     for entry in store.local() {
-        let (entry, meta) = store.snapshot(entry)?;
+        let Some((entry, meta)) = store.snapshot_if_present(entry)? else {
+            continue;
+        };
         rows.push(summary(&entry, &meta)?);
     }
     rows.sort_by(|a, b| field(a, "cwd").cmp(field(b, "cwd")));
@@ -335,8 +338,9 @@ impl Reader {
             let store = Store::open()?.into_view()?;
             store
                 .find(key_id)
-                .map(|e| View::read(&store, e, mode))
+                .map(|e| store::if_present(View::read(&store, e, mode)))
                 .transpose()?
+                .flatten()
         };
         let Some(mut view) = view else {
             let notice = Text::detail("Activity not found | Esc list q quit").clipped(width, color);

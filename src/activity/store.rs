@@ -103,7 +103,24 @@ pub(super) struct View {
     entries: Vec<Entry>,
 }
 
+pub(super) fn if_present<T>(result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e)
+            if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 impl View {
+    pub fn snapshot_if_present(&self, entry: &Entry) -> Result<Option<(Entry, Value)>> {
+        if_present(self.snapshot(entry))
+    }
+
     pub fn snapshot(&self, entry: &Entry) -> Result<(Entry, Value)> {
         // Resume takes this same lock before leasing the directory and
         // replacing metadata. Pin one version, then parse it without the lock.
@@ -276,7 +293,9 @@ impl Store {
             if entry.dir.parent() != Some(&self.root) || id.is_some_and(|s| entry.id() != s) {
                 continue;
             }
-            let meta = super::load(&entry.dir)?;
+            let Some(meta) = if_present(super::load(&entry.dir))? else {
+                continue;
+            };
             if let Some(path) = cwd
                 && meta["cwd"] != path
                 && meta["peer_cwd"] != path

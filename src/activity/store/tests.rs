@@ -106,6 +106,13 @@ fn resume_between_listing_and_reading_does_not_report_a_gap() {
         .unwrap()
         .collect::<Vec<_>>();
     assert_eq!(items[0]["status"], "starting");
+    drop(lease);
+    fs::remove_dir_all(dir).unwrap();
+    assert!(
+        view.snapshot_if_present(view.local().next().unwrap())
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]

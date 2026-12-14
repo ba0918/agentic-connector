@@ -238,7 +238,6 @@ fn start_round(
         _ => {
             let id = Uuid::new_v4().simple().to_string();
             let dir = store.root.join(&id);
-            fs::DirBuilder::new().mode(0o700).create(&dir)?;
             (
                 dir,
                 json!({"id":id,"subject":subject,"cwd":cwd,"round":0,
@@ -246,8 +245,6 @@ fn start_round(
             )
         }
     };
-    let lease = File::open(&dir)?;
-    lease.try_lock()?;
     let round = meta["round"].as_u64().context("Invalid archive")? + 1;
     meta["round"] = json!(round);
     let jobs = meta["jobs"].as_array_mut().context("Invalid archive")?;
@@ -258,17 +255,27 @@ fn start_round(
     }
     let count = jobs.len() - first;
     reserve(&mut meta, count)?;
-    if let Err(e) = persist(&mut store, &dir, &meta) {
-        if first == 0 {
-            let _ = fs::remove_dir_all(&dir);
-        }
-        return Err(e);
+    let fresh = discussion.is_none_or(|id| id == "new");
+    if fresh {
+        fs::DirBuilder::new().mode(0o700).create(&dir)?;
     }
+    let mut start = || -> Result<_> {
+        let lease = File::open(&dir)?;
+        lease.try_lock()?;
+        let identity = identity(&lease)?;
+        persist(&mut store, &dir, &meta)?;
+        Ok((lease, identity))
+    };
+    let (lease, identity) = start().inspect_err(|_| {
+        if fresh {
+            let _ = fs::remove_dir(&dir);
+        }
+    })?;
     let id = meta["id"].as_str().context("Invalid archive")?.to_owned();
     let (tx, rx) = mpsc::sync_channel(1);
     let backlog = Backlog::default();
     let writer = Writer {
-        identity: identity(&lease)?,
+        identity,
         id: id.clone(),
         meta,
     };

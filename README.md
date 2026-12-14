@@ -148,7 +148,7 @@ With Rust, Python 3.11+ and [mise](https://mise.jdx.dev/) available, run from th
 
 ```bash
 mise trust
-mise install --locked hk actionlint zizmor
+mise install --locked hk actionlint zizmor node
 mise x -- hk check --all
 mise x -- hk install --mise
 ```

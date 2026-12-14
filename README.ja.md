@@ -163,7 +163,7 @@ Rust、Python 3.11 以降、[mise](https://mise.jdx.dev/) を用意し、リポ�
 
 ```bash
 mise trust
-mise install --locked hk actionlint zizmor
+mise install --locked hk actionlint zizmor node
 mise x -- hk check --all
 mise x -- hk install --mise
 ```

@@ -3,7 +3,8 @@ import "hk:/Builtins.pkl"
 
 exclude = List(".agents/artifacts/**", ".agents/worktrees/**")
 
-local rustInputs = List("**/*.rs", "**/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "clippy.toml", "src/tools.json")
+local bridges = List("src/messaging/*.js", "src/messaging/tools.json")
+local rustInputs = List("**/*.rs", "**/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "clippy.toml", "src/tools.json") + bridges
 
 local checks = new Mapping<String, Step> {
   ["conflicts"] {
@@ -17,6 +18,10 @@ local checks = new Mapping<String, Step> {
   ["mixed-line-ending"] = Builtins.mixed_line_ending
   ["python-syntax"] = Builtins.python_check_ast
   ["python-debug"] = Builtins.python_debug_statements
+  ["messaging-bridges"] {
+    glob = bridges + List("tests/messaging_bridge.test.mjs", "scripts/check-bridges.sh")
+    check = "bash scripts/check-bridges.sh"
+  }
   ["actionlint"] = Builtins.actionlint
   ["zizmor"] {
     glob = ".github/workflows/*.{yml,yaml}"

@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use toml::Table;
-use toml_edit::{Array, Document, DocumentMut, Item, Value, value};
+use toml_edit::{Array, Document, DocumentMut, Item, Key, Value, value};
 
 const SERVERS: &str = "mcp_servers";
 
@@ -203,8 +203,76 @@ pub(crate) fn add(text: &str, name: &str, block: &str) -> Option<String> {
     edit(text, name, block, false, append).map(|(result, _)| result)
 }
 
-/// Remove the entry `block` describes without changing anything else.
-pub(crate) fn remove(text: &str, name: &str, block: &str) -> Option<String> {
+/// Collect the lines of `table`: its header with everything up to the next one,
+/// or each setting when a header elsewhere covers it.
+fn regions(table: &toml_edit::Table, found: &mut Vec<Range<usize>>) {
+    let mut own = vec![];
+    for (key, item) in table.iter() {
+        match item {
+            Item::Table(table) if table.is_dotted() => regions(table, &mut own),
+            Item::Table(table) => regions(table, found),
+            _ => {
+                let start = table.key(key).and_then(Key::span);
+                own.extend(
+                    start
+                        .zip(item.span())
+                        .map(|(key, value)| key.start..value.end),
+                );
+            }
+        }
+    }
+    let header = table
+        .span()
+        .filter(|_| !table.is_dotted() && !table.is_implicit());
+    match header {
+        Some(header) => {
+            let end = own
+                .iter()
+                .map(|range| range.end)
+                .fold(header.end, usize::max);
+            found.push(header.start..end);
+        }
+        None => found.append(&mut own),
+    }
+}
+
+/// Cut the table `key` out of the entry, leaving only its comments.
+fn without_table(text: &str, name: &str, key: &str) -> Option<String> {
+    let doc = Document::parse(text).ok()?;
+    let entry = doc.get(SERVERS)?.get(name)?.as_table_like()?;
+    let mut found = vec![];
+    match entry.get(key)? {
+        Item::Table(table) => regions(table, &mut found),
+        item => found.push(entry.key(key)?.span()?.start..item.span()?.end),
+    }
+    found.sort_by_key(|range| range.start);
+    let mut result = text.to_owned();
+    for range in found.into_iter().rev() {
+        let mut start = text[..range.start].rfind('\n').map_or(0, |index| index + 1);
+        let end = text[range.end..]
+            .find('\n')
+            .map_or(text.len(), |index| range.end + index + 1);
+        let kept: String = comments(&text[start..end])
+            .iter()
+            .map(|comment| format!("{comment}\n"))
+            .collect();
+        if kept.is_empty() {
+            // The empty line that separated the table goes with it.
+            let before = &text[..start];
+            let line = before.strip_suffix('\n').unwrap_or(before);
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            if line.ends_with('\n') {
+                start = line.len();
+            }
+        }
+        result.replace_range(start..end, &kept);
+    }
+    Some(result)
+}
+
+/// Remove the entry `block` describes, together with its table `extra` if there
+/// is one, without changing anything else.
+pub(crate) fn remove(text: &str, name: &str, block: &str, extra: &str) -> Option<String> {
     let without = |text: &str| {
         let mut settings: Table = toml::from_str(text).ok()?;
         if let Some(servers) = settings.get_mut(SERVERS) {
@@ -222,8 +290,10 @@ pub(crate) fn remove(text: &str, name: &str, block: &str) -> Option<String> {
             && without(result).as_ref() == Some(&expected)
             && lost_comments(text, result).is_empty()
     };
-    let cut = text.match_indices(block).map(|(start, _)| {
-        let (mut before, after) = (&text[..start], &text[start + block.len()..]);
+    let plain = without_table(text, name, extra);
+    let plain = plain.as_deref().unwrap_or(text);
+    let cut = plain.match_indices(block).map(|(start, _)| {
+        let (mut before, after) = (&plain[..start], &plain[start + block.len()..]);
         if before.ends_with("\n\n") || after.is_empty() {
             before = before.strip_suffix('\n').unwrap_or(before);
         }

@@ -8,6 +8,8 @@ use jsonc_parser::{
 use std::{collections::BTreeSet, path::Path};
 use toml_edit::{InlineTable, Value as TomlValue};
 
+const TOOLS: &str = "tools";
+
 // Codex might not pass these variables on to MCP servers. As a precaution, name
 // the directories this installation was made with, for the connector and for
 // `codex queue`.
@@ -37,7 +39,13 @@ fn block(dir: &Path, path: &Path) -> Result<String> {
 
 pub(super) fn server(old: &str, dir: &Path, path: &Path, action: Action) -> Result<(String, bool)> {
     let block = block(dir, path)?;
-    let current = codex::entry(old, ID).context("conflict")?;
+    let mut current = codex::entry(old, ID).context("conflict")?;
+    // Codex stores the approvals of single tools inside the registration.
+    if let Some(toml::Value::Table(entry)) = &mut current
+        && entry.get(TOOLS).is_some_and(toml::Value::is_table)
+    {
+        entry.remove(TOOLS);
+    }
     let found = current.is_some();
     ensure!(
         !found || current == codex::entry(&block, ID).flatten(),
@@ -52,7 +60,7 @@ pub(super) fn server(old: &str, dir: &Path, path: &Path, action: Action) -> Resu
     );
     let text = match (action, found) {
         (Action::Enable, false) => codex::add(old, ID, &block).context("conflict")?,
-        (Action::Disable, true) => codex::remove(old, ID, &block).context("conflict")?,
+        (Action::Disable, true) => codex::remove(old, ID, &block, TOOLS).context("conflict")?,
         _ => old.to_owned(),
     };
     Ok((text, found))

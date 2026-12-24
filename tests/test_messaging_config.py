@@ -394,6 +394,45 @@ trust_level = "trusted"
         for result in run(available):
             self.assertEqual((result.returncode, result.stdout), (0, ""))
 
+    def test_tool_approvals_belong_to_the_registration(self):
+        tools = "[mcp_servers.agentic-message.tools"
+        peers = f'{tools}.peers]\napproval_mode = "approve"\n'
+        reply = f'{tools}.reply]\n\napproval_mode = "approve"\nother = [\n  1,\n]\n'
+        later = "[later] # new\nkey = 1\n"
+        # What is added after enabling, and what is left of it after disabling.
+        additions = [(f"\n{peers}", ""), (peers + reply, ""), (f"\n{peers}\n{reply}\n{later}", f"\n{later}"),
+                     (f"\n{later}\n{peers}", f"\n{later}"), (f"\n{later}\n{reply}\n[z]\n", f"\n{later}\n[z]\n"),
+                     (f"\n{tools}]\nx = 1\n\n{peers}", ""), ('tools.peers.approval_mode = "approve"\n', ""),
+                     (f"\n# why\n{peers}\n# next\n{later}", f"\n# why\n\n# next\n{later}"),
+                     (f"\n{tools}.peers] # one\n# two\nx = 1 # three\n", "\n# one\n# two\n# three\n")]
+        for original in ("", self.SETTINGS, self.SETTINGS.rstrip(), self.SETTINGS.replace("\n", "\r\n")):
+            for added, left in additions:
+                with self.subTest(original=original, added=added):
+                    self.config.write_bytes(original.encode())
+                    self.run_cli("messaging", "enable", "codex")
+                    with self.config.open("ab") as config:
+                        config.write(added.encode())
+                    before = self.snapshot()
+                    self.run_cli("messaging", "enable", "codex")
+                    self.assertEqual(self.snapshot(), before)
+                    self.assertTrue(self.enabled())
+                    self.run_cli("messaging", "disable", "codex")
+                    # As without approvals, the line break before the integration stays.
+                    kept = "\n" if left and original and not original.endswith("\n") else ""
+                    self.assertEqual(self.config.read_bytes().decode(), original + kept + left)
+
+    def test_tool_approvals_hide_no_other_change_of_the_registration(self):
+        self.run_cli("messaging", "enable", "codex")
+        enabled = self.config.read_text()
+        approval = '\n[mcp_servers.agentic-message.tools.peers]\napproval_mode = "approve"\n'
+        for text in (enabled.replace('"node"', '"other"') + approval, enabled + "enabled = false\n" + approval,
+                     enabled + "tools = 1\n"):
+            self.assertNotEqual(text, enabled + approval)
+            self.config.write_text(text)
+            for action in ("enable", "disable"):
+                with self.subTest(text=text, action=action):
+                    self.assert_refused(action)
+
     def test_default_home_and_an_aliased_home_are_the_same_installation(self):
         (self.root / ".codex").symlink_to(self.home)
         del self.env["CODEX_HOME"]

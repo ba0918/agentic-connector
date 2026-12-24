@@ -187,7 +187,7 @@ with open({str(self.queued)!r}, "w") as out:
         first = self.interactive().process
         first.stdin.close()
         self.wait_for_exit(first)
-        own, = self.tmp.iterdir()
+        own, = self.tmp.glob("agentic-connector-codex-*")
         log = self.root / "stderr"
         with log.open("w") as self.stderr:
             for mode, mount in ((0o300, "--bind"), (0o500, "--bind"), (0o700, "--ro-bind"), (None, "--ro-bind")):

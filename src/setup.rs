@@ -1,4 +1,4 @@
-mod codex;
+pub(crate) mod codex;
 pub(crate) mod dsh;
 
 use crate::json_input::{parse, unique};

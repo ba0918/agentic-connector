@@ -1,0 +1,109 @@
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import unittest
+
+from tests.messaging_support import MessagingCase
+
+
+@unittest.skipUnless(shutil.which("node"), "Codex messaging requires node")
+class Codex(MessagingCase):
+    def setUp(self):
+        super().setUp()
+        self.sender = self.screen("local")
+        self.env["CODEX_HOME"] = str(self.root / "codex-home")
+        self.env["XDG_CONFIG_HOME"] = str(self.root / "settings")
+        self.run_cli("messaging", "enable", "codex")
+        # Python runs its first argument as a script, so these names give the
+        # stand-ins the command lines of the real processes.
+        for name in ("app-server", "exec"):
+            shutil.copy(Path(__file__).with_name("codex_daemon.py"), self.work / name)
+        # Reading blocks until the fake `codex queue` has been called.
+        self.queued = self.work / "queued"
+        os.mkfifo(self.queued)
+        fake = self.root / "bin/codex"
+        fake.parent.mkdir()
+        fake.write_text(f"""#!{sys.executable}
+import json, os, sys
+with open({str(self.queued)!r}, "w") as out:
+    json.dump([sys.argv[1:], os.environ["CODEX_HOME"]], out)
+""")
+        fake.chmod(0o700)
+        node = str(Path(shutil.which("node")).parent)
+        self.codex_env = dict(self.env, PATH=f"{fake.parent}:{node}:{self.env['PATH']}")
+
+    def codex(self, *args):
+        proc = subprocess.Popen(self.sandbox + ["bash", "-c", 'exec -a codex "$0" "$@"', sys.executable, *args],
+                                env=self.codex_env, cwd=self.work, stdin=-1, stdout=-1, text=True)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(self.wait_for_exit, proc)
+        self.addCleanup(proc.stdin.close)
+        self.assertEqual(json.loads(proc.stdout.readline()), ["codex", *args])
+
+        def ask(**request):
+            print(json.dumps(request), file=proc.stdin, flush=True)
+            return json.loads(proc.stdout.readline())
+        ask.process = proc
+        return ask
+
+    def interactive(self):
+        return self.codex("app-server", "--listen", f"unix://{self.root}/codex.sock")
+
+    def event(self, name, session="main", **data):
+        return dict(hook_event_name=name, session_id=session, cwd=str(self.work), **data)
+
+    def peer(self, codex):
+        # The caller waits for its own join, which makes it visible to others.
+        self.assertEqual([p["id"] for p in codex(call=["peers", {}, {"threadId": "main"}])["items"]],
+                         [self.sender.id])
+        peer, = self.sender.call("peers")["items"]
+        return peer
+
+    def participants(self):
+        return json.loads(self.run_cli("messaging", "status"))["codex"]["participants"]
+
+    def test_proposal_and_reply_between_open_mains(self):
+        codex = self.interactive()
+        self.assertEqual(self.participants(), 0)
+        codex(hook=self.event("SessionStart", source="startup"))
+        peer = self.peer(codex)
+        self.assertEqual((peer["product"], peer["title"], peer["cwd"]), ("codex", "main", str(self.work)))
+        self.assertEqual(self.participants(), 1)
+        sent = self.sender.call("send_message", to=peer["id"], subject="s", text="proposal")
+        args, home = json.loads(self.queued.read_text())
+        self.assertEqual((args[:4], home), (["queue", "--thread", "main", "--message"], self.env["CODEX_HOME"]))
+        self.assertEqual(self.sender.call("thread_status", thread=sent["thread"])["delivery"], "pending")
+        codex(hook=self.event("UserPromptSubmit", prompt=args[4]))
+        reply = dict(thread=sent["thread"], to_message=sent["message"], kind="answer", text="reply")
+        self.assertEqual(codex(call=["reply", reply, {}]), {"error": "unknown_caller"})
+        self.assertEqual(codex(call=["reply", reply, {"threadId": "main"}])["status"], "accepted")
+        self.assertEqual(self.accept(self.sender)["text"], "reply")
+        codex(hook=self.event("SessionEnd", reason="other"))
+        self.assertEqual(self.sender.read()["reason"], "left")
+        self.assertEqual(self.participants(), 0)
+
+    def test_session_end_after_queueing_leaves_delivery_unknown(self):
+        codex = self.interactive()
+        codex(hook=self.event("SessionStart"))
+        sent = self.sender.call("send_message", to=self.peer(codex)["id"], subject="s", text="proposal")
+        self.queued.read_text()
+        codex(hook=self.event("SessionEnd", reason="other"))
+        notice = self.sender.read()
+        self.assertEqual((notice["thread"], notice["delivery"], notice["state"]),
+                         (sent["thread"], "unknown", "closed"))
+
+    def test_daemons_in_separate_pid_namespaces_and_exec_stay_apart(self):
+        first, second = self.interactive(), self.interactive()
+        first(hook=self.event("SessionStart"))
+        self.peer(first)
+        self.assertEqual(second(call=["peers", {}, {"threadId": "main"}]), {"error": "unknown_caller"})
+        batch = self.codex("exec")
+        batch(hook=self.event("SessionStart", "batch"))
+        self.assertEqual(batch(call=["peers", {}, {"threadId": "batch"}]), {"error": "unknown_caller"})
+        self.assertEqual(self.participants(), 1)
+        first.process.stdin.close()
+        self.wait_for_exit(first.process)
+        self.assertEqual(self.sender.call("peers")["items"], [])

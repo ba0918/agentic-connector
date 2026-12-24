@@ -31,6 +31,7 @@ pub(super) fn plan_install(product: Product, dir: &Path) -> Result<Vec<Edit>> {
             include_str!("../dsh.js")
         }
         Product::Claude => include_str!("../claude.js"),
+        Product::Codex => include_str!("../codex.js"),
         Product::Opencode => include_str!("../opencode.js"),
     };
     files.push(("package.json", package.to_string()));

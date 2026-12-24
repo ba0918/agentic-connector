@@ -76,6 +76,14 @@ fn files(product: Product, plugin: &Path) -> Result<Vec<PathBuf>> {
                     .join("settings.json"),
             ]
         }
+        Product::Codex => {
+            // The registration names this directory, so spell it the same way
+            // whichever alias CODEX_HOME uses.
+            let home = std::path::absolute(setup::codex::home()?)?;
+            let (_, base, tail) = storage::resolve(&home, true)?;
+            let home = base.join(tail);
+            vec![home.join("config.toml"), home.join("hooks.json")]
+        }
         Product::Opencode => vec![opencode_settings(
             &storage::config()?.join("opencode"),
             plugin,

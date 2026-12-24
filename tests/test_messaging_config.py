@@ -1,6 +1,7 @@
 import json
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 from tests.support import Sandbox
 
@@ -255,3 +256,171 @@ class MessagingConfig(Sandbox):
             for _ in range(2):
                 self.run_cli("messaging", "disable", product)
             self.assertEqual(self.run_cli("setup", product, "user"), "unchanged")
+
+
+class CodexMessagingConfig(Sandbox):
+    SETTINGS = """# models first
+model = "gpt-6.3-astra"  # default
+
+[mcp_servers.zeta] # keep the order
+args = [
+    "one", # why
+]
+command = 'zeta'
+
+[projects."/some/dir"]
+trust_level = "trusted"
+"""
+    HOOKS = """{
+  "note": "mine",
+  "hooks": {
+    "Stop": [{"hooks": [{"type": "command", "command": "echo stop"}]}],
+    "SessionStart": [
+      {"matcher": "startup", "hooks": [{"type": "command", "command": "echo start"}]}
+    ]
+  }
+}
+"""
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.root / "custom"
+        self.home.mkdir()
+        self.env["CODEX_HOME"] = str(self.home)
+        self.config = self.home / "config.toml"
+        self.hooks = self.home / "hooks.json"
+
+    def enabled(self):
+        return json.loads(self.run_cli("messaging", "status"))["codex"]["enabled"]
+
+    def snapshot(self):
+        return {path: path.read_bytes() for path in self.root.rglob("*")
+                if path.is_file() and path.suffix != ".lock"}
+
+    def assert_refused(self, action="enable"):
+        before = self.snapshot()
+        result = subprocess.run(self.sandbox + self.cli + ["messaging", action, "codex"],
+                                cwd=self.work, env=self.env, capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(result.stderr.strip())
+        self.assertEqual(self.snapshot(), before)
+
+    def test_enable_adds_one_server_and_three_hooks_and_disable_restores_both_files(self):
+        self.config.write_text(self.SETTINGS)
+        self.run_cli("setup", "codex", "user")
+        self.hooks.write_text(self.HOOKS)
+        original = self.config.read_text(), self.hooks.read_text()
+        self.assertFalse(self.enabled())
+        self.assertEqual(self.run_cli("messaging", "enable", "codex"), "")
+        config, hooks = tomllib.loads(self.config.read_text()), json.loads(self.hooks.read_text())
+        self.assertTrue(self.config.read_text().startswith(original[0]))
+        self.assertNotIn("hooks", config)
+        plugin = self.root / ".config/agentic-connector/messaging/codex"
+        server = config["mcp_servers"].pop("agentic-message")
+        self.assertEqual((server["command"], server["args"]), ("node", [str(plugin / "index.js")]))
+        self.assertTrue((plugin / "index.js").is_file())
+        self.assertEqual(config, tomllib.loads(original[0]))
+        for event, count in (("SessionStart", 2), ("SessionEnd", 1), ("UserPromptSubmit", 1)):
+            self.assertEqual(len(hooks["hooks"][event]), count)
+            added = hooks["hooks"][event].pop()["hooks"][0]
+            self.assertEqual(added["command"], f"node '{plugin}/index.js' hook")
+            if event == "SessionEnd":
+                self.assertLessEqual(added["timeout"], 3)
+        self.assertEqual({k: v for k, v in hooks["hooks"].items() if v},
+                         json.loads(original[1])["hooks"])
+        enabled = self.snapshot()
+        self.run_cli("messaging", "enable", "codex")
+        self.assertEqual(self.snapshot(), enabled)
+        self.assertEqual(json.loads(self.run_cli("messaging", "status"))["codex"],
+                         {"enabled": True, "participants": 0})
+        self.assertEqual(self.run_cli("setup", "codex", "user"), "unchanged")
+        for _ in range(2):
+            self.assertEqual(self.run_cli("messaging", "disable", "codex"), "")
+            self.assertEqual((self.config.read_text(), self.hooks.read_text()), original)
+        self.assertFalse(self.enabled())
+
+    def test_disable_restores_every_layout_of_the_original_files(self):
+        servers = 'mcp_servers = { zeta = { command = "zeta" } } # inline'
+        configs = ["", "# only a comment", self.SETTINGS.rstrip(), self.SETTINGS + "\n\n",
+                   self.SETTINGS.replace("\n", "\r\n"), servers + "\n"]
+        hook = '{"hooks":[{"type":"command","command":"echo"}]}'
+        layouts = ["{}", '{ "hooks" : { "Stop" : [ ] } }\n', '{"a": 1, "hooks": {"SessionEnd": [ %s ]}}' % hook,
+                   '{"hooks": {"SessionEnd": [%s,\n%s], "Stop": []}, "z": 2}' % (hook, hook), '{\n  "z": 2\n}\n']
+        for index in range(max(len(configs), len(layouts))):
+            config, hooks = configs[index % len(configs)], layouts[index % len(layouts)]
+            with self.subTest(config=config, hooks=hooks):
+                self.config.write_bytes(config.encode())
+                self.hooks.write_text(hooks)
+                self.run_cli("messaging", "enable", "codex")
+                self.assertTrue(self.enabled())
+                self.assertIn("agentic-message", tomllib.loads(self.config.read_bytes().decode())["mcp_servers"])
+                self.run_cli("messaging", "disable", "codex")
+                self.assertEqual(self.config.read_bytes().decode(), config)
+                self.assertEqual(self.hooks.read_text(), hooks)
+
+    def test_settings_added_around_the_integration_survive_disable(self):
+        self.config.write_text('model = "m"')
+        self.run_cli("messaging", "enable", "codex")
+        self.config.write_text(self.config.read_text() + "\n[later] # new\nkey = 1\n")
+        hooks = json.loads(self.hooks.read_text())
+        mine = {"hooks": [{"type": "command", "command": "echo later"}]}
+        hooks["hooks"]["SessionStart"].append(mine)
+        self.hooks.write_text(json.dumps(hooks, indent=2))
+        self.assertTrue(self.enabled())
+        self.run_cli("messaging", "disable", "codex")
+        self.assertEqual(self.config.read_text(), 'model = "m"\n\n[later] # new\nkey = 1\n')
+        self.assertEqual(json.loads(self.hooks.read_text()), {"hooks": {"SessionStart": [mine]}})
+
+    def test_default_home_and_an_aliased_home_are_the_same_installation(self):
+        (self.root / ".codex").symlink_to(self.home)
+        del self.env["CODEX_HOME"]
+        self.run_cli("messaging", "enable", "codex")
+        self.env["CODEX_HOME"] = str(self.home)
+        self.assertTrue(self.enabled())
+        self.run_cli("messaging", "disable", "codex")
+        self.assertEqual(self.config.read_text(), "")
+
+    def test_conflicts_change_no_file(self):
+        script = "agentic-connector/messaging/codex/index.js"
+        command = {"hooks": [{"type": "command", "command": f"node /old/{script} hook"}]}
+        cases = {
+            "invalid settings": ("model = ", "{}"),
+            "different server": ('[mcp_servers.agentic-message]\ncommand = "other"\n', "{}"),
+            "hooks in config.toml": (f'[[hooks.Stop]]\nhooks = [{{ command = "{script}" }}]\n', "{}"),
+            "invalid hooks": (self.SETTINGS, "{"),
+            "unexpected hooks": (self.SETTINGS, '{"hooks": {"SessionStart": {}}}'),
+            "different hook": (self.SETTINGS, json.dumps({"hooks": {"SessionStart": [command]}})),
+            "hook for another event": (self.SETTINGS, json.dumps({"hooks": {"Stop": [command]}})),
+        }
+        for name, (config, hooks) in cases.items():
+            with self.subTest(name):
+                self.config.write_text(config)
+                self.hooks.write_text(hooks)
+                self.assert_refused()
+        for path, text in ((self.config, self.SETTINGS), (self.hooks, self.HOOKS)):
+            with self.subTest("symbolic link", path=path.name):
+                self.config.write_text(self.SETTINGS)
+                self.hooks.write_text(self.HOOKS)
+                target = self.root / "target"
+                target.write_text(text)
+                path.unlink()
+                path.symlink_to(target)
+                self.assert_refused()
+                self.assertTrue(path.is_symlink())
+                # Unusable Codex settings do not hide the state of other products.
+                self.assertFalse(self.enabled())
+                path.unlink()
+
+    def test_edited_integration_is_refused_by_disable(self):
+        self.run_cli("messaging", "enable", "codex")
+        config, hooks = self.config.read_text(), self.hooks.read_text()
+        edited = json.loads(hooks)
+        del edited["hooks"]["SessionEnd"]
+        for path, text in ((self.config, config + "enabled = false\n"),
+                           (self.hooks, json.dumps(edited)),
+                           (self.hooks, hooks.replace('"timeout":3', '"timeout":60'))):
+            with self.subTest(path=path.name):
+                self.config.write_text(config)
+                self.hooks.write_text(hooks)
+                path.write_text(text)
+                self.assert_refused("disable")

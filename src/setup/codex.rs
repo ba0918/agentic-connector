@@ -10,9 +10,9 @@ use toml_edit::{Array, Document, DocumentMut, Item, Value, value};
 
 const SERVERS: &str = "mcp_servers";
 
-fn block(command: &str, args: &[&str]) -> String {
+pub(crate) fn block(name: &str, command: &str, args: &[&str]) -> String {
     format!(
-        "[{SERVERS}.{NAME}]\ncommand = {}\nargs = {}\n",
+        "[{SERVERS}.{name}]\ncommand = {}\nargs = {}\n",
         Value::from(command),
         Array::from_iter(args.iter().copied())
     )
@@ -50,15 +50,15 @@ fn lost_comments<'a>(before: &'a str, after: &str) -> Vec<&'a str> {
 
 /// Put `block`'s entry in the existing server table, keeping what surrounds it.
 /// Values that `old` already holds keep their formatting and comments.
-fn splice(text: &str, block: &str, old: Option<&toml::Value>) -> Option<String> {
+fn splice(text: &str, name: &str, block: &str, old: Option<&toml::Value>) -> Option<String> {
     let parsed = toml::from_str::<Table>(block).ok()?;
-    let new_entry = &parsed[SERVERS][NAME];
+    let new_entry = &parsed[SERVERS][name];
     let desired: DocumentMut = block.parse().ok()?;
-    let desired = desired[SERVERS][NAME].as_table()?;
+    let desired = desired[SERVERS][name].as_table()?;
     let mut doc: DocumentMut = text.parse().ok()?;
     let servers = doc.get_mut(SERVERS)?.as_table_like_mut()?;
-    let Some(entry) = servers.get_mut(NAME).and_then(Item::as_table_like_mut) else {
-        servers.insert(NAME, value(desired.clone().into_inline_table()));
+    let Some(entry) = servers.get_mut(name).and_then(Item::as_table_like_mut) else {
+        servers.insert(name, value(desired.clone().into_inline_table()));
         return Some(doc.to_string());
     };
     let extra: Vec<_> = entry
@@ -83,17 +83,17 @@ fn splice(text: &str, block: &str, old: Option<&toml::Value>) -> Option<String> 
         }
         *current = Item::Value(new);
     }
-    keep_comments(text, doc)
+    keep_comments(text, name, doc)
 }
 
 /// The part of `text` that holds nothing but the whole `entry`, from its own
 /// header to the next one, if the entry is written that way.
-fn section(text: &str, entry: &toml::Value) -> Option<Range<usize>> {
+fn section(text: &str, name: &str, entry: &toml::Value) -> Option<Range<usize>> {
     let doc = Document::parse(text).ok()?;
-    let start = doc.get(SERVERS)?.get(NAME)?.as_table()?.span()?.start;
+    let start = doc.get(SERVERS)?.get(name)?.as_table()?.span()?.start;
     let whole = Table::from_iter([(
         SERVERS.to_owned(),
-        Table::from_iter([(NAME.to_owned(), entry.clone())]).into(),
+        Table::from_iter([(name.to_owned(), entry.clone())]).into(),
     )]);
     text.get(start..)?
         .match_indices('\n')
@@ -112,29 +112,34 @@ fn keeps_order(text: &str) -> bool {
         .is_ok_and(|doc| lines(&doc.to_string()) == lines(text))
 }
 
-/// Change only the connector's entry, leaving the rest in its original order.
-fn splice_in_order(text: &str, block: &str, old: Option<&toml::Value>) -> Option<String> {
-    if let Some(range) = old.and_then(|old| section(text, old)) {
+/// Change only the named entry, leaving the rest in its original order.
+fn splice_in_order(
+    text: &str,
+    name: &str,
+    block: &str,
+    old: Option<&toml::Value>,
+) -> Option<String> {
+    if let Some(range) = old.and_then(|old| section(text, name, old)) {
         let current = &text[range.clone()];
-        let mut edited = splice(current, block, old)?;
+        let mut edited = splice(current, name, block, old)?;
         if current.contains("\r\n") {
             edited = edited.replace("\r\n", "\n").replace('\n', "\r\n");
         }
         return Some([&text[..range.start], &edited, &text[range.end..]].concat());
     }
-    keeps_order(text).then(|| splice(text, block, old))?
+    keeps_order(text).then(|| splice(text, name, block, old))?
 }
 
 /// Move comments that annotated a dropped setting above the entry, or to the
 /// end of the file when the entry has no header of its own.
-fn keep_comments(text: &str, mut doc: DocumentMut) -> Option<String> {
+fn keep_comments(text: &str, name: &str, mut doc: DocumentMut) -> Option<String> {
     let edited = doc.to_string();
     let lost = lost_comments(text, &edited);
     if lost.is_empty() {
         return Some(edited);
     }
     let lost = lost.join("\n");
-    let Some(table) = doc[SERVERS][NAME]
+    let Some(table) = doc[SERVERS][name]
         .as_table_mut()
         .filter(|table| !table.is_dotted())
     else {
@@ -146,24 +151,30 @@ fn keep_comments(text: &str, mut doc: DocumentMut) -> Option<String> {
     Some(doc.to_string())
 }
 
-fn edit(text: &str, block: &str, update: bool) -> Option<(String, &'static str)> {
-    let entry = toml::from_str::<Table>(block).ok()?[SERVERS][NAME].clone();
+fn edit(
+    text: &str,
+    name: &str,
+    block: &str,
+    update: bool,
+    append: impl Fn(&str, &str) -> String,
+) -> Option<(String, &'static str)> {
+    let entry = toml::from_str::<Table>(block).ok()?[SERVERS][name].clone();
     let mut expected: Table = toml::from_str(text).ok()?;
     let servers = expected
         .entry(SERVERS)
         .or_insert_with(|| Table::new().into())
         .as_table_mut()?;
-    let (result, status) = match servers.insert(NAME.into(), entry.clone()) {
+    let (result, status) = match servers.insert(name.into(), entry.clone()) {
         Some(old) if old == entry => return Some((text.into(), "unchanged")),
         Some(_) if !update => return None,
-        Some(old) => (splice_in_order(text, block, Some(&old))?, "updated"),
+        Some(old) => (splice_in_order(text, name, block, Some(&old))?, "updated"),
         None => {
             let appended = append(text, block);
             // An inline server table cannot be extended by a header.
             let result = if toml::from_str::<Table>(&appended).is_ok() {
                 appended
             } else {
-                splice_in_order(text, block, None)?
+                splice_in_order(text, name, block, None)?
             };
             (result, "added")
         }
@@ -173,13 +184,69 @@ fn edit(text: &str, block: &str, update: bool) -> Option<(String, &'static str)>
         .then_some((result, status))
 }
 
+/// The current entry, or `None` when the text is not a usable settings file.
+pub(crate) fn entry(text: &str, name: &str) -> Option<Option<toml::Value>> {
+    let settings: Table = toml::from_str(text).ok()?;
+    match settings.get(SERVERS) {
+        Some(servers) => Some(servers.as_table()?.get(name).cloned()),
+        None => Some(None),
+    }
+}
+
+/// Add `block` so that `remove` can restore the original bytes. Exactly one
+/// separating newline works whether or not the original ended with one.
+pub(crate) fn add(text: &str, name: &str, block: &str) -> Option<String> {
+    let append = |text: &str, block: &str| {
+        let separator = if text.is_empty() { "" } else { "\n" };
+        format!("{text}{separator}{block}")
+    };
+    edit(text, name, block, false, append).map(|(result, _)| result)
+}
+
+/// Remove the entry `block` describes without changing anything else.
+pub(crate) fn remove(text: &str, name: &str, block: &str) -> Option<String> {
+    let without = |text: &str| {
+        let mut settings: Table = toml::from_str(text).ok()?;
+        if let Some(servers) = settings.get_mut(SERVERS) {
+            let servers = servers.as_table_mut()?;
+            servers.remove(name);
+            if servers.is_empty() {
+                settings.remove(SERVERS);
+            }
+        }
+        Some(settings)
+    };
+    let expected = without(text)?;
+    let valid = |result: &String| {
+        entry(result, name) == Some(None)
+            && without(result).as_ref() == Some(&expected)
+            && lost_comments(text, result).is_empty()
+    };
+    let cut = text.match_indices(block).map(|(start, _)| {
+        let (mut before, after) = (&text[..start], &text[start + block.len()..]);
+        if before.ends_with("\n\n") || after.is_empty() {
+            before = before.strip_suffix('\n').unwrap_or(before);
+        }
+        [before, after].concat()
+    });
+    cut.into_iter().find(valid).or_else(|| {
+        let mut doc: DocumentMut = text.parse().ok()?;
+        doc.get_mut(SERVERS)?.as_table_like_mut()?.remove(name)?;
+        Some(doc.to_string()).filter(|result| keeps_order(text) && valid(result))
+    })
+}
+
+pub(crate) fn home() -> Result<PathBuf> {
+    Ok(match env::var_os("CODEX_HOME").filter(|s| !s.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => storage::home()?.join(".codex"),
+    })
+}
+
 pub(super) fn install(exe: &Path, project: Option<&Path>, update: bool) -> Result<&'static str> {
     let home = match project {
         Some(base) => base.join(".codex"),
-        None => match env::var_os("CODEX_HOME").filter(|s| !s.is_empty()) {
-            Some(dir) => PathBuf::from(dir),
-            None => storage::home()?.join(".codex"),
-        },
+        None => home()?,
     };
     if super::link_escapes_project(&home, project) {
         return Ok("conflict");
@@ -192,12 +259,13 @@ pub(super) fn install(exe: &Path, project: Option<&Path>, update: bool) -> Resul
         ]);
     }
     let block = block(
+        NAME,
         exe.to_str().context("Executable path must be UTF-8")?,
         &args,
     );
     super::edit_file(&home.join("config.toml"), |bytes| {
         Ok(std::str::from_utf8(bytes)
             .ok()
-            .and_then(|text| edit(text, &block, update)))
+            .and_then(|text| edit(text, NAME, &block, update, append)))
     })
 }

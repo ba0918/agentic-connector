@@ -1,0 +1,41 @@
+"""Local Codex stand-in. Its process has the command line of the daemon that
+owns interactive sessions, or of `codex exec`, and starts hooks and the MCP
+server the way Codex does."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tomllib
+
+
+home = Path(os.environ["CODEX_HOME"])
+config = tomllib.loads((home / "config.toml").read_text())["mcp_servers"]["agentic-message"]
+hooks = json.loads((home / "hooks.json").read_text())["hooks"]
+# Codex passes only a few variables to MCP servers besides the configured ones.
+reduced = {name: os.environ[name] for name in ("HOME", "PATH")}
+server = subprocess.Popen(["sh", "-c", '"$@"; exit', "wrapper", config["command"], *config["args"]],
+                          env=reduced | config["env"], stdin=-1, stdout=-1, text=True)
+
+
+def hook(**event):
+    for group in hooks[event["hook_event_name"]]:
+        for item in group["hooks"]:
+            subprocess.run(["sh", "-c", item["command"]], input=json.dumps(event), text=True,
+                           check=True, timeout=item["timeout"])
+
+
+def call(name, arguments, meta):
+    print(json.dumps(dict(jsonrpc="2.0", id=1, method="tools/call",
+                          params=dict(name=name, arguments=arguments, _meta=meta))),
+          file=server.stdin, flush=True)
+    return json.loads(json.loads(server.stdout.readline())["result"]["content"][0]["text"])
+
+
+print(json.dumps(sys.orig_argv), flush=True)
+for line in sys.stdin:
+    request = json.loads(line)
+    print(json.dumps(hook(**request["hook"]) if "hook" in request else call(*request["call"])),
+          flush=True)
+server.stdin.close()
+server.wait()

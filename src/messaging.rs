@@ -12,6 +12,7 @@ use clap::{Subcommand, ValueEnum};
 pub enum Product {
     Agy,
     Claude,
+    Codex,
     Opencode,
     Dsh,
 }
@@ -20,6 +21,7 @@ impl Product {
         match self {
             Self::Agy => "agy",
             Self::Claude => "claude",
+            Self::Codex => "codex",
             Self::Opencode => "opencode",
             Self::Dsh => "dsh",
         }

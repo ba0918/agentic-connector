@@ -1,3 +1,5 @@
+mod codex;
+
 use super::{BASE, ID, Product};
 use crate::{
     Value, json,
@@ -103,6 +105,10 @@ pub(super) fn evaluate(
     };
     let found = match product {
         Product::Dsh => return cordis_patch(old, &entry, action),
+        Product::Codex if path.ends_with("config.toml") => {
+            return codex::server(old, dir, path, action);
+        }
+        Product::Codex => return codex::hooks(old, &entry, action),
         Product::Opencode => update_array(&mut text, &["plugins"], &json!(dir), action)?,
         Product::Claude if path.ends_with(".claude.json") => server(
             &mut text,
@@ -196,15 +202,13 @@ fn server(text: &mut String, item: Value, action: Action) -> Result<bool> {
 
     Ok(found)
 }
+fn hook_command(entry: &Path) -> Result<String> {
+    let path = entry.to_str().context("invalid path")?;
+    Ok(format!("node '{}' hook", path.replace('\'', "'\\''")))
+}
 fn claude_hooks(text: &mut String, entry: &Path, action: Action) -> Result<bool> {
     parse(text, false)?;
-    let cmd = format!(
-        "node '{}' hook",
-        entry
-            .to_str()
-            .context("invalid path")?
-            .replace('\'', "'\\''")
-    );
+    let cmd = hook_command(entry)?;
     let mut present = vec![];
     for event in [
         "SessionStart",

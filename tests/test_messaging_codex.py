@@ -47,21 +47,32 @@ with open({str(self.queued)!r}, "w") as out:
 """)
         fake.chmod(0o700)
         node = str(Path(shutil.which("node")).parent)
-        # Only hooks get these two variables, see codex_daemon.py.
+        # Only hooks get these two variables, see codex_daemon.py. Both name
+        # directories that would do for sockets.
+        self.named = {name: self.root / name for name in ("XDG_RUNTIME_DIR", "TMPDIR")}
+        for path in self.named.values():
+            path.mkdir(0o700)
         self.codex_env = dict(self.env, PATH=f"{fake.parent}:{node}:{self.env['PATH']}",
-                              XDG_RUNTIME_DIR=str(self.root / "elsewhere"), TMPDIR=str(self.work))
-        # One view of the machine's directories for all stand-ins, so that only
-        # their identities keep them apart.
-        runtime = self.root / "run"
-        runtime.mkdir(0o700)
-        self.runtime_dir = f"/run/user/{os.geteuid()}"
-        self.view = ["--bind", str(runtime), self.runtime_dir]
+                              **{name: str(path) for name, path in self.named.items()})
+        # One /tmp for all stand-ins, so that only their identities keep them apart.
+        self.tmp = self.root / "tmp"
+        self.tmp.mkdir(0o700)
+        self.view = self.with_tmp("--bind", str(self.tmp))
+
+    def with_tmp(self, *mount, home="--bind"):
+        """Mount /tmp, but keep a checkout and a connector that are below it."""
+        kept = [str(path) for path in (Path.cwd(), Path(self.cli[0]).parent)]
+        return [*mount, "/tmp", *(arg for path in kept for arg in ("--ro-bind", path, path)),
+                home, str(self.root), str(self.root)]
+
+    stderr = None
 
     def codex(self, *args):
         # Each stand-in gets the same PID, as isolated daemons do.
         isolated = self.sandbox[:-1] + self.view + ["--unshare-pid", "--"]
         proc = subprocess.Popen(isolated + ["bash", "-c", 'exec -a codex "$0" "$@"', sys.executable, *args],
-                                env=self.codex_env, cwd=self.work, stdin=-1, stdout=-1, text=True)
+                                env=self.codex_env, cwd=self.work, stdin=-1, stdout=-1, text=True,
+                                stderr=self.stderr)
         self.addCleanup(proc.stdout.close)
         self.addCleanup(self.wait_for_exit, proc)
         self.addCleanup(proc.stdin.close)
@@ -156,22 +167,48 @@ with open({str(self.queued)!r}, "w") as out:
         self.wait_for_exit(first.process)
         self.assertEqual(self.sender.call("peers")["items"], [])
 
-    def test_sandboxes_with_a_read_only_home_and_private_directories_join_and_stay_apart(self):
-        home = ["--ro-bind", str(self.root), str(self.root)]
-        # A sandbox can show the first directory without letting anyone use it.
-        views = {"no runtime directory": ["--tmpfs", "/tmp", *home],
-                 "read-only runtime directory": ["--tmpfs", "/tmp", *home, "--ro-bind",
-                                                 str(self.work), self.runtime_dir],
-                 "runtime directory": [*home, "--perms", "0700", "--tmpfs", self.runtime_dir]}
+    def test_hooks_and_servers_meet_whatever_their_environments_name(self):
+        codex = self.interactive()
+        codex(hook=self.event("SessionStart"))
+        self.peer(codex)
+        self.assertEqual([list(path.iterdir()) for path in self.named.values()], [[], []])
+
+    def test_sandboxes_with_a_read_only_home_and_a_private_tmp_join_and_stay_apart(self):
+        self.view = self.with_tmp("--tmpfs", home="--ro-bind")
         opened = {}
-        for name, self.view in views.items():
+        for name in ("first", "second"):
             codex = opened[name] = self.interactive()
             codex(hook=self.event("SessionStart", name))
-            call = ["peers", {}, {"threadId": name}]
-            self.assertIn("items", codex(call=call), name)
-            for other in opened.keys() - {name}:
-                self.assertEqual(opened[other](call=call), {"error": "unknown_caller"})
-        self.assertEqual({peer["title"] for peer in self.sender.call("peers")["items"]}, set(views))
+            self.assertIn("items", codex(call=["peers", {}, {"threadId": name}]))
+        self.assertEqual(opened["first"](call=["peers", {}, {"threadId": "second"}]), {"error": "unknown_caller"})
+        self.assertEqual({peer["title"] for peer in self.sender.call("peers")["items"]}, set(opened))
+
+    def test_unusable_directories_keep_codex_out_without_an_error(self):
+        first = self.interactive().process
+        first.stdin.close()
+        self.wait_for_exit(first)
+        own, = self.tmp.iterdir()
+        log = self.root / "stderr"
+        with log.open("w") as self.stderr:
+            for mode, mount in ((0o770, "--bind"), (0o700, "--ro-bind"), (None, "--ro-bind")):
+                with self.subTest(mode=mode, mount=mount):
+                    if mode is None:
+                        own.rmdir()
+                    else:
+                        own.chmod(mode)
+                    self.view = self.with_tmp(mount, str(self.tmp))
+                    codex = self.interactive()
+                    for _ in range(2):
+                        # The stand-in reads one JSON line, so a hook must print nothing.
+                        codex(hook=self.event("UserPromptSubmit"))
+                        self.assertEqual(codex(call=["peers", {}, {"threadId": "main"}]),
+                                         {"error": "unknown_caller"})
+                    codex.process.stdin.close()
+                    self.wait_for_exit(codex.process)
+                    self.assertEqual(log.read_text(), "")
+                    if mode is not None:
+                        own.chmod(0o700)
+                        self.assertEqual(list(own.iterdir()), [])
 
     def replace_relay(self):
         """Put a relay of the previous release where the current one was."""

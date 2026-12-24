@@ -154,12 +154,10 @@ async function codexHost(t) {
       s.write(JSON.stringify({ codex: process.argv.slice(2) }) + '\\n'));
     s.on('data', (code) => { process.exitCode = Number(code); s.destroy(); });`);
 
-  // Stand-ins for the directories of the machine that hold the sockets.
-  const machine = mkdtempSync(join(tmpdir(), 'codex-bases-'));
-  const bases = ['run', 'tmp'].map((name) => join(machine, name));
-  for (const base of bases) mkdirSync(base, { mode: 0o700 });
+  // Stands in for the machine's temporary directory.
+  const base = mkdtempSync(join(tmpdir(), 'codex-base-'));
 
-  const host = { dir, bases, peers: new Map(), connections: new Set(), queued: [], reports: [], exit: 0 };
+  const host = { dir, base, peers: new Map(), connections: new Set(), queued: [], reports: [], exit: 0 };
   let waiters = [];
   const changed = host.changed = () => {
     waiters = waiters.filter(({ check, resolve }) => {
@@ -230,7 +228,7 @@ async function codexHost(t) {
   host.serve = async (identity, options) => {
     const input = new PassThrough(), output = new PassThrough();
     const replies = createInterface({ input: output })[Symbol.asyncIterator]();
-    const running = serve({ identity, input, output, env: { PATH: dir }, bases, ...options });
+    const running = serve({ identity, input, output, env: { PATH: dir }, base, ...options });
     servers.push(running);
     await running.ready;
     return {
@@ -244,7 +242,7 @@ async function codexHost(t) {
     };
   };
   host.hook = (identity, hook_event_name, session_id, data) =>
-    hook({ hook_event_name, session_id, cwd: '/work', ...data }, { identity, attempts: 1, bases });
+    hook({ hook_event_name, session_id, cwd: '/work', ...data }, { identity, attempts: 1, base });
   host.send = (session, message = 'm', text = delivery.text) => {
     const { id, views } = Object.assign(host.peer(session), { handed: message });
     const [socket] = [...views.values()].filter(Boolean);
@@ -261,7 +259,7 @@ async function codexHost(t) {
     for (const socket of host.connections) socket.destroy();
     await new Promise((resolve) => relay.close(resolve));
     process.chdir(cwd);
-    for (const path of [dir, machine]) rmSync(path, { recursive: true, force: true });
+    for (const path of [dir, base]) rmSync(path, { recursive: true, force: true });
   });
   return host;
 }
@@ -367,7 +365,7 @@ test('Codex learns sessions only from servers of the same daemon', async (t) => 
       sessions: [{ session: 'foreign', cwd: '/work', joined: true }],
     })));
   });
-  await new Promise((resolve) => stranger.listen(join(prepared(host.bases[0]), 'stranger.sock'), resolve));
+  await new Promise((resolve) => stranger.listen(join(prepared(host.base), 'stranger.sock'), resolve));
   t.after(() => stranger.close());
   const server = await host.serve('daemon');
   assert.deepEqual(await server.call('peers', {}, { threadId: 'foreign' }), { error: 'unknown_caller' });
@@ -380,75 +378,56 @@ function prepared(base) {
   return join(base, name);
 }
 
-async function joins(host, session) {
-  const server = await host.serve('daemon');
-  await host.hook('daemon', 'SessionStart', session);
-  await host.until(() => host.online(session));
-  return server;
-}
-
-test('Codex processes meet in the first base whatever their environments name', async (t) => {
+test('Codex keeps its sockets in a private directory apart from the integration', async (t) => {
   const host = await codexHost(t);
-  const names = ['XDG_RUNTIME_DIR', 'TMPDIR', 'XDG_CONFIG_HOME'];
-  const saved = names.map((name) => [name, process.env[name]]);
-  t.after(() => {
-    for (const [name, value] of saved) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
-  });
   const integration = readdirSync(host.dir);
-  for (const name of names) delete process.env[name];
   await host.serve('daemon');
-  for (const name of names) process.env[name] = host.bases[1];
   await host.hook('daemon', 'SessionStart', 'main');
   await host.until(() => host.online('main'));
-  assert.equal(lstatSync(prepared(host.bases[0])).mode & 0o777, 0o700);
-  assert.deepEqual(readdirSync(host.bases[1]), []);
+  const own = prepared(host.base);
+  assert.equal(lstatSync(own).mode & 0o777, 0o700);
+  assert.equal(readdirSync(own).length, 1);
   assert.deepEqual(readdirSync(host.dir), integration);
 });
 
-test('Codex uses the second base when it cannot create a directory in the first', async (t) => {
+test('Codex does not take part without a private directory of its own', async (t) => {
   const host = await codexHost(t);
-  const [first, second] = host.bases;
-  chmodSync(first, 0o500);
-  (await joins(host, 'read-only')).stop();
-  assert.deepEqual(readdirSync(first), []);
-  prepared(second);
-  rmSync(first, { recursive: true });
-  (await joins(host, 'missing')).stop();
-  assert.throws(() => lstatSync(first), { code: 'ENOENT' });
-  writeFileSync(first, '');
-  await joins(host, 'file');
-});
-
-test('Codex uses no directory that others could have prepared or that it cannot write', async (t) => {
-  const host = await codexHost(t);
-  const [first, second] = host.bases, elsewhere = join(host.dir, 'elsewhere');
+  const elsewhere = join(host.dir, 'elsewhere');
   mkdirSync(elsewhere, { mode: 0o700 });
   (await host.serve('daemon')).stop();
-  const own = prepared(first);
-  const unusable = {
-    shared: () => chmodSync(own, 0o770),
-    unwritable: () => chmodSync(own, 0o500),
+  const own = prepared(host.base);
+  const mode = (value) => () => chmodSync(own, value);
+  const cases = {
+    'shared with the group': mode(0o770),
+    'visible to others': mode(0o701),
     linked() {
       rmSync(own, { recursive: true });
       symlinkSync(elsewhere, own);
     },
+    'not a directory'() {
+      rmSync(own);
+      writeFileSync(own, '');
+    },
+    'not creatable'() {
+      rmSync(own);
+      chmodSync(host.base, 0o500);
+    },
+    'no base': () => rmSync(host.base, { recursive: true }),
   };
-  for (const [name, spoil] of Object.entries(unusable)) {
+  for (const [name, spoil] of Object.entries(cases)) {
     spoil();
-    const server = await joins(host, name);
-    assert.deepEqual(readdirSync(own), []);
-    assert.equal(readdirSync(prepared(second)).length, 1);
+    const server = await host.serve('daemon');
+    // Only the entry point has to stay silent about this.
+    await host.hook('daemon', 'SessionStart', 'main').catch(() => {});
+    assert.deepEqual(await server.call('peers', {}, { threadId: 'main' }), { error: 'unknown_caller' }, name);
     server.stop();
+    if (lstatSync(own, { throwIfNoEntry: false })?.isDirectory()) {
+      chmodSync(own, 0o700);
+      assert.deepEqual(readdirSync(own), [], name);
+    }
+    assert.deepEqual(readdirSync(elsewhere), [], name);
   }
-  chmodSync(prepared(second), 0o770);
-  const server = await host.serve('daemon');
-  // Only the entry point has to stay silent about this.
-  await host.hook('daemon', 'SessionStart', 'nowhere').catch(() => {});
-  assert.deepEqual(await server.call('peers', {}, { threadId: 'nowhere' }), { error: 'unknown_caller' });
-  assert.deepEqual([own, prepared(second)].flatMap((path) => readdirSync(path)), []);
+  assert.equal(host.peers.size, 0);
 });
 
 function holdRetries(t, host) {

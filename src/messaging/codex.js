@@ -230,9 +230,13 @@ export function serve({
         const key = digest(text);
         const input = { session, thread, message, control };
         const confirmed = new Promise((resolve) => inputs.set(key, { ...input, resolve }));
-        for (const name of siblings(identity)) {
-          if (name !== own) request(name, { identity, input: [key, input] });
-        }
+        // The hook can confirm the input as soon as Codex has it, and this
+        // server can be gone by then.
+        const others = siblings(identity).filter((name) => name !== own);
+        await Promise.all(others.map((name) => request(name, { identity, input: [key, input] })));
+        // The thread or the session ended meanwhile. If only this server did,
+        // the others now wait for the input.
+        if (!stopped && !inputs.has(key)) return confirmed;
         const queued = queue(session, text).then((status) =>
           status === 'queued' ? confirmed : status
         );

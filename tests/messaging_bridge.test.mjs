@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { ChildProcess } from 'node:child_process';
 import test from 'node:test';
 import { Screen } from '../src/messaging/bridge.js';
 import { apply } from '../src/messaging/dsh.js';
@@ -510,6 +511,51 @@ test('the Codex hook gives no prompt text to the MCP servers', async (t) => {
     assert.ok(!sent.some((data) => data.includes('private text')));
   }
   assert.equal(await host.report(), 'delivered');
+});
+
+// Records an input when its command starts, not when the command is done.
+function launchedInputs(t) {
+  const inputs = [], { spawn } = ChildProcess.prototype;
+  t.mock.method(ChildProcess.prototype, 'spawn', function (options) {
+    if (options.args.at(-1).startsWith('Agentic message from another main')) inputs.push(options.args);
+    return spawn.call(this, options);
+  });
+  return inputs;
+}
+
+test('Codex gets an input only once every MCP server of the daemon can confirm it', async (t) => {
+  const host = await codexHost(t);
+  for (let i = 0; i < 2; i++) await host.serve('daemon');
+  await host.hook('daemon', 'SessionStart', 'main');
+  await host.until(() => host.online('main') === 2);
+  const inputs = launchedInputs(t);
+  const requests = holdRequests(t);
+  host.send('main');
+  await requests.first;
+  assert.deepEqual(inputs, []);
+  requests.pass();
+  requests.release();
+  const [, , , , prompt] = await host.until(() => host.queued[0]);
+  await host.hook('daemon', 'UserPromptSubmit', 'main', { prompt });
+  assert.equal(await host.report(), 'delivered');
+});
+
+test('a thread closed before Codex got its input leaves nothing queued', async (t) => {
+  const host = await codexHost(t);
+  const servers = [await host.serve('daemon'), await host.serve('daemon')];
+  await host.hook('daemon', 'SessionStart', 'main');
+  await host.until(() => host.online('main') === 2);
+  const inputs = launchedInputs(t);
+  const requests = holdRequests(t);
+  const thread = host.send('main', 'closed');
+  await requests.first;
+  thread.close();
+  // A tool call is answered after the notice before it.
+  for (const server of servers) await server.call('peers', {}, { threadId: 'main' });
+  requests.pass();
+  requests.release();
+  assert.equal(await host.report('closed'), 'unknown');
+  assert.deepEqual(inputs, []);
 });
 
 test('a Codex session that ended right after a confirmed input stays away', async (t) => {

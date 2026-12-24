@@ -373,7 +373,7 @@ test('Codex callers are identified only by the thread of the tool call', async (
 
 test('Codex delivery is confirmed only by the prompt hook of the recipient', async (t) => {
   const host = await codexHost(t);
-  await host.serve('daemon');
+  const server = await host.serve('daemon');
   for (const session of ['main', 'other']) await host.hook('daemon', 'SessionStart', session);
   await host.until(() => host.online('main') && host.online('other'));
   host.send('main');
@@ -383,6 +383,9 @@ test('Codex delivery is confirmed only by the prompt hook of the recipient', asy
   assert.ok(!args.includes('--resume'));
   await host.hook('daemon', 'UserPromptSubmit', 'other', { prompt: args[4] });
   await host.hook('daemon', 'UserPromptSubmit', 'main', { prompt: args[4] + ' ' });
+  await host.hook('daemon', 'SessionStart', 'main', { prompt: args[4] });
+  // A tool call is answered after whatever the hooks reported.
+  await server.call('peers', {}, { threadId: 'main' });
   assert.deepEqual(host.reports, [['prepare', 'm']]);
   await host.hook('daemon', 'UserPromptSubmit', 'main', { prompt: args[4], cwd: '/moved' });
   assert.equal(await host.report(), 'delivered');

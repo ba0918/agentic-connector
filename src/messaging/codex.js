@@ -103,7 +103,10 @@ export async function hook(event, { identity = daemon(process.ppid), attempts = 
   enter();
   const message = { identity, hook_event_name, session_id, cwd };
   // Only an injected input has to be recognised. Leave the user's own text here.
-  if (typeof prompt === 'string' && prompt.startsWith('Agentic message ')) message.prompt = prompt;
+  if (
+    hook_event_name === 'UserPromptSubmit' && typeof prompt === 'string' &&
+    prompt.startsWith('Agentic message ')
+  ) message.prompt = prompt;
   for (let attempt = 1;; attempt++) {
     const answers = await Promise.all(
       sockets(prefix(identity)).map((name) => request(name, message)),
@@ -228,8 +231,9 @@ export function serve({
     ended.delete(session);
     if (typeof cwd !== 'string' || !isAbsolute(cwd)) return {};
     // Report an acceptance before a new directory ends the participation.
-    if (screens.get(session)?.adapter.confirm(prompt)) setImmediate(() => join(session, cwd));
-    else join(session, cwd);
+    if (name === 'UserPromptSubmit' && screens.get(session)?.adapter.confirm(prompt)) {
+      setImmediate(() => join(session, cwd));
+    } else join(session, cwd);
     return {};
   }
   // Hooks only reach the servers alive at that time. Learn earlier sessions

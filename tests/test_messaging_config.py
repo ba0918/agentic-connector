@@ -367,6 +367,33 @@ trust_level = "trusted"
         self.assertEqual(self.config.read_text(), 'model = "m"\n\n[later] # new\nkey = 1\n')
         self.assertEqual(json.loads(self.hooks.read_text()), {"hooks": {"SessionStart": [mine]}})
 
+    def test_hooks_run_the_integration_only_where_node_and_the_script_are_available(self):
+        settings = self.root / "it's my settings"
+        self.env["XDG_CONFIG_HOME"] = str(settings)
+        self.run_cli("messaging", "enable", "codex")
+        script, = settings.rglob("codex/index.js")
+        commands = {hook["command"] for groups in json.loads(self.hooks.read_text())["hooks"].values()
+                    for group in groups for hook in group["hooks"]}
+        available, empty = self.root / "bin", self.root / "empty"
+        available.mkdir()
+        empty.mkdir()
+        node = available / "node"
+        node.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n/bin/cat\nexit 3\n')
+        node.chmod(0o700)
+
+        def run(path):
+            return [subprocess.run(["/bin/sh", "-c", command], env={"PATH": str(path)}, input="event\n",
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                    for command in commands]
+
+        for result in run(available):
+            self.assertEqual((result.returncode, result.stdout), (3, f"{script}\nhook\nevent\n"))
+        for result in run(empty):
+            self.assertEqual((result.returncode, result.stdout), (0, ""))
+        script.unlink()
+        for result in run(available):
+            self.assertEqual((result.returncode, result.stdout), (0, ""))
+
     def test_default_home_and_an_aliased_home_are_the_same_installation(self):
         (self.root / ".codex").symlink_to(self.home)
         del self.env["CODEX_HOME"]
@@ -379,6 +406,8 @@ trust_level = "trusted"
     def test_conflicts_change_no_file(self):
         script = "agentic-connector/messaging/codex/script"
         command = {"hooks": [{"type": "command", "command": f"node /old/{script} hook"}]}
+        plugin = self.root / ".config/agentic-connector/messaging/codex"
+        plain = {"hooks": [{"type": "command", "command": f"node '{plugin}/index.js' hook", "timeout": 10}]}
         cases = {
             "invalid settings": ("model = ", "{}"),
             "different server": ('[mcp_servers.agentic-message]\ncommand = "other"\n', "{}"),
@@ -387,6 +416,7 @@ trust_level = "trusted"
             "empty hooks": (self.SETTINGS, ""),
             "blank hooks": (self.SETTINGS, "\n"),
             "unexpected hooks": (self.SETTINGS, '{"hooks": {"SessionStart": {}}}'),
+            "hook without the checks": (self.SETTINGS, json.dumps({"hooks": {"SessionStart": [plain]}})),
             "different hook": (self.SETTINGS, json.dumps({"hooks": {"SessionStart": [command]}})),
             "hook for another event": (self.SETTINGS, json.dumps({"hooks": {"Stop": [command]}})),
         }

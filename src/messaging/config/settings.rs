@@ -155,11 +155,7 @@ fn cordis_patch(old: &str, entry: &Path, action: Action) -> Result<(String, bool
 fn agy_title(text: &mut String, entry: &Path, action: Action) -> Result<bool> {
     let mut data = unique(&parse(text, false)?).context("conflict")?;
     let settings = data.as_object_mut().context("conflict")?;
-    let path = entry
-        .to_str()
-        .context("invalid path")?
-        .replace('\'', "'\\''");
-    let title = json!({"type":"command","command":format!("node '{path}' title")});
+    let title = json!({"type":"command","command":format!("node {} title", quoted(entry)?)});
     let found = settings.get("title") == Some(&title);
     if let Some(install) = action.desired() {
         ensure!(
@@ -205,9 +201,13 @@ fn server(text: &mut String, item: Value, action: Action) -> Result<bool> {
 
     Ok(found)
 }
+/// `path` as one word of a shell command.
+fn quoted(path: &Path) -> Result<String> {
+    let path = path.to_str().context("invalid path")?;
+    Ok(format!("'{}'", path.replace('\'', "'\\''")))
+}
 fn hook_command(entry: &Path) -> Result<String> {
-    let path = entry.to_str().context("invalid path")?;
-    Ok(format!("node '{}' hook", path.replace('\'', "'\\''")))
+    Ok(format!("node {} hook", quoted(entry)?))
 }
 fn claude_hooks(text: &mut String, entry: &Path, action: Action) -> Result<bool> {
     parse(text, false)?;

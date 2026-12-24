@@ -1,4 +1,4 @@
-use super::{Action, BASE, ID, hook_command, parse, unique};
+use super::{Action, BASE, ID, hook_command, parse, quoted, unique};
 use crate::{Value, json, setup::codex};
 use anyhow::{Context, Result, ensure};
 use jsonc_parser::{
@@ -142,13 +142,24 @@ fn remove(text: &mut String, event: &str, hook: &Value, created: &Created) -> Re
     Ok(())
 }
 
+// A delegated Codex may run these hooks without `node` on its PATH or without
+// access to the integration, and shows every failing hook. `if` would not parse
+// in every login shell.
+fn quiet_hook_command(entry: &Path) -> Result<String> {
+    Ok(format!(
+        "command -v node >/dev/null 2>&1 && test -r {} || exit 0; {}",
+        quoted(entry)?,
+        hook_command(entry)?
+    ))
+}
+
 pub(super) fn hooks(
     old: Option<&str>,
     entry: &Path,
     action: Action,
     created: &mut Created,
 ) -> Result<(String, bool)> {
-    let command = hook_command(entry)?;
+    let command = quiet_hook_command(entry)?;
     // Codex cuts a longer SessionEnd timeout to 3 seconds and warns each time.
     let wanted = [
         ("SessionStart", 10),

@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync,
-  unlinkSync,
+  chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync,
+  renameSync, rmdirSync, unlinkSync,
 } from 'node:fs';
 import { connect, createServer } from 'node:net';
-import { basename, isAbsolute } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { Screen, service, tools } from './bridge.js';
@@ -70,16 +70,36 @@ export function daemon(pid, table = processes) {
   } catch {}
 }
 
-// Unix socket paths are short. Work inside the directory to name them relatively.
-// Whoever can write there can speak for a session.
-function enter() {
-  const root = fileURLToPath(new URL('./runtime', import.meta.url));
-  mkdirSync(root, { recursive: true, mode: 0o700 });
-  const found = lstatSync(root);
-  if (!found.isDirectory() || found.uid !== process.getuid() || found.mode & 0o077) {
-    throw new Error('unsafe runtime directory');
+// Codex can start hooks and MCP servers with different environments and in a
+// sandbox that keeps the integration read-only. They meet by trying the same
+// places in the same order, so take none of these from the environment.
+const BASES = [`/run/user/${process.geteuid()}`, '/tmp'];
+
+// Whoever can write in the directory can speak for a session. A sandbox can
+// also show a directory that looks writable but is not, so try it.
+function prepare(root) {
+  try {
+    mkdirSync(root, { mode: 0o700 });
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
   }
-  process.chdir(root);
+  const found = lstatSync(root);
+  if (!found.isDirectory() || found.uid !== process.geteuid() || found.mode & 0o077) {
+    throw new Error('unsafe socket directory');
+  }
+  rmdirSync(mkdtempSync(join(root, 'probe-')));
+}
+
+// Unix socket paths are short. Work inside the directory to name them relatively.
+function enter(bases) {
+  for (const base of bases) {
+    const root = join(base, `agentic-connector-codex-${process.geteuid()}`);
+    try {
+      prepare(root);
+      return process.chdir(root);
+    } catch {}
+  }
+  throw new Error('no usable socket directory');
 }
 const prefix = (identity) => digest(identity).slice(0, 32) + '-';
 const sockets = () => readdirSync('.').filter((name) => name.endsWith('.sock')).sort();
@@ -141,10 +161,14 @@ class View extends Screen {
   }
 }
 
-export async function hook(event, { identity = daemon(process.ppid), attempts = 30 } = {}) {
+export async function hook(event, {
+  identity = daemon(process.ppid),
+  attempts = 30,
+  bases = BASES,
+} = {}) {
   const { hook_event_name, session_id, cwd, prompt, agent_id } = event;
   if (!identity || agent_id || !EVENTS.includes(hook_event_name) || !session_id) return;
-  enter();
+  enter(bases);
   const message = { identity, hook_event_name, session_id, cwd };
   // Only an injected input has to be recognised, and its digest is enough for
   // that. No text leaves this process.
@@ -172,6 +196,7 @@ export function serve({
   output = process.stdout,
   env = process.env,
   timeout = QUEUE_TIMEOUT,
+  bases = BASES,
 } = {}) {
   // Every MCP server of a daemon joins every session of that daemon as one more
   // view, so a participation lasts until the last of these servers exits.
@@ -405,7 +430,7 @@ export function serve({
   const ready = new Promise((resolve) => {
     if (!identity) return resolve();
     try {
-      enter();
+      enter(bases);
     } catch {
       return resolve();
     }

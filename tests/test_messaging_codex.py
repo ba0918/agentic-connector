@@ -47,11 +47,19 @@ with open({str(self.queued)!r}, "w") as out:
 """)
         fake.chmod(0o700)
         node = str(Path(shutil.which("node")).parent)
-        self.codex_env = dict(self.env, PATH=f"{fake.parent}:{node}:{self.env['PATH']}")
+        # Only hooks get these two variables, see codex_daemon.py.
+        self.codex_env = dict(self.env, PATH=f"{fake.parent}:{node}:{self.env['PATH']}",
+                              XDG_RUNTIME_DIR=str(self.root / "elsewhere"), TMPDIR=str(self.work))
+        # One view of the machine's directories for all stand-ins, so that only
+        # their identities keep them apart.
+        runtime = self.root / "run"
+        runtime.mkdir(0o700)
+        self.runtime_dir = f"/run/user/{os.geteuid()}"
+        self.view = ["--bind", str(runtime), self.runtime_dir]
 
     def codex(self, *args):
         # Each stand-in gets the same PID, as isolated daemons do.
-        isolated = self.sandbox[:-1] + ["--unshare-pid", "--"]
+        isolated = self.sandbox[:-1] + self.view + ["--unshare-pid", "--"]
         proc = subprocess.Popen(isolated + ["bash", "-c", 'exec -a codex "$0" "$@"', sys.executable, *args],
                                 env=self.codex_env, cwd=self.work, stdin=-1, stdout=-1, text=True)
         self.addCleanup(proc.stdout.close)
@@ -147,6 +155,23 @@ with open({str(self.queued)!r}, "w") as out:
         first.process.stdin.close()
         self.wait_for_exit(first.process)
         self.assertEqual(self.sender.call("peers")["items"], [])
+
+    def test_sandboxes_with_a_read_only_home_and_private_directories_join_and_stay_apart(self):
+        home = ["--ro-bind", str(self.root), str(self.root)]
+        # A sandbox can show the first directory without letting anyone use it.
+        views = {"no runtime directory": ["--tmpfs", "/tmp", *home],
+                 "read-only runtime directory": ["--tmpfs", "/tmp", *home, "--ro-bind",
+                                                 str(self.work), self.runtime_dir],
+                 "runtime directory": [*home, "--perms", "0700", "--tmpfs", self.runtime_dir]}
+        opened = {}
+        for name, self.view in views.items():
+            codex = opened[name] = self.interactive()
+            codex(hook=self.event("SessionStart", name))
+            call = ["peers", {}, {"threadId": name}]
+            self.assertIn("items", codex(call=call), name)
+            for other in opened.keys() - {name}:
+                self.assertEqual(opened[other](call=call), {"error": "unknown_caller"})
+        self.assertEqual({peer["title"] for peer in self.sender.call("peers")["items"]}, set(views))
 
     def replace_relay(self):
         """Put a relay of the previous release where the current one was."""

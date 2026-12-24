@@ -391,6 +391,27 @@ test('Codex delivery is confirmed only by the prompt hook of the recipient', asy
   assert.equal(await host.report(), 'delivered');
 });
 
+test('a Codex session that ended right after a confirmed input stays away', async (t) => {
+  const host = await codexHost(t);
+  const server = await host.serve('daemon');
+  await host.hook('daemon', 'SessionStart', 'main');
+  await host.until(() => host.online('main'));
+  host.send('main');
+  const [, , , , prompt] = await host.until(() => host.queued[0]);
+  // Hold deferred work so that the session ends in between.
+  const deferred = [];
+  const held = t.mock.method(globalThis, 'setImmediate', (fn) => void deferred.push(fn));
+  await host.hook('daemon', 'UserPromptSubmit', 'main', { prompt, cwd: '/moved' });
+  assert.equal(await host.report(), 'delivered');
+  await host.hook('daemon', 'SessionEnd', 'main');
+  held.mock.restore();
+  for (const run of deferred) run();
+  assert.deepEqual(await server.call('peers', {}, { threadId: 'main' }), { error: 'unknown_caller' });
+  await host.until(() => !host.peers.size);
+  await host.hook('daemon', 'SessionStart', 'main');
+  await host.until(() => host.online('main'));
+});
+
 test('Codex reports a refused or impossible launch as undelivered', async (t) => {
   const host = await codexHost(t);
   host.exit = 1;

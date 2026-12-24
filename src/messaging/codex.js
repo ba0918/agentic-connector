@@ -128,6 +128,8 @@ export function serve({
   // view, so a participation lasts until the last of these servers exits.
   const screens = new Map();
   const ended = new Set();
+  // Sessions reported by a hook that this server has yet to join.
+  const wanted = new Map();
   let own;
   let retry;
   let stopped = false;
@@ -164,6 +166,7 @@ export function serve({
     return false;
   }
   function join(session, cwd) {
+    wanted.delete(session);
     const old = screens.get(session);
     if (stopped || old?.view.cwd === cwd) return;
     old?.close();
@@ -225,15 +228,19 @@ export function serve({
     if (typeof session !== 'string' || !session || !EVENTS.includes(name)) return {};
     if (name === 'SessionEnd') {
       ended.add(session);
+      wanted.delete(session);
       screens.get(session)?.close();
       return {};
     }
     ended.delete(session);
     if (typeof cwd !== 'string' || !isAbsolute(cwd)) return {};
+    wanted.set(session, cwd);
+    // A later event for the session may arrive first and settle this one.
+    const admit = () => wanted.has(session) && join(session, wanted.get(session));
     // Report an acceptance before a new directory ends the participation.
     if (name === 'UserPromptSubmit' && screens.get(session)?.adapter.confirm(prompt)) {
-      setImmediate(() => join(session, cwd));
-    } else join(session, cwd);
+      setImmediate(admit);
+    } else admit();
     return {};
   }
   // Hooks only reach the servers alive at that time. Learn earlier sessions

@@ -6,7 +6,7 @@ import {
   chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { createServer } from 'node:net';
+import { createServer, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -439,6 +439,35 @@ test('Codex delivery is confirmed only by the prompt hook of the recipient', asy
   await server.call('peers', {}, { threadId: 'main' });
   assert.deepEqual(host.reports, [['prepare', 'm']]);
   await host.hook('daemon', 'UserPromptSubmit', 'main', { prompt: args[4], cwd: '/moved' });
+  assert.equal(await host.report(), 'delivered');
+});
+
+// Codex starts the hook as its own process, so its requests are what leaves it.
+function sentWhile(t, run) {
+  const sent = [], { end } = Socket.prototype;
+  const mock = t.mock.method(Socket.prototype, 'end', function (data, ...args) {
+    sent.push(String(data));
+    return end.call(this, data, ...args);
+  });
+  return run().then(() => {
+    mock.mock.restore();
+    return sent;
+  });
+}
+
+test('the Codex hook gives no prompt text to the MCP servers', async (t) => {
+  const host = await codexHost(t);
+  for (let i = 0; i < 2; i++) await host.serve('daemon');
+  await host.hook('daemon', 'SessionStart', 'main');
+  await host.until(() => host.online('main') === 2);
+  host.send('main', 'm', 'private text');
+  const [, , , , received] = await host.until(() => host.queued[0]);
+  assert.ok(received.includes('private text'));
+  for (const prompt of ['Agentic message with private text', 'private text', received]) {
+    const sent = await sentWhile(t, () => host.hook('daemon', 'UserPromptSubmit', 'main', { prompt }));
+    assert.ok(sent.length);
+    assert.ok(!sent.some((data) => data.includes('private text')));
+  }
   assert.equal(await host.report(), 'delivered');
 });
 

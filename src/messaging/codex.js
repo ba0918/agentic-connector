@@ -113,11 +113,12 @@ export async function hook(event, { identity = daemon(process.ppid), attempts = 
   if (!identity || agent_id || !EVENTS.includes(hook_event_name) || !session_id) return;
   enter();
   const message = { identity, hook_event_name, session_id, cwd };
-  // Only an injected input has to be recognised. Leave the user's own text here.
+  // Only an injected input has to be recognised, and its digest is enough for
+  // that. No text leaves this process.
   if (
     hook_event_name === 'UserPromptSubmit' && typeof prompt === 'string' &&
     prompt.startsWith('Agentic message ')
-  ) message.prompt = prompt;
+  ) message.accepted = digest(prompt);
   for (let attempt = 1;; attempt++) {
     const answers = await Promise.all(
       siblings(identity).map((name) => request(name, message)),
@@ -195,8 +196,7 @@ export function serve({
       input.resolve?.('unknown');
     }
   }
-  function confirm(session, prompt) {
-    const key = digest(prompt);
+  function confirm(session, key) {
     const input = inputs.get(key);
     const screen = screens.get(session);
     if (input?.session !== session || !screen) return false;
@@ -255,7 +255,7 @@ export function serve({
     screens.set(session, screen);
   }
   async function handle(message) {
-    const { identity: from, hook_event_name: name, session_id: session, cwd, prompt } = message;
+    const { identity: from, hook_event_name: name, session_id: session, cwd, accepted } = message;
     if (from !== identity) return {};
     if (message.sync) {
       return {
@@ -283,7 +283,7 @@ export function serve({
     // A later event for the session may arrive first and settle this one.
     const admit = () => wanted.has(session) && join(session, wanted.get(session));
     // Report an acceptance before a new directory ends the participation.
-    if (name === 'UserPromptSubmit' && typeof prompt === 'string' && confirm(session, prompt)) {
+    if (name === 'UserPromptSubmit' && confirm(session, accepted)) {
       setImmediate(admit);
     } else if (screens.has(session)) admit();
     else await sync();

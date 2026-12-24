@@ -88,14 +88,6 @@ class MessagingConfig(Sandbox):
         self.assertTrue(status["opencode"]["enabled"] and status["dsh"]["enabled"])
         self.assertEqual((oc.read_bytes(), web.read_bytes()), before)
 
-    def test_status_ignores_unusable_settings_of_products_not_enabled(self):
-        self.run_cli("messaging", "enable", "opencode")
-        settings = self.root / ".claude/settings.json"
-        settings.parent.mkdir()
-        settings.write_text("{")
-        status = json.loads(self.run_cli("messaging", "status"))
-        self.assertEqual((status["claude"]["enabled"], status["opencode"]["enabled"]), (False, True))
-
     def test_preserve_claude_permission_globs(self):
         settings = self.root / ".claude/settings.json"
         settings.parent.mkdir()

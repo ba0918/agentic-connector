@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  chmodSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, unlinkSync,
+  chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync,
+  unlinkSync,
 } from 'node:fs';
 import { connect, createServer } from 'node:net';
 import { basename, isAbsolute } from 'node:path';
@@ -65,15 +66,20 @@ export function daemon(pid, table = processes) {
 }
 
 // Unix socket paths are short. Work inside the directory to name them relatively.
+// Whoever can write there can speak for a session.
 function enter() {
-  const root = fileURLToPath(new URL('./runtime/', import.meta.url));
+  const root = fileURLToPath(new URL('./runtime', import.meta.url));
   mkdirSync(root, { recursive: true, mode: 0o700 });
+  const found = lstatSync(root);
+  if (!found.isDirectory() || found.uid !== process.getuid() || found.mode & 0o077) {
+    throw new Error('unsafe runtime directory');
+  }
   process.chdir(root);
 }
 const prefix = (identity) =>
   createHash('sha256').update(identity).digest('hex').slice(0, 32) + '-';
-const sockets = (start = '') =>
-  readdirSync('.').filter((name) => name.startsWith(start) && name.endsWith('.sock')).sort();
+const sockets = () => readdirSync('.').filter((name) => name.endsWith('.sock')).sort();
+const siblings = (identity) => sockets().filter((name) => name.startsWith(prefix(identity)));
 
 // Resolves to the answer, or undefined when no server listens on the socket.
 function request(name, message) {
@@ -109,7 +115,7 @@ export async function hook(event, { identity = daemon(process.ppid), attempts = 
   ) message.prompt = prompt;
   for (let attempt = 1;; attempt++) {
     const answers = await Promise.all(
-      sockets(prefix(identity)).map((name) => request(name, message)),
+      siblings(identity).map((name) => request(name, message)),
     );
     // Reopening a session can start its hook and its MCP server together.
     if (answers.some(Boolean) || hook_event_name !== 'SessionStart' || attempt >= attempts) return;
@@ -159,7 +165,7 @@ export function serve({
   }
   // All servers of the daemon receive a notice. The first live one announces it.
   async function announcer() {
-    for (const name of sockets(prefix(identity))) {
+    for (const name of siblings(identity)) {
       if (name === own) return true;
       if (await request(name, {})) return false;
     }
@@ -248,7 +254,7 @@ export function serve({
   // revive a participation and would replace it.
   async function sync() {
     let pending = false;
-    await Promise.all(sockets().filter((name) => name !== own).map(async (name) => {
+    await Promise.all(siblings(identity).filter((name) => name !== own).map(async (name) => {
       const answer = await request(name, { identity, sync: true });
       for (const { session, cwd, joined } of answer?.sessions ?? []) {
         if (ended.has(session) || screens.has(session)) continue;
@@ -272,13 +278,19 @@ export function serve({
   });
   const ready = new Promise((resolve) => {
     if (!identity) return resolve();
-    enter();
+    try {
+      enter();
+    } catch {
+      return resolve();
+    }
     const name = prefix(identity) + randomUUID();
     server.on('error', resolve);
     server.listen(name, () => {
       // Publish the socket only once it accepts connections.
       chmodSync(name, 0o600);
       renameSync(name, own = name + '.sock');
+      // Only asking a socket removes it when its server is gone.
+      for (const other of sockets()) if (!other.startsWith(prefix(identity))) request(other, {});
       sync().then(resolve, resolve);
     });
   });

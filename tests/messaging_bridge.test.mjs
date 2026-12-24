@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Screen } from '../src/messaging/bridge.js';
 import { apply } from '../src/messaging/dsh.js';
-import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -304,6 +307,35 @@ test('Codex ignores hooks from another daemon and from outside a daemon', async 
   await host.hook(mine, 'SessionStart', 'mine');
   await host.until(() => host.peer('mine'));
   assert.deepEqual([...host.peers.keys()], ['mine']);
+});
+
+test('Codex learns sessions only from servers of the same daemon', async (t) => {
+  const host = await codexHost(t);
+  const runtime = join(host.dir, 'runtime');
+  mkdirSync(runtime, { mode: 0o700 });
+  const stranger = createServer({ allowHalfOpen: true }, (client) => {
+    client.resume().on('end', () => client.end(JSON.stringify({
+      sessions: [{ session: 'foreign', cwd: '/work', joined: true }],
+    })));
+  });
+  await new Promise((resolve) => stranger.listen(join(runtime, 'stranger.sock'), resolve));
+  t.after(() => stranger.close());
+  const server = await host.serve('daemon');
+  assert.deepEqual(await server.call('peers', {}, { threadId: 'foreign' }), { error: 'unknown_caller' });
+});
+
+test('Codex uses no runtime directory that others could have prepared', async (t) => {
+  const host = await codexHost(t);
+  const runtime = join(host.dir, 'runtime'), elsewhere = join(host.dir, 'elsewhere');
+  mkdirSync(elsewhere, { mode: 0o700 });
+  symlinkSync(elsewhere, runtime);
+  await host.serve('linked');
+  assert.deepEqual(readdirSync(elsewhere), []);
+  rmSync(runtime);
+  mkdirSync(runtime);
+  chmodSync(runtime, 0o770);
+  await host.serve('shared');
+  assert.deepEqual(readdirSync(runtime), []);
 });
 
 function holdRetries(t, host) {

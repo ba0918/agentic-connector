@@ -400,6 +400,8 @@ test('Codex does not take part without a private directory of its own', async (t
   const cases = {
     'shared with the group': mode(0o770),
     'visible to others': mode(0o701),
+    'not listable': mode(0o300),
+    'not writable': mode(0o500),
     linked() {
       rmSync(own, { recursive: true });
       symlinkSync(elsewhere, own);

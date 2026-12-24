@@ -190,7 +190,7 @@ with open({str(self.queued)!r}, "w") as out:
         own, = self.tmp.iterdir()
         log = self.root / "stderr"
         with log.open("w") as self.stderr:
-            for mode, mount in ((0o770, "--bind"), (0o700, "--ro-bind"), (None, "--ro-bind")):
+            for mode, mount in ((0o300, "--bind"), (0o500, "--bind"), (0o700, "--ro-bind"), (None, "--ro-bind")):
                 with self.subTest(mode=mode, mount=mount):
                     if mode is None:
                         own.rmdir()

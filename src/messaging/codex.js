@@ -85,7 +85,7 @@ function enter(base) {
     if (error.code !== 'EEXIST') throw error;
   }
   const found = lstatSync(root);
-  if (!found.isDirectory() || found.uid !== process.geteuid() || found.mode & 0o077) {
+  if (!found.isDirectory() || found.uid !== process.geteuid() || (found.mode & 0o777) !== 0o700) {
     throw new Error('unsafe socket directory');
   }
   process.chdir(root);

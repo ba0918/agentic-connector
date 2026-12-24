@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-25
+
 ### Added
 
 - Interactive Codex CLI sessions can exchange proposals with other open conversations through `agentic-connector messaging enable codex`. Trust the added hooks once in Codex's `/hooks`; a new session joins at its first prompt, and a resumed one when Codex reports its start. `codex exec`, delegated Codex and the VS Code extension do not join. After updating from an earlier release, close every open conversation that uses messaging before reopening any: until the previous message relay has ended, Codex cannot join and its message tools return `relay_outdated`.
@@ -74,7 +76,8 @@
 - Find consultations by working directory and resume the original session when the agent supports it. The connector keeps recovery metadata without storing prompts or answers. Unconfirmed stops remain `unknown` until you decide how to proceed.
 - Check shared usage limits for Codex, Antigravity CLI, OpenCode Go, and Claude Code from MCP or the command line.
 
-[Unreleased]: https://github.com/ba0918/agentic-connector/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/ba0918/agentic-connector/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/ba0918/agentic-connector/releases/tag/v0.5.0
 [0.4.0]: https://github.com/ba0918/agentic-connector/releases/tag/v0.4.0
 [0.3.0]: https://github.com/ba0918/agentic-connector/releases/tag/v0.3.0
 [0.2.1]: https://github.com/ba0918/agentic-connector/releases/tag/v0.2.1

@@ -7,7 +7,7 @@ import {
   chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { createServer, Socket } from 'node:net';
+import { createServer, Server, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -514,17 +514,20 @@ test('Codex delivery is confirmed only by the prompt hook of the recipient', asy
   assert.equal(await host.report(), 'delivered');
 });
 
-// Codex starts the hook as its own process, so its requests are what leaves it.
-function sentWhile(t, run) {
-  const sent = [], { end } = Socket.prototype;
-  const mock = t.mock.method(Socket.prototype, 'end', function (data, ...args) {
-    sent.push(String(data));
-    return end.call(this, data, ...args);
+// What each connection made meanwhile gave to a server, however it was sent.
+async function receivedWhile(t, run) {
+  const received = [], { emit } = Server.prototype;
+  const mock = t.mock.method(Server.prototype, 'emit', function (event, socket) {
+    const handled = emit.apply(this, arguments);
+    if (event === 'connection') {
+      const i = received.push('') - 1;
+      socket.on('data', (chunk) => received[i] += chunk);
+    }
+    return handled;
   });
-  return run().then(() => {
-    mock.mock.restore();
-    return sent;
-  });
+  await run();
+  mock.mock.restore();
+  return received;
 }
 
 test('the Codex hook gives no prompt text to the MCP servers', async (t) => {
@@ -536,9 +539,10 @@ test('the Codex hook gives no prompt text to the MCP servers', async (t) => {
   const [, , , , received] = await host.until(() => host.queued[0]);
   assert.ok(received.includes('private text'));
   for (const prompt of ['Agentic message with private text', 'private text', received]) {
-    const sent = await sentWhile(t, () => host.hook('daemon', 'UserPromptSubmit', 'main', { prompt }));
-    assert.ok(sent.length);
-    assert.ok(!sent.some((data) => data.includes('private text')));
+    const requests = await receivedWhile(t, () =>
+      host.hook('daemon', 'UserPromptSubmit', 'main', { prompt }));
+    assert.ok(requests.some((data) => data.includes('UserPromptSubmit')));
+    assert.ok(!requests.some((data) => data.includes('private text')));
   }
   assert.equal(await host.report(), 'delivered');
 });

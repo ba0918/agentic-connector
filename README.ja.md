@@ -46,10 +46,11 @@ Codex に委譲するには、ACP アダプタの `codex-acp`（`@agentclientpro
 
 ## 開いている別のメインに相談する
 
-[メイン間通信](docs/spec/messaging.md)では、同じPC・同じOSユーザーで開いている会話同士で提案を送受信できる。`messaging` コマンドを含むビルドを使う。`setup` だけでは参加しない。使う製品ごとに連携を有効にし、通常どおり再起動する。Claude Code では `PATH` に `node` が必要になる。
+[メイン間通信](docs/spec/messaging.md)では、同じPC・同じOSユーザーで開いている会話同士で提案を送受信できる。`messaging` コマンドを含むビルドを使う。`setup` だけでは参加しない。使う製品ごとに連携を有効にし、通常どおり再起動する。Claude Code では `PATH` に `node`、Codex では `node` と `codex` が必要になる。
 
 ```bash
 agentic-connector messaging enable claude    # Claude Code 対話 CLI
+agentic-connector messaging enable codex     # Codex 対話 CLI
 agentic-connector messaging enable opencode  # OpenCode V2 TUI
 agentic-connector messaging enable dsh       # DeepSeek Harness Web
 agentic-connector messaging enable agy       # Antigravity 対話 CLI
@@ -58,9 +59,16 @@ agentic-connector messaging status
 
 agy（1.5.30 で確認）は `PATH` に `node` を用意し、参加する会話で一度だけメインに `node "${XDG_CONFIG_HOME:-$HOME/.config}/agentic-connector/messaging/agy/index.js" join` の実行を頼む。会話を切り替えると元の会話は退出する。切り替えの検出には端末の `title` コマンドを使い、既存の設定があれば競合として扱う。`statusLine` とは併用できる。`agentapi send-message` の実行中は本文がプロセスの引数に含まれる。
 
+Codex（0.180.0 で確認）はターミナルで開いた対話セッションだけが参加する。`codex exec`、委譲先の Codex、VS Code 拡張は参加しない。
+
+- 有効化した後、Codex の `/hooks` で追加された hooks を一度信頼するまで参加しない。同じ hook を消して書き直しても信頼は残る。
+- 新しいセッションは、最初の発言をするまで宛先に出ない。画面を閉じた後は、約60秒間宛先に残ることがある。
+- 受信した内容は `codex queue` で投入する。投入した入力は取り消せない。実行中は本文がプロセスの引数に含まれる。
+- `codex` をラッパー経由で起動している場合は、`codex queue` にラッパーが余分な引数を付けないようにする。
+
 `status` は製品別の設定状態と参加数を表示する。後述のスキル導入コマンドで [agentic-message](.agents/skills/agentic-message/SKILL.md) を導入し、「設計の会話にこの提案を送って」と頼む。メインは `peers` で開いている会話を探し、同名の候補があれば本人に選択を求める。返信は元の会話に届く。相手からの連絡は本人の編集許可にはならない。
 
-一時切断からの復帰後や質問・回答が合計8件に達したときは、どちらかのメインに続行を指示する。製品の全参加を終了して連携を外すには `agentic-connector messaging disable opencode` を使う。製品名は `claude`、`dsh`、`agy` に置き換えられる。
+一時切断からの復帰後や質問・回答が合計8件に達したときは、どちらかのメインに続行を指示する。製品の全参加を終了して連携を外すには `agentic-connector messaging disable opencode` を使う。製品名は `claude`、`codex`、`dsh`、`agy` に置き換えられる。
 
 **閲覧記録の共有範囲**：容量制限のある閲覧記録に、両方の作業場所から参照できるスレッドを1件保存する。同じOSユーザーと保存先を使う別のMCP接続からも読める。どちらかで削除すると両方から消える。
 

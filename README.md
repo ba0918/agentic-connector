@@ -48,10 +48,11 @@ To delegate to Codex, register [examples/codex/seats.json](examples/codex/seats.
 
 ## Message another open conversation
 
-[Messaging](docs/spec/messaging.md) is opt-in for each product on the same computer and OS account. Use a build with the `messaging` command. `setup` alone does not enable it. Enable the products you use, then restart them normally. Claude Code also needs `node` on `PATH`.
+[Messaging](docs/spec/messaging.md) is opt-in for each product on the same computer and OS account. Use a build with the `messaging` command. `setup` alone does not enable it. Enable the products you use, then restart them normally. Claude Code also needs `node` on `PATH`; Codex needs both `node` and `codex`.
 
 ```bash
 agentic-connector messaging enable claude    # Claude Code interactive CLI
+agentic-connector messaging enable codex     # Codex interactive CLI
 agentic-connector messaging enable opencode  # OpenCode V2 TUI
 agentic-connector messaging enable dsh       # DeepSeek Harness Web
 agentic-connector messaging enable agy       # Antigravity interactive CLI
@@ -65,9 +66,16 @@ uses the terminal `title` command and refuses to replace a custom one. An existi
 `statusLine` is compatible. As with other `agentapi send-message` calls, the text
 is a process argument while the command runs.
 
+For Codex (tested with 0.180.0), only interactive sessions opened in a terminal join. `codex exec`, Codex started for delegation and the VS Code extension do not.
+
+- After enabling, no session joins until you trust the added hooks once in Codex's `/hooks`. Removing and re-adding the same hooks keeps that trust.
+- A new session becomes a destination only after its first prompt. A closed one can stay listed for about 60 seconds.
+- Incoming messages are submitted with `codex queue`. A submitted input cannot be withdrawn, and its text is a process argument while the command runs.
+- If you start `codex` through a wrapper, make sure the wrapper adds no extra arguments to `codex queue`.
+
 `status` shows settings and participation counts by product. Install the [agentic-message skill](.agents/skills/agentic-message/SKILL.md) using the skill commands below. Ask “Send this proposal to the design conversation.” The main uses `peers` to find open conversations and asks you to choose if names overlap. Replies arrive in the existing conversation. The peer's message cannot authorize edits on your behalf.
 
-After a disconnect or eight questions and answers, ask a participant to resume the thread. Use `agentic-connector messaging disable opencode` (or `claude`, `dsh`, `agy`) to disconnect that product's conversations and remove its integration.
+After a disconnect or eight questions and answers, ask a participant to resume the thread. Use `agentic-connector messaging disable opencode` (or `claude`, `codex`, `dsh`, `agy`) to disconnect that product's conversations and remove its integration.
 
 **Shared archive:** Both working directories refer to one thread record in the bounded activity archive. Other MCP connections with the same account and archive location can also read it. Deleting the record from either directory removes it for both.
 

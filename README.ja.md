@@ -11,7 +11,7 @@
 x86-64 の Linux または WSL では [mise](https://mise.jdx.dev/) でリリース版をインストールできる。
 
 ```bash
-mise use -g github:ba0918/agentic-connector@0.3.0
+mise use -g github:ba0918/agentic-connector@0.4.0
 mise x -- agentic-connector --version
 ```
 

@@ -11,7 +11,7 @@ Connect your main agent to multiple local ACP agents through MCP. Send jobs in p
 On x86-64 Linux or WSL, install the release with [mise](https://mise.jdx.dev/).
 
 ```bash
-mise use -g github:ba0918/agentic-connector@0.3.0
+mise use -g github:ba0918/agentic-connector@0.4.0
 mise x -- agentic-connector --version
 ```
 

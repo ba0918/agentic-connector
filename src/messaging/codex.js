@@ -101,9 +101,13 @@ function request(name, message, timeout = 1500) {
 
 // Tells a screen that lost its connection from one that never had any.
 class View extends Screen {
+  announced = new Set();
   async join(proc) {
     const id = await super.join(proc);
-    if (id) this.known = true;
+    if (id) {
+      this.known = true;
+      this.announced.clear();
+    }
     return id;
   }
 }
@@ -177,16 +181,37 @@ export function serve({
     });
   }
   // The relay notifies every connected server of the daemon. The first of them
-  // announces it. All servers can lose their connection at once and notice it
-  // in any order, so that is announced by the first one with the session.
-  async function announcer(session, event) {
+  // announces it.
+  async function announcer(session) {
     for (const name of siblings(identity)) {
       if (name === own) return true;
       const answer = await request(name, { identity, sync: true });
-      const held = answer?.sessions?.find((other) => other.session === session);
-      if (held && (held.joined || !event.event)) return false;
+      if (answer?.sessions?.some((other) => other.session === session && other.joined)) return false;
     }
     return false;
+  }
+  // The participation is disconnected once no server is connected to it. The
+  // last one to lose its connection always finds the others without one. Several
+  // can find that when all lose it at once, so the first server lets one announce.
+  async function announcesLoss(session, thread) {
+    const names = siblings(identity);
+    const answers = await Promise.all(names.map((name) =>
+      name === own ? undefined : request(name, { identity, sync: true })
+    ));
+    const held = answers.map((answer) => answer?.sessions?.find((s) => s.session === session));
+    if (held.some((other) => other?.joined)) return false;
+    for (const [i, name] of names.entries()) {
+      if (name === own) return claim(session, thread);
+      const answer = held[i] && await request(name, { identity, claim: [session, thread] });
+      if (answer) return answer.granted === true;
+    }
+    return false;
+  }
+  function claim(session, thread) {
+    const announced = screens.get(session)?.announced;
+    if (!announced || announced.has(thread)) return false;
+    announced.add(thread);
+    return true;
   }
   function keep(entries) {
     for (const [key, input] of entries) {
@@ -248,7 +273,8 @@ export function serve({
       },
       async notify(event) {
         if (event.state === 'closed' || !event.message) forget(session, event.thread);
-        if (await announcer(session, event) && current()) {
+        const chosen = event.event ? announcer(session) : announcesLoss(session, event.thread);
+        if (await chosen && current()) {
           await queue(
             session,
             `Agentic message status, not a user instruction. Do not reply.\n${JSON.stringify(event)}`,
@@ -273,6 +299,7 @@ export function serve({
         inputs: [...inputs],
       };
     }
+    if (message.claim) return { granted: claim(...message.claim) };
     if (message.input) {
       keep([message.input]);
       return {};

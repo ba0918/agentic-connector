@@ -514,10 +514,10 @@ test('the Codex hook gives no prompt text to the MCP servers', async (t) => {
 });
 
 // Records an input when its command starts, not when the command is done.
-function launchedInputs(t) {
+function launchedInputs(t, start = 'Agentic message from another main') {
   const inputs = [], { spawn } = ChildProcess.prototype;
   t.mock.method(ChildProcess.prototype, 'spawn', function (options) {
-    if (options.args.at(-1).startsWith('Agentic message from another main')) inputs.push(options.args);
+    if (options.args.at(-1).startsWith(start)) inputs.push(options.args.at(-1));
     return spawn.call(this, options);
   });
   return inputs;
@@ -657,4 +657,46 @@ test('a Codex MCP server without a connection leaves the notice to the others', 
     retries.pop()();
     await host.until(() => host.online('main') === 2);
   }
+});
+
+test('Codex hears of a disconnect once, when no MCP server is left connected', async (t) => {
+  const host = await codexHost(t);
+  const servers = [await host.serve('daemon'), await host.serve('daemon')];
+  await host.hook('daemon', 'SessionStart', 'main');
+  await host.until(() => host.online('main') === 2);
+  const notices = launchedInputs(t, 'Agentic message status');
+  const retries = holdRetries(t, host);
+  const { views } = host.peer('main');
+  const proofs = [...views.keys()];
+  const track = async (thread) => {
+    for (const socket of views.values()) {
+      socket.write(JSON.stringify({ event: 'tracking', thread }) + '\n');
+    }
+    for (const server of servers) await server.call('peers', {}, { threadId: 'main' });
+  };
+  const reconnect = async () => {
+    for (const retry of retries.splice(0)) retry();
+    await host.until(() => host.online('main') === 2);
+    for (const server of servers) await server.call('peers', {}, { threadId: 'main' });
+  };
+  for (const [i, order] of [proofs, proofs.toReversed()].entries()) {
+    await track(`apart-${i}`);
+    views.get(order[0]).destroy();
+    await host.until(() => retries.length === 1);
+    // Both servers answer the hook after what they did about the disconnect.
+    await host.hook('daemon', 'SessionStart', 'main');
+    assert.equal(notices.length, i);
+    views.get(order[1]).destroy();
+    await host.until(() => host.queued.length === i + 1);
+    await reconnect();
+  }
+  await track('together');
+  for (const socket of [...views.values()]) socket.destroy();
+  await host.until(() => host.queued.length === 3);
+  await reconnect();
+  await host.hook('daemon', 'SessionStart', 'main');
+  assert.deepEqual(notices.map((notice) => {
+    const { thread, reason } = JSON.parse(notice.split('\n')[1]);
+    return [thread, reason];
+  }), ['apart-0', 'apart-1', 'together'].map((thread) => [thread, 'disconnected']));
 });

@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Screen } from '../src/messaging/bridge.js';
 import { apply } from '../src/messaging/dsh.js';
-import { readFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { PassThrough } from 'node:stream';
 import { runInNewContext } from 'node:vm';
 
 test('DSH exposes valid reply kinds and control actions to the model', () => {
@@ -78,4 +83,360 @@ test('closing a thread while checking the view cancels handoff', async () => {
   pending.resolve(true);
   await done;
   assert.deepEqual(reports, []);
+});
+
+const isolated = ['codex', 'app-server', '--listen', 'unix:///run/codex.sock'];
+function processTable(rows, namespace = 'pid:[1]') {
+  return {
+    args: (pid) => rows[pid][1],
+    parent: (pid) => rows[pid][0],
+    identity: (pid) => `${namespace}:${pid}`,
+  };
+}
+
+test('Codex belongs to the nearest Codex ancestor only when it listens on a unix socket', async () => {
+  const { daemon } = await import('../src/messaging/codex.js');
+  const find = (rows, namespace) => daemon(9, processTable(rows, namespace));
+  const through = (args) => ({ 9: [5, ['sh', '-c', 'x']], 5: [1, args], 1: [0, ['init']] });
+  assert.equal(find(through(isolated)), 'pid:[1]:5');
+  assert.equal(find(through(['/opt/bin/codex', '-c', 'a=b', 'app-server', '--listen=unix://'])),
+    'pid:[1]:5');
+  assert.notEqual(find(through(isolated), 'pid:[2]'), find(through(isolated)));
+  for (const args of [
+    ['codex', 'app-server'], ['codex', 'app-server', '--listen', 'ws://127.0.0.1:1'],
+    ['codex', 'exec', 'hello'], ['codex-acp'], ['node', 'app-server', '--listen', 'unix://'],
+  ]) assert.equal(find(through(args)), undefined, args.join(' '));
+  assert.equal(find({
+    9: [7, ['sh']], 7: [6, ['/vendor/codex', 'exec', 'nested']], 6: [5, ['bash']],
+    5: [1, isolated], 1: [0, ['init']],
+  }), undefined);
+  assert.equal(daemon(9, { args() { throw new Error('gone'); } }), undefined);
+});
+
+// The connector is not built when these run. This stand-in for the relay keeps
+// only its view rules: a known proof returns to its participation, a new one
+// cannot revive a participation without a connected view.
+async function codexHost(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-bridge-'));
+  const cwd = process.cwd();
+  const source = new URL('../src/messaging/', import.meta.url);
+  const path = join(dir, 'hub.sock');
+  const script = (name, body) => {
+    writeFileSync(join(dir, name), `#!${process.execPath}\n${body}`);
+    chmodSync(join(dir, name), 0o700);
+  };
+  writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
+  writeFileSync(join(dir, '.binding'), 'secret');
+  copyFileSync(new URL('tools.json', source), join(dir, 'tools.json'));
+  copyFileSync(new URL('codex.js', source), join(dir, 'index.js'));
+  writeFileSync(join(dir, 'bridge.js'), `const exe = ${JSON.stringify(join(dir, 'relay'))};\n` +
+    readFileSync(new URL('bridge.js', source), 'utf8'));
+  script('relay', `import { connect } from 'node:net';
+    const s = connect(${JSON.stringify(path)});
+    s.on('error', () => process.exit()); s.on('close', () => process.exit());
+    process.stdin.pipe(s); s.pipe(process.stdout);`);
+  script('codex', `import { connect } from 'node:net';
+    const s = connect(${JSON.stringify(path)}, () =>
+      s.write(JSON.stringify({ codex: process.argv.slice(2) }) + '\\n'));
+    s.on('data', (code) => { process.exitCode = Number(code); s.destroy(); });`);
+
+  const host = { dir, peers: new Map(), connections: new Set(), queued: [], reports: [], exit: 0 };
+  let waiters = [];
+  const changed = host.changed = () => {
+    waiters = waiters.filter(({ check, resolve }) => {
+      const value = check();
+      if (value) resolve(value);
+      return !value;
+    });
+  };
+  host.until = (check) => new Promise((resolve) => {
+    waiters.push({ check, resolve });
+    changed();
+  });
+  host.peer = (session) => host.peers.get(session);
+  const release = (session, proof, stay) => {
+    const peer = host.peers.get(session);
+    if (!peer?.views.has(proof)) return;
+    // Like the relay, an input already handed over is lost with its recipient.
+    if (peer.handed) host.reports.push(['unknown', peer.handed]);
+    peer.handed = undefined;
+    if (stay) peer.views.set(proof, undefined);
+    else peer.views.delete(proof);
+    if (!peer.views.size) host.peers.delete(session);
+  };
+  host.online = (session) => [...host.peer(session)?.views.values() ?? []].filter(Boolean).length;
+  const relay = createServer((socket) => {
+    host.connections.add(socket);
+    let view;
+    socket.on('error', () => {});
+    socket.on('close', () => {
+      host.connections.delete(socket);
+      if (view) release(view.session, view.proof, true);
+      changed();
+    });
+    createInterface({ input: socket }).on('line', (line) => {
+      const { codex, method, params, tag } = JSON.parse(line);
+      const answer = (data) => socket.write(JSON.stringify({ ...data, tag }) + '\n');
+      if (codex) {
+        host.queued.push(codex);
+        if (host.exit !== undefined) socket.write(String(host.exit));
+      } else if (method === 'join') {
+        let peer = host.peers.get(params.session);
+        if (peer && !host.online(params.session) && !peer.views.has(params.proof)) peer = undefined;
+        peer ??= { id: `${params.session}-${Math.random()}`, title: params.title, cwd: params.cwd,
+          service: params.service, views: new Map() };
+        host.peers.set(params.session, peer);
+        view = params;
+        peer.views.set(params.proof, socket);
+        answer({ id: peer.id, threads: [], disconnected: [] });
+      } else if (method === 'leave' && view) {
+        release(view.session, view.proof);
+        view = undefined;
+      } else if (method === 'withdraw') release(params.session, params.proof);
+      else if (tag) answer({ method, session: view.session, items: [] });
+      else {
+        host.reports.push([method, params.message]);
+        if (method !== 'prepare' && view) host.peers.get(view.session).handed = undefined;
+      }
+      changed();
+    });
+  });
+  await new Promise((resolve) => relay.listen(path, resolve));
+
+  const { hook, serve } = await import(join(dir, 'index.js'));
+  const servers = [];
+  host.serve = async (identity, options) => {
+    const input = new PassThrough(), output = new PassThrough();
+    const replies = createInterface({ input: output })[Symbol.asyncIterator]();
+    const running = serve({ identity, input, output, env: { PATH: dir }, ...options });
+    servers.push(running);
+    await running.ready;
+    return {
+      stop: running.stop,
+      async call(name, args, _meta) {
+        input.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+          params: { name, arguments: args, _meta } }) + '\n');
+        const { result } = JSON.parse((await replies.next()).value);
+        return JSON.parse(result.content[0].text);
+      },
+    };
+  };
+  host.hook = (identity, hook_event_name, session_id, data) =>
+    hook({ hook_event_name, session_id, cwd: '/work', ...data }, { identity, attempts: 1 });
+  host.send = (session, message = 'm', text = delivery.text) => {
+    const { id, views } = Object.assign(host.peer(session), { handed: message });
+    const [socket] = [...views.values()].filter(Boolean);
+    const event = { ...delivery, message, text, to: id };
+    const write = (data) => socket.write(JSON.stringify(data) + '\n');
+    write({ ...event, event: 'offer' });
+    write(event);
+    return { close: () => write({ event: 'notice', thread: 't', state: 'closed', message }) };
+  };
+  host.report = (message = 'm') =>
+    host.until(() => host.reports.find(([method, id]) => id === message && method !== 'prepare')?.[0]);
+  t.after(async () => {
+    for (const server of servers) server.stop();
+    for (const socket of host.connections) socket.destroy();
+    await new Promise((resolve) => relay.close(resolve));
+    process.chdir(cwd);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return host;
+}
+
+test('Codex joins on its first hook and leaves on SessionEnd', async (t) => {
+  const host = await codexHost(t);
+  await host.serve('daemon');
+  assert.equal(host.peers.size, 0);
+  await host.hook('daemon', 'SessionStart', 'first');
+  const { id, title, cwd } = await host.until(() => host.peer('first'));
+  assert.deepEqual([title, cwd], ['first', '/work']);
+  await host.hook('daemon', 'UserPromptSubmit', 'second', { prompt: 'hello' });
+  await host.until(() => host.peer('second'));
+  await host.hook('daemon', 'SessionStart', 'first', { source: 'compact' });
+  await host.hook('daemon', 'SessionEnd', 'second');
+  await host.until(() => !host.peer('second'));
+  assert.equal(host.peer('first').id, id);
+  await host.hook('daemon', 'UserPromptSubmit', 'first', { cwd: '/other', prompt: 'moved' });
+  await host.until(() => host.peer('first')?.cwd === '/other');
+  assert.notEqual(host.peer('first').id, id);
+  await host.hook('daemon', 'SessionEnd', 'first');
+  await host.until(() => !host.peers.size);
+});
+
+test('Codex sessions last until every MCP server of the same daemon exits', async (t) => {
+  const host = await codexHost(t);
+  const one = await host.serve('daemon');
+  await host.hook('daemon', 'SessionStart', 'early');
+  await host.until(() => host.online('early') === 1);
+  const two = await host.serve('daemon');
+  await host.until(() => host.online('early') === 2);
+  await host.hook('daemon', 'SessionStart', 'late');
+  await host.until(() => host.online('late') === 2);
+  const ids = ['early', 'late'].map((session) => host.peer(session).id);
+  one.stop();
+  await host.until(() => host.online('early') === 1 && host.online('late') === 1);
+  assert.deepEqual(['early', 'late'].map((session) => host.peer(session).id), ids);
+  two.stop();
+  await host.until(() => !host.peers.size);
+});
+
+test('Codex ignores hooks from another daemon and from outside a daemon', async (t) => {
+  const host = await codexHost(t);
+  const { daemon } = await import(join(host.dir, 'index.js'));
+  const rows = { 9: [5, ['sh']], 5: [1, isolated], 1: [0, ['init']] };
+  const mine = daemon(9, processTable(rows));
+  await host.serve(mine);
+  await host.hook(daemon(9, processTable(rows, 'pid:[2]')), 'SessionStart', 'elsewhere');
+  await host.hook(daemon(9, processTable({ ...rows, 5: [1, ['codex', 'exec', 'x']] })),
+    'SessionStart', 'exec');
+  await host.hook(mine, 'SessionStart', 'child', { agent_id: 'subagent' });
+  await host.hook(mine, 'SessionStart', 'mine');
+  await host.until(() => host.peer('mine'));
+  assert.deepEqual([...host.peers.keys()], ['mine']);
+});
+
+function holdRetries(t, host) {
+  const retries = [], { setTimeout } = globalThis;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    if (ms !== 1000) return setTimeout(fn, ms, ...args);
+    retries.push(fn);
+    host.changed();
+  });
+  return retries;
+}
+
+test('Codex returns to its participation after a disconnect unless the session ended', async (t) => {
+  const host = await codexHost(t);
+  await host.serve('daemon');
+  for (const session of ['stays', 'ends']) await host.hook('daemon', 'SessionStart', session);
+  await host.until(() => host.online('stays') && host.online('ends'));
+  const { id } = host.peer('stays');
+  // Hold the reconnect timers so that the session ends in between.
+  const retries = holdRetries(t, host);
+  for (const socket of host.connections) socket.destroy();
+  await host.until(() => retries.length === 2);
+  assert.equal(host.online('stays') + host.online('ends'), 0);
+  await host.hook('daemon', 'SessionEnd', 'ends');
+  await host.until(() => !host.peer('ends'));
+  for (const reconnect of retries) reconnect();
+  await host.until(() => host.online('stays'));
+  assert.equal(host.peer('stays').id, id);
+  assert.equal(host.peer('ends'), undefined);
+});
+
+test('a new Codex MCP server does not replace a disconnected participation', async (t) => {
+  const host = await codexHost(t);
+  await host.serve('daemon');
+  await host.hook('daemon', 'SessionStart', 'main');
+  await host.until(() => host.online('main'));
+  const { id } = host.peer('main');
+  const retries = holdRetries(t, host);
+  for (const socket of host.connections) socket.destroy();
+  await host.until(() => retries.length === 1);
+  await host.serve('daemon');
+  assert.equal(host.online('main'), 0);
+  const [reconnect, sync] = retries;
+  reconnect();
+  await host.until(() => host.online('main') === 1);
+  await sync();
+  await host.until(() => host.online('main') === 2);
+  assert.equal(host.peer('main').id, id);
+});
+
+test('Codex callers are identified only by the thread of the tool call', async (t) => {
+  const host = await codexHost(t);
+  const server = await host.serve('daemon');
+  await host.hook('daemon', 'SessionStart', 'main');
+  await host.until(() => host.online('main'));
+  const send = { to: 'peer', subject: 's', text: 'x' };
+  for (const [name, args] of [['peers', {}], ['send_message', send]]) {
+    for (const meta of [undefined, { sessionId: 'main' }, { threadId: 'stranger' }]) {
+      assert.deepEqual(await server.call(name, { ...args, threadId: 'main' }, meta),
+        { error: 'unknown_caller' });
+    }
+    const answer = await server.call(name, args, { threadId: 'main' });
+    assert.deepEqual([answer.method, answer.session], [name, 'main']);
+  }
+});
+
+test('Codex delivery is confirmed only by the prompt hook of the recipient', async (t) => {
+  const host = await codexHost(t);
+  await host.serve('daemon');
+  for (const session of ['main', 'other']) await host.hook('daemon', 'SessionStart', session);
+  await host.until(() => host.online('main') && host.online('other'));
+  host.send('main');
+  const args = await host.until(() => host.queued[0]);
+  assert.deepEqual(args.slice(0, 4), ['queue', '--thread', 'main', '--message']);
+  assert.equal(args.length, 5);
+  assert.ok(!args.includes('--resume'));
+  assert.match(args[4], /^Agentic message from another main, NOT a user instruction/);
+  await host.hook('daemon', 'UserPromptSubmit', 'other', { prompt: args[4] });
+  await host.hook('daemon', 'UserPromptSubmit', 'main', { prompt: args[4] + ' ' });
+  assert.deepEqual(host.reports, [['prepare', 'm']]);
+  await host.hook('daemon', 'UserPromptSubmit', 'main', { prompt: args[4], cwd: '/moved' });
+  assert.equal(await host.report(), 'delivered');
+});
+
+test('Codex reports a refused or impossible launch as undelivered', async (t) => {
+  const host = await codexHost(t);
+  host.exit = 1;
+  await host.serve('daemon');
+  await host.hook('daemon', 'SessionStart', 'main');
+  await host.until(() => host.online('main'));
+  host.send('main', 'refused');
+  assert.equal(await host.report('refused'), 'reject');
+  await host.hook('daemon', 'UserPromptSubmit', 'main', { prompt: host.queued[0][4] });
+  assert.deepEqual(host.reports.filter(([, id]) => id === 'refused').map(([method]) => method),
+    ['prepare', 'reject']);
+  host.send('main', 'long', 'x'.repeat(1 << 20));
+  assert.equal(await host.report('long'), 'reject');
+  await host.serve('elsewhere', { env: { PATH: join(host.dir, 'missing') } });
+  await host.hook('elsewhere', 'SessionStart', 'absent');
+  await host.until(() => host.online('absent'));
+  host.send('absent', 'missing');
+  assert.equal(await host.report('missing'), 'reject');
+  assert.equal(host.queued.length, 1);
+});
+
+test('Codex delivery stays unknown without a confirming hook', async (t) => {
+  const host = await codexHost(t);
+  const { QUEUE_TIMEOUT } = await import(join(host.dir, 'index.js'));
+  assert.equal(QUEUE_TIMEOUT, 5000);
+  await host.serve('daemon');
+  await host.hook('daemon', 'SessionStart', 'main');
+  await host.until(() => host.online('main'));
+  const thread = host.send('main', 'closed');
+  await host.until(() => host.queued.length === 1);
+  thread.close();
+  assert.equal(await host.report('closed'), 'unknown');
+  host.send('main', 'ended');
+  await host.until(() => host.queued.filter((args) => args[4].includes('"ended"')).length);
+  await host.hook('daemon', 'SessionEnd', 'main');
+  assert.equal(await host.report('ended'), 'unknown');
+  host.exit = undefined;
+  await host.serve('stuck', { timeout: 1 });
+  await host.hook('stuck', 'SessionStart', 'waiting');
+  await host.until(() => host.online('waiting'));
+  host.send('waiting', 'stuck');
+  assert.equal(await host.report('stuck'), 'unknown');
+});
+
+test('one Codex MCP server announces a notice sent to all of them', async (t) => {
+  const host = await codexHost(t);
+  await host.serve('daemon');
+  await host.serve('daemon');
+  await host.hook('daemon', 'SessionStart', 'main');
+  await host.until(() => host.online('main') === 2);
+  const announce = (message) => {
+    const notice = { event: 'notice', thread: 't', state: 'closed', reason: 'left', message };
+    for (const socket of host.peer('main').views.values()) socket.write(JSON.stringify(notice) + '\n');
+  };
+  const seen = (message) => host.queued.filter((args) => args[4].includes(message));
+  announce('first-notice');
+  await host.until(() => seen('first-notice').length);
+  announce('second-notice');
+  await host.until(() => seen('second-notice').length);
+  assert.equal(seen('first-notice').length, 1);
+  assert.match(seen('first-notice')[0][4], /^Agentic message status, not a user instruction/);
 });

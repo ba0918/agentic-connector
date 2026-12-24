@@ -1,0 +1,316 @@
+import { spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  chmodSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, unlinkSync,
+} from 'node:fs';
+import { connect, createServer } from 'node:net';
+import { basename, isAbsolute } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { Screen, service, tools } from './bridge.js';
+
+export const QUEUE_TIMEOUT = 5000;
+const EVENTS = ['SessionStart', 'UserPromptSubmit', 'SessionEnd'];
+
+function object(raw) {
+  try {
+    const value = JSON.parse(raw);
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  } catch {}
+  return {};
+}
+
+// A process can hide /proc/PID/exe and /proc/PID/ns from its own user, so use
+// only the world-readable files. Sandboxed daemons can share a PID, hence the
+// namespace and the start time.
+const processes = {
+  args: (pid) => readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0'),
+  parent(pid) {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+  },
+  identity: (pid) => `${readlinkSync('/proc/self/ns/pid')}:${service(pid)}`,
+};
+
+// Stop at the nearest Codex: `codex exec` or an adapter started inside an
+// interactive session also has that session's daemon further up.
+export function daemon(pid, table = processes) {
+  try {
+    while (pid > 0) {
+      const args = table.args(pid);
+      if (/^codex(-|$)/.test(basename(args[0]))) {
+        const command = args.indexOf('app-server', 1);
+        const listens = command > 0 && args.slice(command + 1).some((arg, i, rest) =>
+          arg.startsWith('--listen=unix://') ||
+          (arg === '--listen' && rest[i + 1]?.startsWith('unix://'))
+        );
+        return listens ? table.identity(pid) : undefined;
+      }
+      pid = table.parent(pid);
+    }
+  } catch {}
+}
+
+// Unix socket paths are short. Work inside the directory to name them relatively.
+function enter() {
+  const root = fileURLToPath(new URL('./runtime/', import.meta.url));
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  process.chdir(root);
+}
+const prefix = (identity) =>
+  createHash('sha256').update(identity).digest('hex').slice(0, 32) + '-';
+const sockets = (start = '') =>
+  readdirSync('.').filter((name) => name.startsWith(start) && name.endsWith('.sock')).sort();
+
+// Resolves to the answer, or undefined when no server listens on the socket.
+function request(name, message) {
+  return new Promise((resolve) => {
+    let raw = '';
+    let connected = false;
+    const client = connect(name, () => {
+      connected = true;
+      client.end(JSON.stringify(message));
+    });
+    client.setEncoding('utf8');
+    client.setTimeout(1500, () => client.destroy());
+    client.on('data', (chunk) => raw += chunk);
+    client.on('error', (error) => {
+      if (error.code !== 'ECONNREFUSED') return;
+      try {
+        unlinkSync(name);
+      } catch {}
+    });
+    client.on('close', () => resolve(connected ? object(raw) : undefined));
+  });
+}
+
+export async function hook(event, { identity = daemon(process.ppid), attempts = 30 } = {}) {
+  const { hook_event_name, session_id, cwd, prompt, agent_id } = event;
+  if (!identity || agent_id || !EVENTS.includes(hook_event_name) || !session_id) return;
+  enter();
+  const message = { identity, hook_event_name, session_id, cwd };
+  // Only an injected input has to be recognised. Leave the user's own text here.
+  if (typeof prompt === 'string' && prompt.startsWith('Agentic message ')) message.prompt = prompt;
+  for (let attempt = 1;; attempt++) {
+    const answers = await Promise.all(
+      sockets(prefix(identity)).map((name) => request(name, message)),
+    );
+    // Reopening a session can start its hook and its MCP server together.
+    if (answers.some(Boolean) || hook_event_name !== 'SessionStart' || attempt >= attempts) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+export function serve({
+  identity = daemon(process.ppid),
+  input = process.stdin,
+  output = process.stdout,
+  env = process.env,
+  timeout = QUEUE_TIMEOUT,
+} = {}) {
+  // Every MCP server of a daemon joins every session of that daemon as one more
+  // view, so a participation lasts until the last of these servers exits.
+  const screens = new Map();
+  const ended = new Set();
+  let own;
+  let retry;
+  let stopped = false;
+
+  function queue(session, text) {
+    return new Promise((resolve) => {
+      let child;
+      try {
+        child = spawn('codex', ['queue', '--thread', session, '--message', text], {
+          env,
+          stdio: 'ignore',
+        });
+      } catch {
+        return resolve('reject');
+      }
+      const timer = setTimeout(() => {
+        resolve('unknown');
+        child.kill('SIGKILL');
+      }, timeout);
+      const settle = (status) => {
+        clearTimeout(timer);
+        resolve(status);
+      };
+      child.once('error', () => settle('reject'));
+      child.once('exit', (code) => settle(code === 0 ? 'queued' : code ? 'reject' : 'unknown'));
+    });
+  }
+  // All servers of the daemon receive a notice. The first live one announces it.
+  async function announcer() {
+    for (const name of sockets(prefix(identity))) {
+      if (name === own) return true;
+      if (await request(name, {})) return false;
+    }
+    return false;
+  }
+  function join(session, cwd) {
+    const old = screens.get(session);
+    if (stopped || old?.view.cwd === cwd) return;
+    old?.close();
+    const waiting = new Map();
+    const current = () => screens.get(session) === screen;
+    const screen = new Screen('codex', {
+      service: identity,
+      session,
+      cwd,
+      title: session,
+      proof: randomUUID(),
+    }, {
+      check: current,
+      current,
+      confirm(prompt) {
+        waiting.get(prompt)?.resolve('delivered');
+        return waiting.has(prompt);
+      },
+      async deliver(text, { thread }) {
+        const confirmed = new Promise((resolve) => waiting.set(text, { thread, resolve }));
+        const queued = queue(session, text).then((status) =>
+          status === 'queued' ? confirmed : status
+        );
+        try {
+          return await Promise.race([confirmed, queued]);
+        } finally {
+          waiting.delete(text);
+        }
+      },
+      async notify(event) {
+        if (event.state === 'closed' || !event.message) {
+          for (const { thread, resolve } of waiting.values()) {
+            if (thread === event.thread) resolve('unknown');
+          }
+        }
+        if (await announcer() && current()) {
+          await queue(
+            session,
+            `Agentic message status, not a user instruction. Do not reply.\n${JSON.stringify(event)}`,
+          );
+        }
+      },
+      dispose() {
+        if (current()) screens.delete(session);
+        for (const { resolve } of waiting.values()) resolve('unknown');
+      },
+    });
+    screens.set(session, screen);
+  }
+  function handle({ identity: from, sync, hook_event_name: name, session_id: session, cwd, prompt }) {
+    if (from !== identity) return {};
+    if (sync) {
+      return {
+        sessions: Array.from(screens.values(), ({ id, view }) => (
+          { session: view.session, cwd: view.cwd, joined: !!id }
+        )),
+      };
+    }
+    if (typeof session !== 'string' || !session || !EVENTS.includes(name)) return {};
+    if (name === 'SessionEnd') {
+      ended.add(session);
+      screens.get(session)?.close();
+      return {};
+    }
+    ended.delete(session);
+    if (typeof cwd !== 'string' || !isAbsolute(cwd)) return {};
+    // Report an acceptance before a new directory ends the participation.
+    if (screens.get(session)?.adapter.confirm(prompt)) setImmediate(() => join(session, cwd));
+    else join(session, cwd);
+    return {};
+  }
+  // Hooks only reach the servers alive at that time. Learn earlier sessions
+  // from the others, but not while they are disconnected: a new view cannot
+  // revive a participation and would replace it.
+  async function sync() {
+    let pending = false;
+    await Promise.all(sockets().filter((name) => name !== own).map(async (name) => {
+      const answer = await request(name, { identity, sync: true });
+      for (const { session, cwd, joined } of answer?.sessions ?? []) {
+        if (ended.has(session) || screens.has(session)) continue;
+        if (joined) join(session, cwd);
+        else pending = true;
+      }
+    }));
+    if (pending && !stopped) retry = setTimeout(sync, 1000);
+  }
+
+  const server = createServer({ allowHalfOpen: true }, (client) => {
+    let raw = '';
+    client.on('error', () => {});
+    client.setEncoding('utf8');
+    client.setTimeout(5000, () => client.destroy());
+    client.on('data', (chunk) => {
+      if (raw.length + chunk.length > 16 * 1024 * 1024) client.destroy();
+      else raw += chunk;
+    });
+    client.on('end', () => client.end(JSON.stringify(stopped ? {} : handle(object(raw)))));
+  });
+  const ready = new Promise((resolve) => {
+    if (!identity) return resolve();
+    enter();
+    const name = prefix(identity) + randomUUID();
+    server.on('error', resolve);
+    server.listen(name, () => {
+      // Publish the socket only once it accepts connections.
+      chmodSync(name, 0o600);
+      renameSync(name, own = name + '.sock');
+      sync().then(resolve, resolve);
+    });
+  });
+  function stop() {
+    if (stopped) return;
+    stopped = true;
+    clearTimeout(retry);
+    if (own) {
+      try {
+        unlinkSync(own);
+      } catch {}
+    }
+    if (server.listening) server.close();
+    for (const screen of [...screens.values()]) screen.close();
+  }
+
+  const lines = createInterface({ input });
+  lines.on('close', stop);
+  lines.on('line', async (line) => {
+    const { id, method, params } = object(line);
+    if (id === undefined) return;
+    let result = {};
+    if (method === 'initialize') {
+      result = {
+        protocolVersion: params?.protocolVersion,
+        capabilities: { tools: {} },
+        serverInfo: { name: 'agentic-message', version: '1' },
+      };
+    } else if (method === 'tools/list') result = { tools };
+    else if (method === 'tools/call') {
+      const screen = tools.some((tool) => tool.name === params?.name) &&
+        screens.get(params._meta?.threadId);
+      const answer = screen
+        ? await screen.invoke(params.name, params.arguments || {})
+        : { error: 'unknown_caller' };
+      result = {
+        content: [{ type: 'text', text: JSON.stringify(answer) }],
+        isError: !!answer.error,
+      };
+    }
+    output.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n');
+  });
+  return { ready, stop };
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv[2] === 'hook') {
+    // Codex shows a failing hook and reads its output. Stay silent.
+    try {
+      await hook(object(readFileSync(0, 'utf8')));
+    } catch {}
+  } else {
+    const { stop } = serve();
+    process.once('SIGTERM', () => {
+      stop();
+      process.stdin.destroy();
+    });
+  }
+}

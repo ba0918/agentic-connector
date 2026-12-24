@@ -8,6 +8,8 @@ local rustInputs = List("**/*.rs", "**/Cargo.toml", "Cargo.lock", "rust-toolchai
 
 local checks = new Mapping<String, Step> {
   ["conflicts"] {
+    // Without a glob, a commit that only deletes files runs the check with no arguments and fails.
+    glob = "**/*"
     check = "hk util check-merge-conflict --assume-in-merge {{files}}"
   }
   ["private-keys"] = Builtins.detect_private_key

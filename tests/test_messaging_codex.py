@@ -37,7 +37,9 @@ with open({str(self.queued)!r}, "w") as out:
         self.codex_env = dict(self.env, PATH=f"{fake.parent}:{node}:{self.env['PATH']}")
 
     def codex(self, *args):
-        proc = subprocess.Popen(self.sandbox + ["bash", "-c", 'exec -a codex "$0" "$@"', sys.executable, *args],
+        # Each stand-in gets the same PID, as isolated daemons do.
+        isolated = self.sandbox[:-1] + ["--unshare-pid", "--"]
+        proc = subprocess.Popen(isolated + ["bash", "-c", 'exec -a codex "$0" "$@"', sys.executable, *args],
                                 env=self.codex_env, cwd=self.work, stdin=-1, stdout=-1, text=True)
         self.addCleanup(proc.stdout.close)
         self.addCleanup(self.wait_for_exit, proc)

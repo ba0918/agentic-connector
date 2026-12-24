@@ -245,16 +245,20 @@ fn without_line_end(text: &str) -> Option<&str> {
     Some(line.strip_suffix('\r').unwrap_or(line))
 }
 
+/// Where the line that holds `index` starts.
+fn line_start(text: &str, index: usize) -> usize {
+    text[..index].rfind('\n').map_or(0, |end| end + 1)
+}
+
 /// The comments in `lines` with their own line ends, and with their indentation
 /// where nothing else precedes them.
 fn comment_lines(lines: &str) -> String {
-    let line_start = |index: usize| lines[..index].rfind('\n').map_or(0, |end| end + 1);
     toml_parser::Source::new(lines)
         .lex()
         .filter(|token| token.kind() == toml_parser::lexer::TokenKind::Comment)
         .filter_map(|token| {
             let comment = token.span().start();
-            let line = line_start(comment);
+            let line = line_start(lines, comment);
             let blank = lines[line..comment].trim().is_empty();
             lines[if blank { line } else { comment }..]
                 .split_inclusive('\n')
@@ -275,7 +279,7 @@ fn cut(text: &str, name: &str) -> Option<String> {
     let header = entry.span()?.start;
     let mut result = text.to_owned();
     for part in found.into_iter().rev() {
-        let start = text[..part.start].rfind('\n').map_or(0, |end| end + 1);
+        let start = line_start(text, part.start);
         let end = text[part.end..]
             .find('\n')
             .map_or(text.len(), |index| part.end + index + 1);

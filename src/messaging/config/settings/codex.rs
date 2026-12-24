@@ -134,7 +134,7 @@ fn remove(text: &mut String, event: &str, hook: &Value) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn hooks(old: &str, entry: &Path, action: Action) -> Result<(String, bool)> {
+pub(super) fn hooks(old: Option<&str>, entry: &Path, action: Action) -> Result<(String, bool)> {
     let command = hook_command(entry)?;
     // Codex cuts a longer SessionEnd timeout to 3 seconds and warns each time.
     let wanted = [
@@ -146,11 +146,7 @@ pub(super) fn hooks(old: &str, entry: &Path, action: Action) -> Result<(String, 
         let hook = json!({"type":"command","command":command,"timeout":timeout});
         (event, json!({"hooks":[hook]}))
     });
-    let mut text = if old.trim().is_empty() {
-        "{}".to_owned()
-    } else {
-        old.to_owned()
-    };
+    let mut text = old.unwrap_or("{}").to_owned();
     let data = unique(&parse(&text, false)?).context("conflict")?;
     let empty = serde_json::Map::new();
     let current = match data.as_object().context("conflict")?.get("hooks") {

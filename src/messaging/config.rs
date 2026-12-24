@@ -121,7 +121,13 @@ pub fn enabled(product: Product) -> Result<bool> {
 }
 
 fn registered(product: Product, dir: &Path, path: &Path) -> Result<bool> {
-    let (_, found) = settings::evaluate(product, dir, path, &read(path)?, Action::Inspect)?;
+    let (_, found) = settings::evaluate(
+        product,
+        dir,
+        path,
+        snapshot(path)?.as_deref(),
+        Action::Inspect,
+    )?;
     Ok(found)
 }
 
@@ -211,14 +217,9 @@ fn plan_settings(
             (true, false) => Action::Disable,
         };
         let old = snapshot(&path)?;
-        let (new, found) = settings::evaluate(
-            product,
-            target.plugin,
-            &path,
-            old.as_deref().unwrap_or_default(),
-            action,
-        )
-        .context("messaging settings conflict")?;
+        let (new, found) =
+            settings::evaluate(product, target.plugin, &path, old.as_deref(), action)
+                .context("messaging settings conflict")?;
         if target.selected && (found || install) {
             edits.push((path, old, new));
         }

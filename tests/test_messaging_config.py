@@ -380,6 +380,8 @@ trust_level = "trusted"
             "different server": ('[mcp_servers.agentic-message]\ncommand = "other"\n', "{}"),
             "hooks in config.toml": (f'[[hooks.Stop]]\nhooks = [{{ command = "{script}" }}]\n', "{}"),
             "invalid hooks": (self.SETTINGS, "{"),
+            "empty hooks": (self.SETTINGS, ""),
+            "blank hooks": (self.SETTINGS, "\n"),
             "unexpected hooks": (self.SETTINGS, '{"hooks": {"SessionStart": {}}}'),
             "different hook": (self.SETTINGS, json.dumps({"hooks": {"SessionStart": [command]}})),
             "hook for another event": (self.SETTINGS, json.dumps({"hooks": {"Stop": [command]}})),

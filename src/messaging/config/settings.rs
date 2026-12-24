@@ -94,10 +94,11 @@ pub(super) fn evaluate(
     product: Product,
     dir: &Path,
     path: &Path,
-    old: &str,
+    current: Option<&str>,
     action: Action,
 ) -> Result<(String, bool)> {
     let entry = dir.join("index.js");
+    let old = current.unwrap_or_default();
     let mut text = if old.trim().is_empty() {
         "{}".to_string()
     } else {
@@ -108,7 +109,7 @@ pub(super) fn evaluate(
         Product::Codex if path.ends_with("config.toml") => {
             return codex::server(old, dir, path, action);
         }
-        Product::Codex => return codex::hooks(old, &entry, action),
+        Product::Codex => return codex::hooks(current, &entry, action),
         Product::Opencode => update_array(&mut text, &["plugins"], &json!(dir), action)?,
         Product::Claude if path.ends_with(".claude.json") => server(
             &mut text,

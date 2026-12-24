@@ -39,6 +39,12 @@ class Registry(Sandbox):
         self.assertEqual([json.loads(line)["status"] for line in lines], ["updated", "unchanged"])
         self.assertEqual(client("agents")[0]["model"], "new")
 
+    def test_codex_example_registers_as_written(self):
+        path = Path("examples/codex/seats.json").resolve()
+        self.assertEqual(json.loads(self.run_cli("register", "--file", str(path))),
+                         {"name": "codex", "status": "added"})
+        self.assertEqual(self.connect()("agents"), json.loads(path.read_text(encoding="utf-8")))
+
     def test_register_stdin_scopes_project_seats(self):
         item = dict(registration(), scope="project")
         for flags, expected in [([], {"error": "project_required"}),

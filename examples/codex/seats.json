@@ -1,0 +1,19 @@
+[
+  {
+    "name": "codex",
+    "scope": "user",
+    "agent": "codex",
+    "model": "gpt-6.3-astra[high]",
+    "profiles": {
+      "review": {
+        "command": "env",
+        "args": ["INITIAL_AGENT_MODE=read-only", "codex-acp"],
+        "history": "codex",
+        "permission": "deny",
+        "quota": "codex",
+        "idle": 600,
+        "total": 3600
+      }
+    }
+  }
+]

@@ -110,6 +110,8 @@ const OUTDATED = {
 // knows why it cannot join.
 class View extends Screen {
   announced = new Set();
+  // The servers that asked to announce each notice of the relay.
+  notices = new Map();
   async join(proc) {
     const id = await super.join(proc);
     if (id) {
@@ -203,15 +205,29 @@ export function serve({
       child.once('exit', (code) => settle(code === 0 ? 'queued' : code ? 'reject' : 'unknown'));
     });
   }
-  // The relay notifies every connected server of the daemon. The first of them
-  // announces it.
-  async function announcer(session) {
+  // The relay notifies every connected server of the daemon. The first server
+  // with the session, even one still joining or disconnected, lets one announce.
+  async function announcer(session, event) {
+    const notice = [session, digest(JSON.stringify(event)), own];
     for (const name of siblings(identity)) {
-      if (name === own) return true;
-      const answer = await request(name, { identity, sync: true });
-      if (answer?.sessions?.some((other) => other.session === session && other.joined)) return false;
+      const granted = name === own
+        ? admits(...notice)
+        : (await request(name, { identity, notice }))?.granted;
+      if (typeof granted === 'boolean') return granted;
     }
     return false;
+  }
+  // The same event can happen again. A server that asks once more has got it anew.
+  function admits(session, key, server) {
+    const notices = screens.get(session)?.notices;
+    if (!notices) return;
+    const askers = notices.get(key);
+    if (askers && !askers.has(server)) {
+      askers.add(server);
+      return false;
+    }
+    notices.set(key, new Set([server]));
+    return true;
   }
   // The participation is disconnected once no server is connected to it. The
   // last one to lose its connection always finds the others without one. Several
@@ -296,7 +312,7 @@ export function serve({
       },
       async notify(event) {
         if (event.state === 'closed' || !event.message) forget(session, event.thread);
-        const chosen = event.event ? announcer(session) : announcesLoss(session, event.thread);
+        const chosen = event.event ? announcer(session, event) : announcesLoss(session, event.thread);
         if (await chosen && current()) {
           await queue(
             session,
@@ -322,6 +338,7 @@ export function serve({
         inputs: [...inputs],
       };
     }
+    if (message.notice) return { granted: admits(...message.notice) };
     if (message.claim) return { granted: claim(...message.claim) };
     if (message.input) {
       keep([message.input]);

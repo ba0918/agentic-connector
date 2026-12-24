@@ -203,7 +203,9 @@ async function codexHost(t) {
         host.peers.set(params.session, peer);
         view = params;
         peer.views.set(params.proof, socket);
-        answer({ id: peer.id, threads: [], disconnected: [] });
+        const joined = () => answer({ id: peer.id, threads: [], disconnected: [] });
+        if (host.heldJoins) host.heldJoins.set(params.proof, joined);
+        else joined();
       } else if (method === 'leave' && view) {
         release(view.session, view.proof);
         view = undefined;
@@ -674,6 +676,35 @@ test('one Codex MCP server announces a notice sent to all of them', async (t) =>
   announce('second-notice');
   await host.until(() => seen('second-notice').length);
   assert.equal(seen('first-notice').length, 1);
+});
+
+test('a notice reaches Codex once while its MCP servers are still joining', async (t) => {
+  const host = await codexHost(t);
+  const servers = [await host.serve('daemon'), await host.serve('daemon')];
+  await host.hook('daemon', 'SessionStart', 'main');
+  for (const server of servers) await server.call('peers', {}, { threadId: 'main' });
+  const inputs = launchedInputs(t);
+  const retries = holdRetries(t, host);
+  const { views } = host.peer('main');
+  const proofs = [...views.keys()];
+  // The same event can happen again, and either server can be the first to join.
+  const notice = { event: 'notice', thread: 't', state: 'disconnected', reason: 'disconnected' };
+  for (const [i, order] of [proofs, proofs.toReversed()].entries()) {
+    for (const socket of [...views.values()]) socket.destroy();
+    await host.until(() => retries.length === 2);
+    host.heldJoins = new Map();
+    for (const reconnect of retries.splice(0)) reconnect();
+    await host.until(() => host.heldJoins.size === 2);
+    for (const proof of order) {
+      host.heldJoins.get(proof)();
+      views.get(proof).write(JSON.stringify(notice) + '\n');
+      await host.until(() => host.queued.length > i);
+    }
+    // Both servers answer the hook after what they did about the notice.
+    for (const server of servers) await server.call('peers', {}, { threadId: 'main' });
+    await host.hook('daemon', 'SessionStart', 'main');
+    assert.equal(inputs.length, i + 1);
+  }
 });
 
 test('a Codex MCP server without a connection leaves the notice to the others', async (t) => {

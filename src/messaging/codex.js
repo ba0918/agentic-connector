@@ -225,17 +225,17 @@ export function serve({
   }
   // The relay notifies every connected server of the daemon. The first server
   // with the session, even one still joining or disconnected, lets one announce.
-  async function announcer(session, event) {
+  async function announcesNotice(session, event) {
     const notice = [session, digest(JSON.stringify(event))];
     for (const name of siblings(identity)) {
       const granted = name === own
-        ? admits(...notice)
+        ? claimNotice(...notice)
         : (await request(name, { identity, notice }))?.granted;
       if (typeof granted === 'boolean') return granted;
     }
     return false;
   }
-  function admits(session, key) {
+  function claimNotice(session, key) {
     const notices = screens.get(session)?.notices;
     if (!notices) return;
     const now = performance.now();
@@ -255,13 +255,13 @@ export function serve({
     const held = answers.map((answer) => answer?.sessions?.find((s) => s.session === session));
     if (held.some((other) => other?.joined)) return false;
     for (const [i, name] of names.entries()) {
-      if (name === own) return claim(session, thread);
+      if (name === own) return claimLoss(session, thread);
       const answer = held[i] && await request(name, { identity, claim: [session, thread] });
       if (answer) return answer.granted === true;
     }
     return false;
   }
-  function claim(session, thread) {
+  function claimLoss(session, thread) {
     const announced = screens.get(session)?.announced;
     if (!announced || announced.has(thread)) return false;
     announced.add(thread);
@@ -327,7 +327,7 @@ export function serve({
       },
       async notify(event) {
         if (event.state === 'closed' || !event.message) forget(session, event.thread);
-        const chosen = event.event ? announcer(session, event) : announcesLoss(session, event.thread);
+        const chosen = event.event ? announcesNotice(session, event) : announcesLoss(session, event.thread);
         if (await chosen && current()) {
           await queue(
             session,
@@ -353,8 +353,8 @@ export function serve({
         inputs: [...inputs],
       };
     }
-    if (message.notice) return { granted: admits(...message.notice) };
-    if (message.claim) return { granted: claim(...message.claim) };
+    if (message.notice) return { granted: claimNotice(...message.notice) };
+    if (message.claim) return { granted: claimLoss(...message.claim) };
     if (message.input) {
       keep([message.input]);
       return {};

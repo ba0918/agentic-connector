@@ -72,6 +72,7 @@ For Codex (tested with 0.180.0), only interactive sessions opened in a terminal 
 - A new session becomes a destination only after its first prompt. A closed one can stay listed for about 60 seconds.
 - Incoming messages are submitted with `codex queue`. A submitted input cannot be withdrawn, and its text is a process argument while the command runs.
 - After an update from a release without Codex support, the previous message relay keeps running while any conversation of another product stays connected to it. Meanwhile Codex cannot join, and its message tools return `relay_outdated`. Close all of those conversations before reopening any; the relay then ends and Codex joins by itself.
+- When Codex runs in a sandbox that cannot write the connector's state directory (`~/.local/state/agentic-connector`), it joins only while a conversation of another product has already started the message relay.
 - If you start `codex` through a wrapper, make sure the wrapper adds no extra arguments to `codex queue`.
 
 `status` shows settings and participation counts by product. Install the [agentic-message skill](.agents/skills/agentic-message/SKILL.md) using the skill commands below. Ask “Send this proposal to the design conversation.” The main uses `peers` to find open conversations and asks you to choose if names overlap. Replies arrive in the existing conversation. The peer's message cannot authorize edits on your behalf.

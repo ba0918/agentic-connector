@@ -136,7 +136,8 @@ class Setup(Sandbox):
         launcher = self.root / "stable launcher"
         launcher.symlink_to(self.cli[0])
         for product, file in [("claude", ".claude.json"), ("opencode", ".config/opencode/opencode.json"),
-                              ("dsh", ".dsh/cordis.patch.yml"), ("gemini", ".gemini/config/mcp_config.json")]:
+                              ("dsh", ".dsh/cordis.patch.yml"), ("gemini", ".gemini/config/mcp_config.json"),
+                              ("codex", ".codex/config.toml")]:
             with self.subTest(product=product):
                 args = ["setup", product, "user"]
                 self.run_cli(*args)
@@ -200,6 +201,149 @@ class Setup(Sandbox):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("user scope only", result.stderr)
         self.assertFalse((self.root / ".dsh").exists())
+
+    CODEX_SETTINGS = """# models first
+model = "gpt-6.3-astra"  # default
+
+[mcp_servers.zeta] # keep the order
+command = 'zeta'
+args = [
+    "one", # why
+]
+
+[projects."/some/dir"]
+trust_level = "trusted"
+
+[mcp_servers.alpha.env]
+KEY = "value"
+# trailing note
+"""
+
+    def codex_block(self, *args, command=None):
+        listed = ", ".join(json.dumps(arg) for arg in ("serve", *args))
+        return (f'[mcp_servers.agentic-connector]\ncommand = "{command or self.cli[0]}"\n'
+                f"args = [{listed}]\n")
+
+    def codex_scopes(self):
+        self.env["CODEX_HOME"] = str(self.root / "custom")
+        return [(self.root / "custom/config.toml", ["user"], []),
+                (self.work / ".codex/config.toml", ["project", "--project", str(self.work)],
+                 ["--project", str(self.work)])]
+
+    def test_codex_setup_adds_once_and_keeps_every_existing_line(self):
+        for path, scope, served in self.codex_scopes():
+            with self.subTest(scope=scope[0]):
+                path.parent.mkdir()
+                path.write_text(self.CODEX_SETTINGS)
+                args = ["setup", "codex", *scope]
+                self.assertEqual(self.run_cli(*args), "added")
+                installed = path.read_text()
+                self.assertEqual(installed, self.CODEX_SETTINGS + "\n" + self.codex_block(*served))
+                inode = path.stat().st_ino
+                self.assertEqual(self.run_cli(*args), "unchanged")
+                self.assertEqual((path.read_text(), path.stat().st_ino), (installed, inode))
+        self.assertFalse((self.root / ".codex").exists())
+
+    def test_codex_setup_creates_missing_settings_in_the_default_home(self):
+        self.env["CODEX_HOME"] = ""
+        self.assertEqual(self.run_cli("setup", "codex", "user"), "added")
+        self.assertEqual((self.root / ".codex/config.toml").read_text(), self.codex_block())
+        self.assertEqual([p.name for p in (self.root / ".codex").iterdir()], ["config.toml"])
+
+    def test_codex_setup_replaces_a_different_entry_only_with_update(self):
+        for path, scope, served in self.codex_scopes():
+            with self.subTest(scope=scope[0]):
+                path.parent.mkdir()
+                before, after = self.CODEX_SETTINGS.split("[projects", 1)
+                original = before + self.codex_block(command="/old/bin") + "\n[projects" + after
+                path.write_text(original)
+                args = ["setup", "codex", *scope]
+                self.assert_setup_conflict(*args)
+                self.assertEqual(path.read_text(), original)
+                self.assertEqual(self.run_cli(*args, "--update"), "updated")
+                self.assertEqual(path.read_text(),
+                                 before + self.codex_block(*served) + "\n[projects" + after)
+                self.assertEqual(self.run_cli(*args), "unchanged")
+
+    def test_codex_update_drops_other_keys_of_the_entry_but_no_comment(self):
+        path = self.root / ".codex/config.toml"
+        path.parent.mkdir()
+        path.write_text("""[mcp_servers.agentic-connector] # header
+# launcher
+command = "/old/bin" # moved
+# slow machine
+startup_timeout_sec = 60 # seconds
+args = [
+    "serve", # as is
+]
+
+# secrets
+[mcp_servers.agentic-connector.env]
+KEY = "#value"
+
+[mcp_servers.other]
+command = "other"
+""")
+        self.assert_setup_conflict("setup", "codex", "user")
+        self.assertEqual(self.run_cli("setup", "codex", "user", "--update"), "updated")
+        text = path.read_text()
+        for comment in ["header", "launcher", "moved", "slow machine", "seconds", "as is", "secrets"]:
+            self.assertEqual(text.count("# " + comment), 1, text)
+        self.assertIn('[mcp_servers.agentic-connector] # header\n# launcher\n'
+                      f'command = "{self.cli[0]}" # moved\n', text)
+        self.assertIn('args = [\n    "serve", # as is\n]\n', text)
+        self.assertEqual(tomllib.loads(text), {"mcp_servers": {
+            "agentic-connector": {"command": self.cli[0], "args": ["serve"]},
+            "other": {"command": "other"}}})
+        self.assertEqual(self.run_cli("setup", "codex", "user"), "unchanged")
+
+    def test_codex_setup_edits_inline_and_dotted_server_tables(self):
+        path = self.root / ".codex/config.toml"
+        path.parent.mkdir()
+        entry = {"command": self.cli[0], "args": ["serve"]}
+        for text, added in [
+            ('mcp_servers = { other = { command = "x" } } # note\n', True),
+            ('mcp_servers.other.command = "x" # note\nmodel = "m"\n', True),
+            ('mcp_servers = { other = { command = "x" }, agentic-connector = { command = "old" } } # note\n', False),
+            ('[mcp_servers]\nother.command = "x" # note\nagentic-connector.command = "old"\n', False),
+            ('[mcp_servers]\nother.command = "x"\nagentic-connector.env.KEY = "1" # note\n', False),
+            ('[mcp_servers]\nother.command = "x" # note\nagentic-connector = "old"\n', False),
+        ]:
+            with self.subTest(text=text):
+                path.write_text(text)
+                if not added:
+                    self.assert_setup_conflict("setup", "codex", "user")
+                self.assertEqual(self.run_cli("setup", "codex", "user", *([] if added else ["--update"])),
+                                 "added" if added else "updated")
+                expected = tomllib.loads(text)
+                expected["mcp_servers"]["agentic-connector"] = entry
+                self.assertEqual(tomllib.loads(path.read_text()), expected)
+                self.assertIn("# note", path.read_text())
+
+    def test_codex_setup_refuses_settings_it_cannot_parse_or_that_are_links(self):
+        for path, scope, _ in self.codex_scopes():
+            path.parent.mkdir()
+            args = ["setup", "codex", *scope, "--update"]
+            for content in [b"[mcp_servers", b"model = 1\nmodel = 2\n", b"mcp_servers = 1\n", b'model = "\xff"\n']:
+                with self.subTest(scope=scope[0], content=content):
+                    path.write_bytes(content)
+                    self.assert_setup_conflict(*args)
+                    self.assertEqual(path.read_bytes(), content)
+            with self.subTest(scope=scope[0], link=True):
+                target = path.with_name("managed.toml")
+                target.write_text(self.codex_block(command="/old/bin"))
+                path.unlink()
+                path.symlink_to(target)
+                self.assert_setup_conflict(*args)
+                self.assertTrue(path.is_symlink())
+                self.assertEqual(target.read_text(), self.codex_block(command="/old/bin"))
+
+    def test_codex_project_setup_refuses_external_config_directory(self):
+        outside = self.root / ".codex"
+        outside.mkdir()
+        (self.work / ".codex").symlink_to(outside)
+        self.assert_setup_conflict("setup", "codex", "project", "--project", str(self.work), "--update")
+        self.assertEqual(list(outside.iterdir()), [])
 
     def test_large_integer_survives_setup(self):
         path = self.root / ".claude.json"

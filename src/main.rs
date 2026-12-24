@@ -29,6 +29,7 @@ enum Product {
     Opencode,
     Gemini,
     Dsh,
+    Codex,
 }
 #[derive(Clone, Copy, ValueEnum)]
 enum Scope {
@@ -165,7 +166,7 @@ async fn main() -> Result<ExitCode> {
                 match product {
                     Product::Gemini => usage("gemini (Antigravity CLI) supports user scope only"),
                     Product::Dsh => usage("dsh (DeepSeek Harness) supports user scope only"),
-                    Product::Claude | Product::Opencode => {}
+                    Product::Claude | Product::Opencode | Product::Codex => {}
                 }
             }
             if matches!(scope, Scope::Project) != project.is_some() {

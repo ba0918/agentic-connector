@@ -1,6 +1,6 @@
 use crate::{NAME, storage};
 use anyhow::{Context, Result};
-use std::{env, fs, path::Path};
+use std::{env, path::Path};
 use yaml_rust2::{
     Yaml, YamlLoader,
     parser::{Event, Parser},
@@ -112,20 +112,7 @@ pub(crate) fn settings() -> Result<std::path::PathBuf> {
 pub(super) fn install(exe: &Path, update: bool) -> Result<&'static str> {
     let path = settings()?;
     let desired = patch(exe.to_str().context("Executable path must be UTF-8")?)?;
-    let _lock = storage::lock_settings_dir(storage::parent(&path))?;
-    if path.is_symlink() {
-        return Ok("conflict");
-    }
-    let text = if path.try_exists()? {
-        fs::read_to_string(&path)?
-    } else {
-        String::new()
-    };
-    let Some((result, status)) = edit(&text, &desired, update)? else {
-        return Ok("conflict");
-    };
-    if result != text {
-        storage::replace_settings(&path, &result)?;
-    }
-    Ok(status)
+    super::edit_file(&path, |bytes| {
+        edit(std::str::from_utf8(bytes)?, &desired, update)
+    })
 }

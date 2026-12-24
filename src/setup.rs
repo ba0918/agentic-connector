@@ -1,3 +1,4 @@
+mod codex;
 pub(crate) mod dsh;
 
 use crate::json_input::{parse, unique};
@@ -48,6 +49,30 @@ fn link_escapes_project(path: &Path, project: Option<&Path>) -> bool {
     })
 }
 
+/// Apply an edit that returns the new text and its status, or `None` when the
+/// file cannot be edited safely.
+fn edit_file(
+    path: &Path,
+    edit: impl FnOnce(&[u8]) -> Result<Option<(String, &'static str)>>,
+) -> Result<&'static str> {
+    let _lock = storage::lock_settings_dir(storage::parent(path))?;
+    if path.is_symlink() {
+        return Ok("conflict");
+    }
+    let original = if path.try_exists()? {
+        fs::read(path)?
+    } else {
+        Vec::new()
+    };
+    let Some((result, status)) = edit(&original)? else {
+        return Ok("conflict");
+    };
+    if result.as_bytes() != original {
+        storage::replace_settings(path, &result)?;
+    }
+    Ok(status)
+}
+
 struct Installation {
     paths: Vec<PathBuf>,
     entry: Value,
@@ -80,6 +105,7 @@ pub fn install(
     }
     let (paths, entry) = match product {
         Product::Dsh => return dsh::install(&exe, update),
+        Product::Codex => return codex::install(&exe, project, update),
         Product::Claude => {
             let path = match project {
                 Some(base) => base.join(".mcp.json"),

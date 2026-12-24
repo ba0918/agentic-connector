@@ -120,6 +120,26 @@ for line in sys.stdin:
                     sessionUpdate="config_option_update",
                     configOptions=[dict(id="model", category="model", currentValue="other")])))
                 result = dict(configOptions=[dict(id="mode", category="mode", currentValue="ask")])
+        case "session/set_config_option" | "session/set_model" if "codex" in flags:
+            with open("switches-" + name, "a") as out:
+                out.write(json.dumps([msg["method"], params]) + "\n")
+            if msg["method"] == "session/set_model":
+                target = params["modelId"].removesuffix("]").split("[")
+                accepted = len(target) == 2
+            else:
+                target = [params["value"]]
+                accepted = params["configId"] == "model" and target[0] in ("gpt-6.3-astra", "gpt-6.2-astra")
+            if "fixed" in flags or not accepted:
+                send(id=msg["id"], error=dict(code=-32602, message="Invalid params"))
+                continue
+            if "unchanged" not in flags:
+                codex.update(zip(("model", "level"), target))
+            result = dict(configOptions=codex_options())
+            if msg["method"] == "session/set_model":
+                if "silent" not in flags:
+                    send(method="session/update", params=dict(sessionId=session, update=dict(
+                        sessionUpdate="config_option_update", **result)))
+                result = {}
         case "session/set_config_option":
             assert params["sessionId"] == session
             assert params["configId"] == flags[flags.index("select") + 1]

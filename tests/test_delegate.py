@@ -228,6 +228,50 @@ Path("wrapper-finished").touch()
                 self.assertEqual((row["status"], row["model_check"]), ("answered", "matched"))
                 self.assertEqual((self.work / name).read_text(), "follow-up")
 
+    def switches(self, name):
+        return [json.loads(line) for line in (self.work / f"switches-{name}").read_text().splitlines()]
+
+    def test_codex_switches_the_combined_model_once_before_sending(self):
+        target = "gpt-6.2-astra[high]"
+        for name, flags, expected in [
+            ("selected", [], ("answered", "matched")),
+            ("rejected", ["fixed"], ("model_switch_failed", None)),
+            ("still-low", ["unchanged"], ("model_mismatch", "mismatch")),
+            ("silent", ["silent"], ("model_unverified", "unverified")),
+        ]:
+            with self.subTest(name=name):
+                self.add_codex(name, target, *flags)
+                row, = self.batch(name)
+                self.assertEqual((row["status"], row.get("model_check")), expected)
+                self.assertEqual(self.switches(name), [
+                    ["session/set_model", {"sessionId": "session-" + name, "modelId": target}]])
+                self.assertEqual((self.work / name).exists(), expected[0] == "answered")
+
+    def test_codex_base_model_switch_leaves_the_level_alone(self):
+        self.add_codex("base", "gpt-6.3-astra")
+        row, = self.batch("base")
+        self.assertEqual((row["status"], row["model_check"]), ("answered", "matched"))
+        self.assertEqual(self.switches("base"), [["session/set_config_option", {
+            "sessionId": "session-base", "configId": "model", "value": "gpt-6.3-astra"}]])
+
+    def test_codex_model_that_is_not_offered_is_never_requested(self):
+        self.add_codex("absent", "gpt-6.2-astra[ultra]")
+        row, = self.batch("absent")
+        self.assertEqual(row["status"], "model_mismatch")
+        self.assertFalse((self.work / "switches-absent").exists())
+        self.assertFalse((self.work / "absent").exists())
+
+    def test_codex_resume_changes_to_the_requested_combined_model(self):
+        self.add_codex("resumed", "gpt-6.2-astra")
+        row, = self.batch("resumed")
+        target = "gpt-6.2-astra[high]"
+        self.user("register", update=True, **dict(
+            registration("resumed", PEER, "resumed", "codex"), model=target))
+        row, = self.user("delegate", cwd=str(self.work), subject="example",
+                         jobs=[dict(id=row["id"], prompt="follow-up", model=target)])
+        self.assertEqual((row["status"], row["model_check"]), ("answered", "matched"))
+        self.assertEqual([method for method, _ in self.switches("resumed")], ["session/set_model"])
+
     def test_duplicate_permission_fields_cannot_authorize(self):
         for field in ("kind", "sessionId"):
             self.add(field, "duplicate-permission", field, permission="allow")

@@ -14,11 +14,12 @@ enum Report {
 
 #[derive(Default)]
 pub(super) struct Selection {
-    pub(super) option: Option<String>,
+    option: Option<String>,
     report: Report,
     offered: Option<String>,
     switching_to: Option<Value>,
     bracketed: bool,
+    by_model_id: bool,
 }
 
 fn config_options(info: &Value) -> &[Value] {
@@ -76,6 +77,13 @@ fn bracketed_model(options: &[Value]) -> Option<(&str, String)> {
     Some((base, format!("{base}[{level}]")))
 }
 
+fn has_bracketed_level(model: &str) -> bool {
+    model
+        .strip_suffix(']')
+        .and_then(|id| id.rsplit_once('['))
+        .is_some_and(|(base, level)| !base.is_empty() && !level.is_empty())
+}
+
 impl Selection {
     pub(super) fn opened(&mut self, info: &Value, target: &Value) {
         // Config replies can omit the catalog. Retain only the requested ID.
@@ -98,6 +106,16 @@ impl Selection {
             })
             .map(str::to_owned);
         self.apply(info);
+        self.by_model_id = self.bracketed
+            && target.as_str().is_some_and(|id| {
+                has_bracketed_level(id) && !options.iter().any(|o| model_option(o) && offers(o, id))
+            });
+    }
+
+    /// The option that selects the registered model, or `None` when only
+    /// `session/set_model` accepts its ID.
+    pub(super) fn switch_option(&self) -> Option<&str> {
+        self.option.as_deref().filter(|_| !self.by_model_id)
     }
 
     pub(super) fn can_select(&self) -> bool {
@@ -245,6 +263,21 @@ mod tests {
         assert_eq!(selection.check(&target), "matched");
         selection.apply(&json!({"configOptions":codex_options("gpt-6.2-astra", "high")}));
         assert_eq!(selection.check(&target), "mismatch");
+    }
+
+    #[test]
+    fn model_name_that_ends_in_brackets_is_still_selected_by_its_option() {
+        let info = json!({
+            "models":{"currentModelId":"sonnet","availableModels":[{"modelId":"sonnet"},{"modelId":"opus[1m]"}]},
+            "configOptions":[
+                {"id":"model","category":"model","currentValue":"sonnet",
+                 "options":[{"value":"sonnet"},{"value":"opus[1m]"}]},
+                {"id":"effort","category":"thought_level","currentValue":"high"}]
+        });
+        let selection = opened(&info, "opus[1m]");
+        assert_eq!(selection.check(&json!("opus[1m]")), "mismatch");
+        assert!(selection.can_select());
+        assert_eq!(selection.switch_option(), Some("model"));
     }
 
     #[test]

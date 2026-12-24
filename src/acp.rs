@@ -200,7 +200,7 @@ impl Agent {
     }
     async fn switch(&mut self, t: &mut Turn<'_>, model: &Value) -> Result<()> {
         self.selection.begin_switch(model);
-        let result = if let Some(option) = &self.selection.option {
+        let result = if let Some(option) = self.selection.switch_option() {
             self.rpc(
                 t,
                 "session/set_config_option",

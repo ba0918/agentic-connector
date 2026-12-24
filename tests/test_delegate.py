@@ -214,6 +214,20 @@ Path("wrapper-finished").touch()
                     self.assertEqual(row["status"], "model_mismatch")
                     self.assertFalse((self.work / name).exists())
 
+    def add_codex(self, name, model, *flags):
+        self.user("register", **dict(registration(name, PEER, name, "codex", *flags), model=model))
+
+    def test_codex_model_matches_with_or_without_its_level_on_new_and_resumed_sessions(self):
+        for name, model in [("combined", "gpt-6.2-astra[low]"), ("base", "gpt-6.2-astra")]:
+            with self.subTest(model=model):
+                self.add_codex(name, model)
+                row, = self.batch(name)
+                self.assertEqual((row["status"], row["model_check"]), ("answered", "matched"))
+                follow = dict(id=row["id"], prompt="follow-up")
+                row, = self.user("delegate", cwd=str(self.work), subject="example", jobs=[follow])
+                self.assertEqual((row["status"], row["model_check"]), ("answered", "matched"))
+                self.assertEqual((self.work / name).read_text(), "follow-up")
+
     def test_duplicate_permission_fields_cannot_authorize(self):
         for field in ("kind", "sessionId"):
             self.add(field, "duplicate-permission", field, permission="allow")

@@ -23,6 +23,27 @@ def update(kind, text):
          update=dict(sessionUpdate=kind, content=dict(type="text", text=text))))
 
 
+codex = dict(model="gpt-6.2-astra", level="low")
+
+
+def codex_options():
+    def select(key, category, current, *values):
+        return dict(id=key, category=category, type="select", currentValue=current,
+                    options=[dict(value=value) for value in values])
+    return [select("mode", "mode", "read-only", "read-only"),
+            select("model", "model", codex["model"], "gpt-6.3-astra", "gpt-6.2-astra"),
+            select("reasoning_effort", "thought_level", codex["level"], "low", "medium", "high")]
+
+
+def codex_session():
+    """Models, modes and options as codex-acp 2.16.1 reports them."""
+    return dict(models=dict(currentModelId="{model}[{level}]".format(**codex),
+                            availableModels=[dict(modelId=f"{model}[{level}]")
+                                             for model in ("gpt-6.2-astra", "gpt-6.3-astra")
+                                             for level in ("low", "high")]),
+                modes=dict(currentModeId="read-only"), configOptions=codex_options())
+
+
 def authorize():
     choices = []
     for i, kind in enumerate(["read", "edit", "execute"]):
@@ -90,6 +111,8 @@ for line in sys.stdin:
                 for _ in range(5):
                     update("agent_message_chunk", "x" * (1 << 20))
             result = dict(models=dict(currentModelId="m", availableModels=[]))
+            if "codex" in flags:
+                result = codex_session()
             if "invalid-load" in flags:
                 result = json.loads(flags[flags.index("invalid-load") + 1])
             if "mode-only" in flags:
@@ -131,6 +154,8 @@ for line in sys.stdin:
             if "missing" not in flags:
                 result["models"] = dict(currentModelId="other" if "wrong" in flags else "m",
                                         availableModels=[])
+            if "codex" in flags:
+                result.update(codex_session())
             if "model-report" in flags:
                 result.update(json.loads(flags[flags.index("model-report") + 1]))
         case "session/prompt":

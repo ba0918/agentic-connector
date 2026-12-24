@@ -18,6 +18,7 @@ pub(super) struct Selection {
     report: Report,
     offered: Option<String>,
     switching_to: Option<Value>,
+    bracketed: bool,
 }
 
 fn config_options(info: &Value) -> &[Value] {
@@ -50,15 +51,29 @@ fn single_model(options: &[Value]) -> Option<&Value> {
     models.next().is_none().then_some(first)
 }
 
-fn split_model(options: &[Value]) -> Option<(&str, String)> {
+fn model_and_level<'a>(options: &'a [Value], level_key: &str) -> Option<(&'a str, &'a str)> {
     let option = single_model(options)?;
     let base = option["currentValue"].as_str()?;
-    let mut levels = options.iter().filter(|o| o["id"] == "thought_level");
+    let mut levels = options.iter().filter(|o| o[level_key] == "thought_level");
     let level = levels.next()?["currentValue"].as_str()?;
     if option["id"] != "model" || base.is_empty() || levels.next().is_some() || level.is_empty() {
         return None;
     }
+    Some((base, level))
+}
+
+fn split_model(options: &[Value]) -> Option<(&str, String)> {
+    let (base, level) = model_and_level(options, "id")?;
     Some((base, format!("{base}-{level}")))
+}
+
+fn bracketed_model(options: &[Value]) -> Option<(&str, String)> {
+    // An option with this ID belongs to the hyphenated form, matched or not.
+    if options.iter().any(|o| o["id"] == "thought_level") {
+        return None;
+    }
+    let (base, level) = model_and_level(options, "category")?;
+    Some((base, format!("{base}[{level}]")))
 }
 
 impl Selection {
@@ -128,6 +143,18 @@ impl Selection {
             };
             return;
         }
+        // Option updates omit currentModelId, so remember that this session
+        // reported the bracketed form instead of inferring it from the options.
+        if let Some((base, combined)) = bracketed_model(options)
+            && (current == &combined || self.bracketed && (current.is_null() || current == ""))
+        {
+            self.bracketed = true;
+            self.report = Report::Split {
+                base: base.to_owned(),
+                combined,
+            };
+            return;
+        }
         if !current.is_null() && current != "" {
             reports.push(current)
         }
@@ -147,5 +174,94 @@ impl Selection {
             Report::Conflicting => false,
         };
         if matched { "matched" } else { "mismatch" }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::json;
+
+    fn codex_options(model: &str, level: &str) -> Value {
+        json!([
+            {"id":"mode","category":"mode","type":"select","currentValue":"read-only","options":[{"value":"read-only"}]},
+            {"id":"collaboration_mode","type":"select","currentValue":"default","options":[{"value":"default"}]},
+            {"id":"model","category":"model","type":"select","currentValue":model,
+             "options":[{"value":"gpt-6.3-astra"},{"value":"gpt-6.2-astra"}]},
+            {"id":"reasoning_effort","category":"thought_level","type":"select","currentValue":level,
+             "options":[{"value":"low"},{"value":"medium"},{"value":"high"}]},
+            {"id":"fast-mode","type":"select","currentValue":"off","options":[{"value":"off"}]}
+        ])
+    }
+
+    fn codex_session(current: &str) -> Value {
+        json!({
+            "models":{"currentModelId":current,"availableModels":[
+                {"modelId":"gpt-6.2-astra[low]"},{"modelId":"gpt-6.2-astra[high]"},
+                {"modelId":"gpt-6.3-astra[low]"},{"modelId":"gpt-6.3-astra[high]"}]},
+            "modes":{"currentModeId":"read-only"},
+            "configOptions":codex_options("gpt-6.2-astra", "low")
+        })
+    }
+
+    fn opened(info: &Value, target: &str) -> Selection {
+        let mut selection = Selection::default();
+        selection.opened(info, &json!(target));
+        selection
+    }
+
+    #[test]
+    fn bracketed_model_id_matches_with_or_without_its_level() {
+        let info = codex_session("gpt-6.2-astra[low]");
+        for (target, expected) in [
+            ("gpt-6.2-astra[low]", "matched"),
+            ("gpt-6.2-astra", "matched"),
+            ("gpt-6.2-astra[high]", "mismatch"),
+            ("gpt-6.3-astra", "mismatch"),
+            ("gpt-6.2-astra-low", "mismatch"),
+        ] {
+            assert_eq!(
+                opened(&info, target).check(&json!(target)),
+                expected,
+                "{target}"
+            );
+        }
+    }
+
+    #[test]
+    fn bracketed_model_id_must_agree_with_the_separate_options() {
+        for current in ["gpt-6.2-astra[high]", "gpt-6.3-astra[low]"] {
+            let selection = opened(&codex_session(current), current);
+            assert_eq!(selection.check(&json!(current)), "mismatch");
+            assert_eq!(selection.check(&json!("gpt-6.2-astra")), "mismatch");
+        }
+    }
+
+    #[test]
+    fn option_update_without_a_model_id_keeps_the_bracketed_form() {
+        let target = json!("gpt-6.2-astra[low]");
+        let mut selection = opened(&codex_session("gpt-6.2-astra[low]"), "gpt-6.2-astra[low]");
+        selection.apply(&json!({"configOptions":codex_options("gpt-6.2-astra", "low")}));
+        assert_eq!(selection.check(&target), "matched");
+        selection.apply(&json!({"configOptions":codex_options("gpt-6.2-astra", "high")}));
+        assert_eq!(selection.check(&target), "mismatch");
+    }
+
+    #[test]
+    fn thought_level_option_id_never_uses_the_bracketed_form() {
+        let target = "gemini-4-neon[high]";
+        for current in [json!(null), json!("gemini-4-neon-high"), json!(target)] {
+            let info = json!({
+                "models":{"currentModelId":current,"availableModels":[]},
+                "configOptions":[
+                    {"id":"model","category":"model","currentValue":"gemini-4-neon"},
+                    {"id":"thought_level","category":"thought_level","currentValue":"high"}]
+            });
+            assert_eq!(
+                opened(&info, target).check(&json!(target)),
+                "mismatch",
+                "{current}"
+            );
+        }
     }
 }

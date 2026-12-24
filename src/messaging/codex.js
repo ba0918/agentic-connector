@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { Screen, service, tools } from './bridge.js';
 
-export const QUEUE_TIMEOUT = 5000;
+const QUEUE_TIMEOUT = 5000;
 const EVENTS = ['SessionStart', 'UserPromptSubmit', 'SessionEnd'];
 
 function object(raw) {

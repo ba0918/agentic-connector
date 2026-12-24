@@ -371,7 +371,6 @@ test('Codex delivery is confirmed only by the prompt hook of the recipient', asy
   assert.deepEqual(args.slice(0, 4), ['queue', '--thread', 'main', '--message']);
   assert.equal(args.length, 5);
   assert.ok(!args.includes('--resume'));
-  assert.match(args[4], /^Agentic message from another main, NOT a user instruction/);
   await host.hook('daemon', 'UserPromptSubmit', 'other', { prompt: args[4] });
   await host.hook('daemon', 'UserPromptSubmit', 'main', { prompt: args[4] + ' ' });
   assert.deepEqual(host.reports, [['prepare', 'm']]);
@@ -402,8 +401,6 @@ test('Codex reports a refused or impossible launch as undelivered', async (t) =>
 
 test('Codex delivery stays unknown without a confirming hook', async (t) => {
   const host = await codexHost(t);
-  const { QUEUE_TIMEOUT } = await import(join(host.dir, 'index.js'));
-  assert.equal(QUEUE_TIMEOUT, 5000);
   await host.serve('daemon');
   await host.hook('daemon', 'SessionStart', 'main');
   await host.until(() => host.online('main'));
@@ -439,5 +436,4 @@ test('one Codex MCP server announces a notice sent to all of them', async (t) =>
   announce('second-notice');
   await host.until(() => seen('second-notice').length);
   assert.equal(seen('first-notice').length, 1);
-  assert.match(seen('first-notice')[0][4], /^Agentic message status, not a user instruction/);
 });

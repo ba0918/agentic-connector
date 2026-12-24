@@ -209,6 +209,7 @@ struct Record {
 }
 impl Record {
     fn read(plugin: &Path) -> Result<Self> {
+        ensure!(!plugin.is_symlink(), "conflict: symbolic link");
         let path = plugin.join(".created");
         let original = snapshot(&path)?;
         let files = serde_json::from_str(original.as_deref().unwrap_or("{}"))

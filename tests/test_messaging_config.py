@@ -427,3 +427,11 @@ trust_level = "trusted"
                 self.hooks.write_text(hooks)
                 path.write_text(text)
                 self.assert_refused("disable")
+
+    def test_disable_refuses_a_linked_integration_directory(self):
+        self.run_cli("messaging", "enable", "codex")
+        plugin = self.root / ".config/agentic-connector/messaging/codex"
+        target = self.root / "target"
+        plugin.rename(target)
+        plugin.symlink_to(target)
+        self.assert_refused("disable")

@@ -126,10 +126,7 @@ fn remove(text: &mut String, event: &str, hook: &Value, created: &Created) -> Re
     let events = hooks.value.as_object().context("conflict")?;
     let list = property(events, event).context("conflict")?;
     let elements = &list.value.as_array().context("conflict")?.elements;
-    let properties = |object: &ast::Object| -> Vec<Range> {
-        object.properties.iter().map(Ranged::range).collect()
-    };
-    let (items, range) = if elements.len() > 1 || !created(event) {
+    if elements.len() > 1 || !created(event) {
         let index = elements
             .iter()
             .position(|item| unique(item).as_ref() == Some(hook))
@@ -137,14 +134,16 @@ fn remove(text: &mut String, event: &str, hook: &Value, created: &Created) -> Re
         let items: Vec<_> = elements.iter().map(Ranged::range).collect();
         cut(text, &items, index);
         return Ok(());
-    } else if events.properties.len() > 1 || !created(HOOKS) {
-        (properties(events), list.range())
+    }
+    let (container, emptied) = if events.properties.len() > 1 || !created(HOOKS) {
+        (events, list)
     } else {
-        (properties(root), hooks.range())
+        (root, hooks)
     };
+    let items: Vec<_> = container.properties.iter().map(Ranged::range).collect();
     let index = items
         .iter()
-        .position(|item| item.start == range.start)
+        .position(|item| item.start == emptied.start())
         .context("conflict")?;
     cut(text, &items, index);
     Ok(())

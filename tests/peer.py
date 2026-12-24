@@ -30,7 +30,9 @@ def codex_options():
     def select(key, category, current, *values):
         return dict(id=key, category=category, type="select", currentValue=current,
                     options=[dict(value=value) for value in values])
-    return [select("mode", "mode", "read-only", "read-only"),
+    return [select("fast-mode", None, "off", "off", "on"),
+            select("collaboration_mode", None, "default", "default"),
+            select("mode", "mode", "read-only", "read-only"),
             select("model", "model", codex["model"], "gpt-6.3-astra", "gpt-6.2-astra"),
             select("reasoning_effort", "thought_level", codex["level"], "low", "medium", "high")]
 

@@ -294,6 +294,47 @@ test('Codex sessions last until every MCP server of the same daemon exits', asyn
   await host.until(() => !host.peers.size);
 });
 
+// Requests between the processes of a daemon wait here until released.
+function holdRequests(t) {
+  const held = [], { end } = Socket.prototype;
+  const mock = t.mock.method(Socket.prototype, 'end', function (...args) {
+    held.push(() => end.apply(this, args));
+    held.arrived?.();
+  });
+  return {
+    first: new Promise((resolve) => held.arrived = resolve),
+    pass: () => mock.mock.restore(),
+    release: () => held.splice(0).forEach((send) => send()),
+  };
+}
+
+test('a Codex MCP server that starts during a hook learns of its session', async (t) => {
+  const host = await codexHost(t);
+  const first = await host.serve('daemon');
+  await host.hook('daemon', 'SessionStart', 'ends');
+  await host.until(() => host.online('ends'));
+  const servers = [];
+  for (const [event, session] of [['SessionStart', 'main'], ['SessionEnd', 'ends']]) {
+    const requests = holdRequests(t);
+    const hook = host.hook('daemon', event, session);
+    await requests.first;
+    requests.pass();
+    servers.push(await host.serve('daemon'));
+    requests.release();
+    await hook;
+  }
+  await host.until(() => host.online('main') === 3);
+  const { id } = host.peer('main');
+  first.stop();
+  await host.until(() => host.online('main') === 2);
+  assert.equal(host.peer('main').id, id);
+  assert.equal(host.peer('ends'), undefined);
+  for (const server of servers) {
+    assert.equal((await server.call('peers', {}, { threadId: 'main' })).session, 'main');
+    assert.deepEqual(await server.call('peers', {}, { threadId: 'ends' }), { error: 'unknown_caller' });
+  }
+});
+
 test('Codex ignores hooks from another daemon and from outside a daemon', async (t) => {
   const host = await codexHost(t);
   const { daemon } = await import(join(host.dir, 'index.js'));

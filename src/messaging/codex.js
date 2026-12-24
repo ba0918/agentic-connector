@@ -119,12 +119,16 @@ export async function hook(event, { identity = daemon(process.ppid), attempts = 
     hook_event_name === 'UserPromptSubmit' && typeof prompt === 'string' &&
     prompt.startsWith('Agentic message ')
   ) message.accepted = digest(prompt);
+  const told = new Set();
   for (let attempt = 1;; attempt++) {
-    const answers = await Promise.all(
-      siblings(identity).map((name) => request(name, message)),
-    );
+    const names = siblings(identity).filter((name) => !told.has(name));
+    const answers = await Promise.all(names.map((name) => request(name, message)));
+    for (const [i, name] of names.entries()) if (answers[i]) told.add(name);
+    // A server may have opened its socket after this list was read and asked the
+    // others before they knew of this event. Look again until none is left.
+    if (answers.some(Boolean)) continue;
     // Reopening a session can start its hook and its MCP server together.
-    if (answers.some(Boolean) || hook_event_name !== 'SessionStart' || attempt >= attempts) return;
+    if (told.size || hook_event_name !== 'SessionStart' || attempt >= attempts) return;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 }

@@ -65,7 +65,10 @@ export class Screen {
       });
     }
     this.threads.clear();
-    this.retry = setTimeout(() => this.connect(), 1000);
+    this.retry = setTimeout(() => this.connect(), this.retryDelay());
+  }
+  retryDelay() {
+    return 1000;
   }
   dispatch(proc, event) {
     if (event.event === 'disabled') return this.close(false);

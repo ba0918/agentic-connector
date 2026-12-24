@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { Screen, service, tools } from './bridge.js';
 
 const QUEUE_TIMEOUT = 5000;
+const OUTDATED_RETRY = 5000;
 const EVENTS = ['SessionStart', 'UserPromptSubmit', 'SessionEnd'];
 
 function parse(raw) {
@@ -121,6 +122,12 @@ class View extends Screen {
   dispatch(proc, event) {
     if (event.event === 'outdated_relay') this.outdated = true;
     else super.dispatch(proc, event);
+  }
+  // The earlier relay ends only after a moment without any connection. Attempts
+  // of many sessions, spread over time, would keep it alive. The clock is all
+  // that the servers of every daemon share, so let them try together.
+  retryDelay() {
+    return this.outdated ? OUTDATED_RETRY - Date.now() % OUTDATED_RETRY : super.retryDelay();
   }
   async invoke(method, params) {
     const result = await super.invoke(method, params);

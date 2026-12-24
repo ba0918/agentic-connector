@@ -522,3 +522,23 @@ test('one Codex MCP server announces a notice sent to all of them', async (t) =>
   await host.until(() => seen('second-notice').length);
   assert.equal(seen('first-notice').length, 1);
 });
+
+test('a Codex MCP server without a connection leaves the notice to the others', async (t) => {
+  const host = await codexHost(t);
+  await host.serve('daemon');
+  await host.serve('daemon');
+  await host.hook('daemon', 'SessionStart', 'main');
+  await host.until(() => host.online('main') === 2);
+  const retries = holdRetries(t, host);
+  const { views } = host.peer('main');
+  for (const proof of [...views.keys()]) {
+    views.get(proof).destroy();
+    await host.until(() => retries.length === 1);
+    const [remaining] = [...views.values()].filter(Boolean);
+    const notice = { event: 'notice', thread: 't', state: 'closed', reason: 'left', message: proof };
+    remaining.write(JSON.stringify(notice) + '\n');
+    await host.until(() => host.queued.some((args) => args[4].includes(proof)));
+    retries.pop()();
+    await host.until(() => host.online('main') === 2);
+  }
+});

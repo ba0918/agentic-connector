@@ -13,13 +13,13 @@ import { Screen, service, tools } from './bridge.js';
 const QUEUE_TIMEOUT = 5000;
 const EVENTS = ['SessionStart', 'UserPromptSubmit', 'SessionEnd'];
 
-function object(raw) {
+function parse(raw) {
   try {
     const value = JSON.parse(raw);
     if (value && typeof value === 'object' && !Array.isArray(value)) return value;
   } catch {}
-  return {};
 }
+const object = (raw) => parse(raw) ?? {};
 
 // A process can hide /proc/PID/exe and /proc/PID/ns from its own user, so use
 // only the world-readable files. Sandboxed daemons can share a PID, hence the
@@ -81,15 +81,11 @@ const prefix = (identity) =>
 const sockets = () => readdirSync('.').filter((name) => name.endsWith('.sock')).sort();
 const siblings = (identity) => sockets().filter((name) => name.startsWith(prefix(identity)));
 
-// Resolves to the answer, or undefined when no server listens on the socket.
+// Resolves to the answer, or undefined when no server gave one.
 function request(name, message, timeout = 1500) {
   return new Promise((resolve) => {
     let raw = '';
-    let connected = false;
-    const client = connect(name, () => {
-      connected = true;
-      client.end(JSON.stringify(message));
-    });
+    const client = connect(name, () => client.end(JSON.stringify(message)));
     client.setEncoding('utf8');
     client.setTimeout(timeout, () => client.destroy());
     client.on('data', (chunk) => raw += chunk);
@@ -99,7 +95,7 @@ function request(name, message, timeout = 1500) {
         unlinkSync(name);
       } catch {}
     });
-    client.on('close', () => resolve(connected ? object(raw) : undefined));
+    client.on('close', () => resolve(parse(raw)));
   });
 }
 
@@ -172,11 +168,15 @@ export function serve({
       child.once('exit', (code) => settle(code === 0 ? 'queued' : code ? 'reject' : 'unknown'));
     });
   }
-  // All servers of the daemon receive a notice. The first live one announces it.
-  async function announcer() {
+  // The relay notifies every connected server of the daemon. The first of them
+  // announces it. All servers can lose their connection at once and notice it
+  // in any order, so that is announced by the first one with the session.
+  async function announcer(session, event) {
     for (const name of siblings(identity)) {
       if (name === own) return true;
-      if (await request(name, {})) return false;
+      const answer = await request(name, { identity, sync: true });
+      const held = answer?.sessions?.find((other) => other.session === session);
+      if (held && (held.joined || !event.event)) return false;
     }
     return false;
   }
@@ -217,7 +217,7 @@ export function serve({
             if (thread === event.thread) resolve('unknown');
           }
         }
-        if (await announcer() && current()) {
+        if (await announcer(session, event) && current()) {
           await queue(
             session,
             `Agentic message status, not a user instruction. Do not reply.\n${JSON.stringify(event)}`,
@@ -292,7 +292,8 @@ export function serve({
       else raw += chunk;
     });
     client.on('end', async () => {
-      client.end(JSON.stringify(stopped ? {} : await handle(object(raw))));
+      if (stopped) client.end();
+      else client.end(JSON.stringify(await handle(object(raw))));
     });
   });
   const ready = new Promise((resolve) => {

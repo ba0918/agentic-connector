@@ -678,6 +678,14 @@ test('one Codex MCP server announces a notice sent to all of them', async (t) =>
   assert.equal(seen('first-notice').length, 1);
 });
 
+// A person resumes a thread before it can disconnect again, so equal notices of
+// two events are far apart. Copies of one notice arrive at the same time here.
+function holdClock(t) {
+  let now = performance.now();
+  t.mock.method(performance, 'now', () => now);
+  return { nextEvent: () => now += 60_000 };
+}
+
 test('a notice reaches Codex once while its MCP servers are still joining', async (t) => {
   const host = await codexHost(t);
   const servers = [await host.serve('daemon'), await host.serve('daemon')];
@@ -685,6 +693,7 @@ test('a notice reaches Codex once while its MCP servers are still joining', asyn
   for (const server of servers) await server.call('peers', {}, { threadId: 'main' });
   const inputs = launchedInputs(t);
   const retries = holdRetries(t, host);
+  const clock = holdClock(t);
   const { views } = host.peer('main');
   const proofs = [...views.keys()];
   // The same event can happen again, and either server can be the first to join.
@@ -704,6 +713,7 @@ test('a notice reaches Codex once while its MCP servers are still joining', asyn
     for (const server of servers) await server.call('peers', {}, { threadId: 'main' });
     await host.hook('daemon', 'SessionStart', 'main');
     assert.equal(inputs.length, i + 1);
+    clock.nextEvent();
   }
 });
 
@@ -724,6 +734,34 @@ test('a Codex MCP server without a connection leaves the notice to the others', 
     await host.until(() => host.queued.some((args) => args[4].includes(proof)));
     retries.pop()();
     await host.until(() => host.online('main') === 2);
+  }
+});
+
+// The time limit only ends the wait for an input that never comes.
+test('Codex hears of an event that happens again whichever MCP server is disconnected', { timeout: 30_000 }, async (t) => {
+  const host = await codexHost(t);
+  const servers = [await host.serve('daemon'), await host.serve('daemon')];
+  await host.hook('daemon', 'SessionStart', 'main');
+  await host.until(() => host.online('main') === 2);
+  const inputs = launchedInputs(t);
+  const retries = holdRetries(t, host);
+  const clock = holdClock(t);
+  const { views } = host.peer('main');
+  const proofs = [...views.keys()];
+  const notice = { event: 'notice', thread: 't', state: 'disconnected', reason: 'disconnected' };
+  for (const [i, proof] of [...proofs, ...proofs].entries()) {
+    views.get(proof).destroy();
+    await host.until(() => retries.length === 1);
+    const [remaining] = [...views.values()].filter(Boolean);
+    remaining.write(JSON.stringify(notice) + '\n');
+    await host.until(() => host.queued.length > i);
+    retries.pop()();
+    await host.until(() => host.online('main') === 2);
+    // Both servers answer the hook after what they did about the notice.
+    for (const server of servers) await server.call('peers', {}, { threadId: 'main' });
+    await host.hook('daemon', 'SessionStart', 'main');
+    assert.equal(inputs.length, i + 1);
+    clock.nextEvent();
   }
 });
 

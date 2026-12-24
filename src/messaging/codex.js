@@ -12,6 +12,10 @@ import { Screen, service, tools } from './bridge.js';
 
 const QUEUE_TIMEOUT = 5000;
 const OUTDATED_RETRY = 5000;
+// Notices carry no ID. The relay sends the copies of one to all servers at once,
+// and a server may first wait for a sibling that does not answer. A person takes
+// far longer to resume a thread that then disconnects again.
+const SAME_NOTICE = 5000;
 const EVENTS = ['SessionStart', 'UserPromptSubmit', 'SessionEnd'];
 
 function parse(raw) {
@@ -110,7 +114,7 @@ const OUTDATED = {
 // knows why it cannot join.
 class View extends Screen {
   announced = new Set();
-  // The servers that asked to announce each notice of the relay.
+  // When an equal notice of the relay counts as a new event, by its digest.
   notices = new Map();
   async join(proc) {
     const id = await super.join(proc);
@@ -208,7 +212,7 @@ export function serve({
   // The relay notifies every connected server of the daemon. The first server
   // with the session, even one still joining or disconnected, lets one announce.
   async function announcer(session, event) {
-    const notice = [session, digest(JSON.stringify(event)), own];
+    const notice = [session, digest(JSON.stringify(event))];
     for (const name of siblings(identity)) {
       const granted = name === own
         ? admits(...notice)
@@ -217,16 +221,13 @@ export function serve({
     }
     return false;
   }
-  // The same event can happen again. A server that asks once more has got it anew.
-  function admits(session, key, server) {
+  function admits(session, key) {
     const notices = screens.get(session)?.notices;
     if (!notices) return;
-    const askers = notices.get(key);
-    if (askers && !askers.has(server)) {
-      askers.add(server);
-      return false;
-    }
-    notices.set(key, new Set([server]));
+    const now = performance.now();
+    for (const [other, expiry] of notices) if (expiry <= now) notices.delete(other);
+    if (notices.has(key)) return false;
+    notices.set(key, now + SAME_NOTICE);
     return true;
   }
   // The participation is disconnected once no server is connected to it. The

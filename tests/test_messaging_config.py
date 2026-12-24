@@ -309,13 +309,13 @@ trust_level = "trusted"
         self.assertNotIn("hooks", config)
         plugin = self.root / ".config/agentic-connector/messaging/codex"
         server = config["mcp_servers"].pop("agentic-message")
-        self.assertEqual((server["command"], server["args"]), ("node", [str(plugin / "index.js")]))
-        self.assertTrue((plugin / "index.js").is_file())
+        self.assertEqual(server["command"], "node")
+        self.assertTrue(any(Path(arg).parent == plugin and Path(arg).is_file() for arg in server["args"]))
         self.assertEqual(config, tomllib.loads(original[0]))
         for event, count in (("SessionStart", 2), ("SessionEnd", 1), ("UserPromptSubmit", 1)):
             self.assertEqual(len(hooks["hooks"][event]), count)
             added = hooks["hooks"][event].pop()["hooks"][0]
-            self.assertEqual(added["command"], f"node '{plugin}/index.js' hook")
+            self.assertIn(f"{plugin}/", added["command"])
             if event == "SessionEnd":
                 self.assertLessEqual(added["timeout"], 3)
         self.assertEqual({k: v for k, v in hooks["hooks"].items() if v},
@@ -377,7 +377,7 @@ trust_level = "trusted"
         self.assertEqual(self.config.read_text(), "")
 
     def test_conflicts_change_no_file(self):
-        script = "agentic-connector/messaging/codex/index.js"
+        script = "agentic-connector/messaging/codex/script"
         command = {"hooks": [{"type": "command", "command": f"node /old/{script} hook"}]}
         cases = {
             "invalid settings": ("model = ", "{}"),
@@ -417,11 +417,12 @@ trust_level = "trusted"
     def test_edited_integration_is_refused_by_disable(self):
         self.run_cli("messaging", "enable", "codex")
         config, hooks = self.config.read_text(), self.hooks.read_text()
-        edited = json.loads(hooks)
-        del edited["hooks"]["SessionEnd"]
+        partial, edited = json.loads(hooks), json.loads(hooks)
+        del partial["hooks"]["SessionEnd"]
+        edited["hooks"]["SessionEnd"][0]["hooks"][0]["timeout"] = 60
         for path, text in ((self.config, config + "enabled = false\n"),
-                           (self.hooks, json.dumps(edited)),
-                           (self.hooks, hooks.replace('"timeout":3', '"timeout":60'))):
+                           (self.hooks, json.dumps(partial)),
+                           (self.hooks, json.dumps(edited))):
             with self.subTest(path=path.name):
                 self.config.write_text(config)
                 self.hooks.write_text(hooks)

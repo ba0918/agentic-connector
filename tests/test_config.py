@@ -326,6 +326,25 @@ command = "other"
                 self.assertEqual(tomllib.loads(path.read_text()), expected)
                 self.assertIn("# note", path.read_text())
 
+    def test_codex_setup_never_reorders_settings_outside_the_entry(self):
+        path = self.root / ".codex/config.toml"
+        path.parent.mkdir()
+        mixed = "a.x = 1 # ax\nb.x = 2 # bx\na.y = 3 # ay\n"
+        after = "\n# about other\n[mcp_servers.other]\n" + mixed
+        for before in (mixed, "[t]\n" + mixed):
+            with self.subTest(before=before):
+                path.write_text(before + self.codex_block(command="old") + after)
+                self.assertEqual(self.run_cli("setup", "codex", "user", "--update"), "updated")
+                self.assertEqual(path.read_text(), before + self.codex_block() + after)
+        for text, flags in [
+            (mixed + '[mcp_servers]\nagentic-connector.command = "old"\n', ["--update"]),
+            (mixed + 'mcp_servers = { other = { command = "x" } }\n', []),
+        ]:
+            with self.subTest(text=text):
+                path.write_text(text)
+                self.assert_setup_conflict("setup", "codex", "user", *flags)
+                self.assertEqual(path.read_text(), text)
+
     def test_codex_setup_refuses_settings_it_cannot_parse_or_that_are_links(self):
         for path, scope, _ in self.codex_scopes():
             path.parent.mkdir()

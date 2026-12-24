@@ -2,10 +2,11 @@ use crate::{NAME, storage};
 use anyhow::{Context, Result};
 use std::{
     env,
+    ops::Range,
     path::{Path, PathBuf},
 };
 use toml::Table;
-use toml_edit::{Array, DocumentMut, Item, Value, value};
+use toml_edit::{Array, Document, DocumentMut, Item, Value, value};
 
 const SERVERS: &str = "mcp_servers";
 
@@ -85,6 +86,45 @@ fn splice(text: &str, block: &str, old: Option<&toml::Value>) -> Option<String> 
     keep_comments(text, doc)
 }
 
+/// The part of `text` that holds nothing but the whole `entry`, from its own
+/// header to the next one, if the entry is written that way.
+fn section(text: &str, entry: &toml::Value) -> Option<Range<usize>> {
+    let doc = Document::parse(text).ok()?;
+    let start = doc.get(SERVERS)?.get(NAME)?.as_table()?.span()?.start;
+    let whole = Table::from_iter([(
+        SERVERS.to_owned(),
+        Table::from_iter([(NAME.to_owned(), entry.clone())]).into(),
+    )]);
+    text.get(start..)?
+        .match_indices('\n')
+        .map(|(index, _)| start + index + 1)
+        .filter(|&end| text[end..].trim_start().starts_with('['))
+        .chain([text.len()])
+        .find(|&end| toml::from_str::<Table>(&text[start..end]).is_ok_and(|t| t == whole))
+        .map(|end| start..end)
+}
+
+/// `toml_edit` groups dotted keys that share a prefix, so it can only write
+/// back a document whose keys are not interleaved.
+fn keeps_order(text: &str) -> bool {
+    let lines = |text: &str| text.replace("\r\n", "\n").trim_end().to_owned();
+    text.parse::<DocumentMut>()
+        .is_ok_and(|doc| lines(&doc.to_string()) == lines(text))
+}
+
+/// Change only the connector's entry, leaving the rest in its original order.
+fn splice_in_order(text: &str, block: &str, old: Option<&toml::Value>) -> Option<String> {
+    if let Some(range) = old.and_then(|old| section(text, old)) {
+        let current = &text[range.clone()];
+        let mut edited = splice(current, block, old)?;
+        if current.contains("\r\n") {
+            edited = edited.replace("\r\n", "\n").replace('\n', "\r\n");
+        }
+        return Some([&text[..range.start], &edited, &text[range.end..]].concat());
+    }
+    keeps_order(text).then(|| splice(text, block, old))?
+}
+
 /// Move comments that annotated a dropped setting above the entry, or to the
 /// end of the file when the entry has no header of its own.
 fn keep_comments(text: &str, mut doc: DocumentMut) -> Option<String> {
@@ -116,14 +156,14 @@ fn edit(text: &str, block: &str, update: bool) -> Option<(String, &'static str)>
     let (result, status) = match servers.insert(NAME.into(), entry.clone()) {
         Some(old) if old == entry => return Some((text.into(), "unchanged")),
         Some(_) if !update => return None,
-        Some(old) => (splice(text, block, Some(&old))?, "updated"),
+        Some(old) => (splice_in_order(text, block, Some(&old))?, "updated"),
         None => {
             let appended = append(text, block);
             // An inline server table cannot be extended by a header.
             let result = if toml::from_str::<Table>(&appended).is_ok() {
                 appended
             } else {
-                splice(text, block, None)?
+                splice_in_order(text, block, None)?
             };
             (result, "added")
         }

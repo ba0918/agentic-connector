@@ -33,13 +33,16 @@ agentic-connector setup claude user    # Claude Code
 agentic-connector setup opencode user  # OpenCode
 agentic-connector setup gemini user    # Antigravity CLI（agy）
 agentic-connector setup dsh user       # DeepSeek Harness
+agentic-connector setup codex user     # Codex
 ```
 
 メインを再起動し、「agentic-connector の `agents` で委譲先を一覧にして」と頼む。一覧が空なら、利用する ACP 対応 CLI を用意し、メインに `register` で委譲先と起動設定を登録してもらう。詳しくは[接続と登録](docs/spec/registration.md)を参照。
 
-プロジェクトだけに接続する場合は `agentic-connector setup claude project --project "$PWD"` を使う。OpenCode は `claude` を `opencode` に置き換える。Antigravity CLI と DeepSeek Harness はユーザー全体のみ対応する。DSH は全プロファイルで `$DSH_HOME/cordis.patch.yml`（既定は `~/.dsh/cordis.patch.yml`）を読み込む。
+プロジェクトだけに接続する場合は `agentic-connector setup claude project --project "$PWD"` を使う。OpenCode と Codex は `claude` を `opencode`、`codex` に置き換える。Codex の設定は `$CODEX_HOME/config.toml`（既定は `~/.codex/config.toml`）、プロジェクトの場合は `.codex/config.toml` に書き込む。プロジェクトの設定は、Codex でそのプロジェクトを信頼済みのときだけ読み込まれる。`setup` は信頼の有無を調べない。Antigravity CLI と DeepSeek Harness はユーザー全体のみ対応する。DSH は全プロファイルで `$DSH_HOME/cordis.patch.yml`（既定は `~/.dsh/cordis.patch.yml`）を読み込む。
 
 CLI で一括登録するには、MCP `register` の引数を JSON 配列にして `agentic-connector register --file seats.json` に渡す。`--file -` なら標準入力から読める。プロジェクト登録は `--project DIR`、既存の登録を置き換える場合は `--update` を指定する。結果は1件1行の JSON。競合や失敗があれば終了コードは非0で、成功分は残る。
+
+Codex に委譲するには、ACP アダプタの `codex-acp`（`@agentclientprotocol/codex-acp`）を `PATH` に用意してから [examples/codex/seats.json](examples/codex/seats.json) を登録する。`PATH` にある `codex` を使わせる場合は、`env` の引数に `CODEX_PATH=/path/to/codex`（絶対パス） を足す。
 
 ## 開いている別のメインに相談する
 

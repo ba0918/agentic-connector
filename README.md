@@ -35,13 +35,16 @@ agentic-connector setup claude user    # Claude Code
 agentic-connector setup opencode user  # OpenCode
 agentic-connector setup gemini user    # Antigravity CLI (agy)
 agentic-connector setup dsh user       # DeepSeek Harness
+agentic-connector setup codex user     # Codex
 ```
 
-For a project connection, use `agentic-connector setup claude project --project "$PWD"` or replace `claude` with `opencode`. Antigravity CLI and DeepSeek Harness support user scope only. DSH reads `$DSH_HOME/cordis.patch.yml` (default: `~/.dsh/cordis.patch.yml`) across all profiles.
+For a project connection, use `agentic-connector setup claude project --project "$PWD"` or replace `claude` with `opencode` or `codex`. Codex settings live in `$CODEX_HOME/config.toml` (default: `~/.codex/config.toml`) or the project’s `.codex/config.toml`. Codex loads project settings only when it trusts that project, and `setup` does not check this. Antigravity CLI and DeepSeek Harness support user scope only. DSH reads `$DSH_HOME/cordis.patch.yml` (default: `~/.dsh/cordis.patch.yml`) across all profiles.
 
 Restart the main agent and ask it to list destinations with `agents`. If the list is empty, install an ACP-capable CLI and ask the main agent to use `register` to configure a launch profile. A project registration replaces the entire user registration of the same name. The connection determines which registrations apply, even when a job runs in another worktree.
 
 To import destinations, pass a JSON array of MCP `register` arguments to `agentic-connector register --file seats.json` (`--file -` reads stdin). Use `--project DIR` for project entries and `--update` to replace existing registrations. The CLI prints one JSON result per entry and exits nonzero on any conflict or failure, keeping successful registrations.
+
+To delegate to Codex, register [examples/codex/seats.json](examples/codex/seats.json) after installing the `codex-acp` adapter (`@agentclientprotocol/codex-acp`) on `PATH`; to run the `codex` on your `PATH`, add `CODEX_PATH=/path/to/codex` to the `env` arguments.
 
 ## Message another open conversation
 

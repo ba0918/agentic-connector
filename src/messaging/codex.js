@@ -82,7 +82,7 @@ const sockets = () => readdirSync('.').filter((name) => name.endsWith('.sock')).
 const siblings = (identity) => sockets().filter((name) => name.startsWith(prefix(identity)));
 
 // Resolves to the answer, or undefined when no server listens on the socket.
-function request(name, message) {
+function request(name, message, timeout = 1500) {
   return new Promise((resolve) => {
     let raw = '';
     let connected = false;
@@ -91,7 +91,7 @@ function request(name, message) {
       client.end(JSON.stringify(message));
     });
     client.setEncoding('utf8');
-    client.setTimeout(1500, () => client.destroy());
+    client.setTimeout(timeout, () => client.destroy());
     client.on('data', (chunk) => raw += chunk);
     client.on('error', (error) => {
       if (error.code !== 'ECONNREFUSED') return;
@@ -101,6 +101,15 @@ function request(name, message) {
     });
     client.on('close', () => resolve(connected ? object(raw) : undefined));
   });
+}
+
+// Tells a screen that lost its connection from one that never had any.
+class View extends Screen {
+  async join(proc) {
+    const id = await super.join(proc);
+    if (id) this.known = true;
+    return id;
+  }
 }
 
 export async function hook(event, { identity = daemon(process.ppid), attempts = 30 } = {}) {
@@ -178,7 +187,7 @@ export function serve({
     old?.close();
     const waiting = new Map();
     const current = () => screens.get(session) === screen;
-    const screen = new Screen('codex', {
+    const screen = new View('codex', {
       service: identity,
       session,
       cwd,
@@ -222,12 +231,13 @@ export function serve({
     });
     screens.set(session, screen);
   }
-  function handle({ identity: from, sync, hook_event_name: name, session_id: session, cwd, prompt }) {
+  async function handle(message) {
+    const { identity: from, hook_event_name: name, session_id: session, cwd, prompt } = message;
     if (from !== identity) return {};
-    if (sync) {
+    if (message.sync) {
       return {
-        sessions: Array.from(screens.values(), ({ id, view }) => (
-          { session: view.session, cwd: view.cwd, joined: !!id }
+        sessions: Array.from(screens.values(), ({ id, known, view }) => (
+          { session: view.session, cwd: view.cwd, joined: !!id, lost: !id && !!known }
         )),
       };
     }
@@ -246,23 +256,30 @@ export function serve({
     // Report an acceptance before a new directory ends the participation.
     if (name === 'UserPromptSubmit' && screens.get(session)?.adapter.confirm(prompt)) {
       setImmediate(admit);
-    } else admit();
+    } else if (screens.has(session)) admit();
+    else await sync();
     return {};
   }
   // Hooks only reach the servers alive at that time. Learn earlier sessions
-  // from the others, but not while they are disconnected: a new view cannot
-  // revive a participation and would replace it.
+  // from the others. Do not join one while the others are disconnected from it:
+  // a new view cannot revive a participation and would replace it.
   async function sync() {
+    // Answer the hook that started this before it gives up.
+    const answers = await Promise.all(
+      siblings(identity).filter((name) => name !== own)
+        .map((name) => request(name, { identity, sync: true }, 1000)),
+    );
+    if (stopped) return;
+    const held = answers.flatMap((answer) => answer?.sessions ?? []);
     let pending = false;
-    await Promise.all(siblings(identity).filter((name) => name !== own).map(async (name) => {
-      const answer = await request(name, { identity, sync: true });
-      for (const { session, cwd, joined } of answer?.sessions ?? []) {
-        if (ended.has(session) || screens.has(session)) continue;
-        if (joined) join(session, cwd);
-        else pending = true;
-      }
-    }));
-    if (pending && !stopped) retry = setTimeout(sync, 1000);
+    for (const [session, cwd] of new Map([...held.map((s) => [s.session, s.cwd]), ...wanted])) {
+      if (ended.has(session) || screens.has(session)) continue;
+      const same = held.filter((s) => s.session === session && s.cwd === cwd);
+      if (same.some((s) => s.lost) && !same.some((s) => s.joined)) pending = true;
+      else join(session, cwd);
+    }
+    clearTimeout(retry);
+    if (pending) retry = setTimeout(sync, 1000);
   }
 
   const server = createServer({ allowHalfOpen: true }, (client) => {
@@ -274,7 +291,9 @@ export function serve({
       if (raw.length + chunk.length > 16 * 1024 * 1024) client.destroy();
       else raw += chunk;
     });
-    client.on('end', () => client.end(JSON.stringify(stopped ? {} : handle(object(raw)))));
+    client.on('end', async () => {
+      client.end(JSON.stringify(stopped ? {} : await handle(object(raw))));
+    });
   });
   const ready = new Promise((resolve) => {
     if (!identity) return resolve();

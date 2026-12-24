@@ -387,6 +387,25 @@ test('a new Codex MCP server does not replace a disconnected participation', asy
   assert.equal(host.peer('main').id, id);
 });
 
+test('a hook does not let a new Codex MCP server replace a disconnected participation', async (t) => {
+  const host = await codexHost(t);
+  const first = await host.serve('daemon');
+  await host.hook('daemon', 'SessionStart', 'main');
+  await host.until(() => host.online('main'));
+  const { id } = host.peer('main');
+  const retries = holdRetries(t, host);
+  for (const socket of host.connections) socket.destroy();
+  await host.until(() => retries.length === 1);
+  await host.serve('daemon');
+  await host.hook('daemon', 'UserPromptSubmit', 'main', { prompt: 'hello' });
+  const [reconnect, ...syncs] = retries;
+  reconnect();
+  assert.equal((await first.call('peers', {}, { threadId: 'main' })).session, 'main');
+  for (const sync of syncs) await sync();
+  await host.until(() => host.online('main') === 2);
+  assert.equal(host.peer('main').id, id);
+});
+
 test('Codex callers are identified only by the thread of the tool call', async (t) => {
   const host = await codexHost(t);
   const server = await host.serve('daemon');

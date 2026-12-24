@@ -1,4 +1,5 @@
 mod codex;
+pub(super) use codex::{Created, FILE};
 
 use super::{BASE, ID, Product};
 use crate::{
@@ -96,6 +97,7 @@ pub(super) fn evaluate(
     path: &Path,
     current: Option<&str>,
     action: Action,
+    created: &mut Created,
 ) -> Result<(String, bool)> {
     let entry = dir.join("index.js");
     let old = current.unwrap_or_default();
@@ -109,7 +111,7 @@ pub(super) fn evaluate(
         Product::Codex if path.ends_with("config.toml") => {
             return codex::server(old, dir, path, action);
         }
-        Product::Codex => return codex::hooks(current, &entry, action),
+        Product::Codex => return codex::hooks(current, &entry, action, created),
         Product::Opencode => update_array(&mut text, &["plugins"], &json!(dir), action)?,
         Product::Claude if path.ends_with(".claude.json") => server(
             &mut text,

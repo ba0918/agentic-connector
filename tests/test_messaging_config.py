@@ -337,18 +337,22 @@ trust_level = "trusted"
                    self.SETTINGS.replace("\n", "\r\n"), servers + "\n"]
         hook = '{"hooks":[{"type":"command","command":"echo"}]}'
         layouts = ["{}", '{ "hooks" : { "Stop" : [ ] } }\n', '{"a": 1, "hooks": {"SessionEnd": [ %s ]}}' % hook,
-                   '{"hooks": {"SessionEnd": [%s,\n%s], "Stop": []}, "z": 2}' % (hook, hook), '{\n  "z": 2\n}\n']
+                   '{"hooks": {"SessionEnd": [%s,\n%s], "Stop": []}, "z": 2}' % (hook, hook), '{\n  "z": 2\n}\n',
+                   '{"hooks": {}}', '{"hooks": {"SessionStart": []}}', None,
+                   '{"hooks": { "SessionEnd": [ ], "UserPromptSubmit": [%s] }, "z": 2}' % hook]
         for index in range(max(len(configs), len(layouts))):
             config, hooks = configs[index % len(configs)], layouts[index % len(layouts)]
             with self.subTest(config=config, hooks=hooks):
                 self.config.write_bytes(config.encode())
-                self.hooks.write_text(hooks)
+                self.hooks.unlink(missing_ok=True)
+                if hooks is not None:
+                    self.hooks.write_text(hooks)
                 self.run_cli("messaging", "enable", "codex")
                 self.assertTrue(self.enabled())
                 self.assertIn("agentic-message", tomllib.loads(self.config.read_bytes().decode())["mcp_servers"])
                 self.run_cli("messaging", "disable", "codex")
                 self.assertEqual(self.config.read_bytes().decode(), config)
-                self.assertEqual(self.hooks.read_text(), hooks)
+                self.assertEqual(self.hooks.read_text() if self.hooks.exists() else None, hooks)
 
     def test_settings_added_around_the_integration_survive_disable(self):
         self.config.write_text('model = "m"')

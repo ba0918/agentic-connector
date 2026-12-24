@@ -5,7 +5,7 @@ use jsonc_parser::{
     ast,
     common::{Range, Ranged},
 };
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 use toml_edit::{InlineTable, Value as TomlValue};
 
 // Codex starts MCP servers with a reduced environment. Name the directories
@@ -57,6 +57,12 @@ pub(super) fn server(old: &str, dir: &Path, path: &Path, action: Action) -> Resu
     Ok((text, found))
 }
 
+/// What enabling had to create around its hooks: the file, the `hooks` object
+/// and the events. `None` when an earlier version did not record it.
+pub(in super::super) type Created = Option<BTreeSet<String>>;
+pub(in super::super) const FILE: &str = "file";
+const HOOKS: &str = "hooks";
+
 fn property<'a>(object: &'a ast::Object<'a>, name: &str) -> Option<&'a ast::ObjectProp<'a>> {
     object.properties.iter().find(|p| p.name.as_str() == name)
 }
@@ -101,8 +107,9 @@ fn add(text: &mut String, event: &str, hook: &Value) -> Result<()> {
     Ok(())
 }
 
-/// Remove the hook, then the containers it leaves empty.
-fn remove(text: &mut String, event: &str, hook: &Value) -> Result<()> {
+/// Remove the hook, then the created containers it leaves empty.
+fn remove(text: &mut String, event: &str, hook: &Value, created: &Created) -> Result<()> {
+    let created = |name| created.as_ref().is_none_or(|names| names.contains(name));
     let source = text.clone();
     let parsed = parse(&source, false)?;
     let root = parsed.as_object().context("conflict")?;
@@ -113,7 +120,7 @@ fn remove(text: &mut String, event: &str, hook: &Value) -> Result<()> {
     let properties = |object: &ast::Object| -> Vec<Range> {
         object.properties.iter().map(Ranged::range).collect()
     };
-    let (items, range) = if elements.len() > 1 {
+    let (items, range) = if elements.len() > 1 || !created(event) {
         let index = elements
             .iter()
             .position(|item| unique(item).as_ref() == Some(hook))
@@ -121,7 +128,7 @@ fn remove(text: &mut String, event: &str, hook: &Value) -> Result<()> {
         let items: Vec<_> = elements.iter().map(Ranged::range).collect();
         cut(text, &items, index);
         return Ok(());
-    } else if events.properties.len() > 1 {
+    } else if events.properties.len() > 1 || !created(HOOKS) {
         (properties(events), list.range())
     } else {
         (properties(root), hooks.range())
@@ -134,7 +141,12 @@ fn remove(text: &mut String, event: &str, hook: &Value) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn hooks(old: Option<&str>, entry: &Path, action: Action) -> Result<(String, bool)> {
+pub(super) fn hooks(
+    old: Option<&str>,
+    entry: &Path,
+    action: Action,
+    created: &mut Created,
+) -> Result<(String, bool)> {
     let command = hook_command(entry)?;
     // Codex cuts a longer SessionEnd timeout to 3 seconds and warns each time.
     let wanted = [
@@ -175,10 +187,21 @@ pub(super) fn hooks(old: Option<&str>, entry: &Path, action: Action) -> Result<(
         "conflict: partial hooks"
     );
     let found = present > 0;
+    if action == Action::Enable && !found {
+        let events = wanted.iter().map(|(event, _)| *event);
+        let mut missing: BTreeSet<_> = events.filter(|e| !current.contains_key(*e)).collect();
+        if data.get(HOOKS).is_none() {
+            missing.insert(HOOKS);
+        }
+        if old.is_none() {
+            missing.insert(FILE);
+        }
+        *created = Some(missing.into_iter().map(str::to_owned).collect());
+    }
     if action.desired().is_some_and(|install| install != found) {
         for (event, hook) in &wanted {
             if found {
-                remove(&mut text, event, hook)?;
+                remove(&mut text, event, hook, created)?;
             } else {
                 add(&mut text, event, hook)?;
             }

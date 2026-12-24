@@ -47,7 +47,7 @@ pub(super) fn plan_install(product: Product, dir: &Path) -> Result<Vec<Edit>> {
     files.push(("tools.json", include_str!("../tools.json").to_owned()));
     let mut hashes = json!({});
     if !secret.try_exists()? {
-        edits.push((secret, None, format!("{}\n", uuid::Uuid::new_v4())));
+        edits.push((secret, None, format!("{}\n", uuid::Uuid::new_v4()).into()));
     }
     for (name, contents) in files {
         let path = dir.join(name);
@@ -60,8 +60,8 @@ pub(super) fn plan_install(product: Product, dir: &Path) -> Result<Vec<Edit>> {
         }
         let normalized = format!("{}\n", contents.strip_suffix('\n').unwrap_or(&contents));
         hashes[name] = json!(Sha256::digest(normalized.as_bytes()).as_slice());
-        edits.push((path, old, normalized));
+        edits.push((path, old, normalized.into()));
     }
-    edits.push((manifest, original, format!("{hashes}\n")));
+    edits.push((manifest, original, format!("{hashes}\n").into()));
     Ok(edits)
 }

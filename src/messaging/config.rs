@@ -7,14 +7,14 @@ use super::Product;
 use crate::{setup, storage};
 use anyhow::{Context, Result, ensure};
 pub(super) use auth::authenticate;
-use settings::Action;
+use settings::{Action, Created};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
-use transaction::{Edit, apply, snapshot};
+use transaction::{Content, Edit, apply, snapshot};
 
 const ID: &str = "agentic-message";
 const BASE: &str = "agentic-connector/messaging";
@@ -127,6 +127,7 @@ fn registered(product: Product, dir: &Path, path: &Path) -> Result<bool> {
         path,
         snapshot(path)?.as_deref(),
         Action::Inspect,
+        &mut None,
     )?;
     Ok(found)
 }
@@ -199,12 +200,43 @@ fn reconcile_profiles(
     Ok(Some(entry))
 }
 
+/// What enabling created in each settings file, kept next to the plugin so that
+/// disabling leaves alone what was there before.
+struct Record {
+    path: PathBuf,
+    original: Option<String>,
+    files: BTreeMap<PathBuf, Created>,
+}
+impl Record {
+    fn read(plugin: &Path) -> Result<Self> {
+        let path = plugin.join(".created");
+        let original = snapshot(&path)?;
+        let files = serde_json::from_str(original.as_deref().unwrap_or("{}"))
+            .context("conflict: invalid record of created settings")?;
+        Ok(Self {
+            path,
+            original,
+            files,
+        })
+    }
+    fn edit(self) -> Result<Option<Edit>> {
+        let new = if self.files.is_empty() {
+            Content::Removed
+        } else {
+            serde_json::to_string(&self.files)?.into()
+        };
+        let needed = self.original.is_some() || !self.files.is_empty();
+        Ok(needed.then_some((self.path, self.original, new)))
+    }
+}
+
 fn plan_settings(
     product: Product,
     targets: BTreeMap<PathBuf, SettingsTarget<'_>>,
     install: bool,
 ) -> Result<Vec<Edit>> {
     let mut edits = vec![];
+    let mut records = BTreeMap::new();
     for (path, target) in targets {
         if product == Product::Opencode {
             let parent = path.parent().context("invalid settings path")?;
@@ -217,11 +249,46 @@ fn plan_settings(
             (true, false) => Action::Disable,
         };
         let old = snapshot(&path)?;
-        let (new, found) =
-            settings::evaluate(product, target.plugin, &path, old.as_deref(), action)
-                .context("messaging settings conflict")?;
+        let mut created = None;
+        let tracked = target.selected && product == Product::Codex && path.ends_with("hooks.json");
+        if tracked {
+            if !records.contains_key(target.plugin) {
+                records.insert(target.plugin, Record::read(target.plugin)?);
+            }
+            created = records[target.plugin].files.get(&path).cloned().flatten();
+        }
+        let (new, found) = settings::evaluate(
+            product,
+            target.plugin,
+            &path,
+            old.as_deref(),
+            action,
+            &mut created,
+        )
+        .context("messaging settings conflict")?;
+        let ours = created
+            .as_ref()
+            .is_some_and(|names| names.contains(settings::FILE));
+        let new = if !install && ours && new.trim() == "{}" {
+            Content::Removed
+        } else {
+            new.into()
+        };
+        if tracked && let Some(record) = records.get_mut(target.plugin) {
+            record.files.remove(&path);
+            if install && created.is_some() {
+                record.files.insert(path.clone(), created);
+            }
+        }
         if target.selected && (found || install) {
             edits.push((path, old, new));
+        }
+    }
+    // An interrupted change may leave a record without hooks, not the reverse.
+    for record in records.into_values() {
+        if let Some(edit) = record.edit()? {
+            let index = if install { 0 } else { edits.len() };
+            edits.insert(index, edit);
         }
     }
     Ok(edits)
@@ -249,7 +316,7 @@ pub fn set(product: Product, install: bool) -> Result<()> {
     if !install {
         entries.clear();
     }
-    edits.push((registry, original, serde_json::to_string(&entries)?));
+    edits.push((registry, original, serde_json::to_string(&entries)?.into()));
     if let Some((dir, _)) = current {
         let mut managed = plugin::plan_install(product, &dir)?;
         managed.extend(edits);

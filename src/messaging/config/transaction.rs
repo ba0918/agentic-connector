@@ -5,7 +5,26 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) type Edit = (PathBuf, Option<String>, String);
+/// What an edit leaves at its path.
+pub(super) enum Content {
+    Text(String),
+    Removed,
+}
+impl<T: Into<String>> From<T> for Content {
+    fn from(text: T) -> Self {
+        Self::Text(text.into())
+    }
+}
+impl Content {
+    fn matches(&self, current: Option<&String>) -> bool {
+        match self {
+            Self::Text(text) => current == Some(text),
+            Self::Removed => current.is_none(),
+        }
+    }
+}
+
+pub(super) type Edit = (PathBuf, Option<String>, Content);
 
 pub(super) fn snapshot(path: &Path) -> Result<Option<String>> {
     ensure!(!path.is_symlink(), "conflict");
@@ -18,11 +37,11 @@ pub(super) fn snapshot(path: &Path) -> Result<Option<String>> {
 fn rollback(edits: &[Edit]) -> Result<()> {
     let mut failed = false;
     for (path, previous, written) in edits.iter().rev() {
-        if previous.as_ref() == Some(written) {
+        if written.matches(previous.as_ref()) {
             continue;
         }
         match snapshot(path) {
-            Ok(current) if current.as_ref() == Some(written) => {
+            Ok(current) if written.matches(current.as_ref()) => {
                 let restored = match previous {
                     Some(text) => storage::replace_exact(path, text),
                     None => fs::remove_file(path),
@@ -40,10 +59,14 @@ fn rollback(edits: &[Edit]) -> Result<()> {
 pub(super) fn apply(edits: &[Edit]) -> Result<()> {
     for (i, (path, old, new)) in edits.iter().enumerate() {
         let unchanged = snapshot(path).is_ok_and(|current| current == *old);
-        if unchanged && old.as_ref() == Some(new) {
+        if unchanged && new.matches(old.as_ref()) {
             continue;
         }
-        if !unchanged || storage::replace_exact(path, new).is_err() {
+        let write = || match new {
+            Content::Text(text) => storage::replace_exact(path, text),
+            Content::Removed => fs::remove_file(path),
+        };
+        if !unchanged || write().is_err() {
             rollback(&edits[..i + usize::from(unchanged)])?;
             anyhow::bail!("messaging settings conflict");
         }

@@ -106,10 +106,20 @@ test('Codex belongs to the nearest Codex ancestor only when it listens on a unix
     ['codex', 'app-server'], ['codex', 'app-server', '--listen', 'ws://127.0.0.1:1'],
     ['codex', 'exec', 'hello'], ['codex-acp'], ['node', 'app-server', '--listen', 'unix://'],
   ]) assert.equal(find(through(args)), undefined, args.join(' '));
-  assert.equal(find({
-    9: [7, ['sh']], 7: [6, ['/vendor/codex', 'exec', 'nested']], 6: [5, ['bash']],
-    5: [1, isolated], 1: [0, ['init']],
-  }), undefined);
+  for (const args of [
+    ['codex', 'exec', '--', 'app-server', '--listen=unix://'],
+    ['codex', '-c', 'app-server', 'exec', '--listen=unix://'],
+    ['codex', 'app-server', '--', '--listen=unix://'],
+    ['codex-acp', 'app-server', '--listen=unix://'],
+  ]) assert.equal(find(through(args)), undefined, args.join(' '));
+  for (const nested of [
+    ['/vendor/codex', 'exec', 'nested'], ['/opt/codex.real', 'exec', 'nested'],
+    ['node', '/opt/bin/codex-acp'],
+  ]) {
+    assert.equal(find({
+      9: [7, ['sh']], 7: [6, nested], 6: [5, ['bash']], 5: [1, isolated], 1: [0, ['init']],
+    }), undefined, nested.join(' '));
+  }
   assert.equal(daemon(9, { args() { throw new Error('gone'); } }), undefined);
 });
 

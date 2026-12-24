@@ -32,19 +32,32 @@ const processes = {
   identity: (pid) => `${readlinkSync('/proc/self/ns/pid')}:${service(pid)}`,
 };
 
+// The daemon runs `codex [options] app-server --listen unix://…`. Any other
+// option before the subcommand might take the next word as its value, so it
+// does not count as the daemon.
+function listens([program, ...args]) {
+  if (!/^codex(-(x86_64|aarch64)-.*)?$/.test(basename(program))) return false;
+  while (args[0]?.startsWith('-')) {
+    if (['-c', '--config', '--enable', '--disable'].includes(args[0])) args.shift();
+    else if (!/^--\w[\w-]*=/.test(args[0])) return false;
+    args.shift();
+  }
+  if (args.shift() !== 'app-server') return false;
+  const end = args.indexOf('--');
+  return (end < 0 ? args : args.slice(0, end)).some((arg, i) =>
+    arg.startsWith('--listen=unix://') || (arg === '--listen' && args[i + 1]?.startsWith('unix://'))
+  );
+}
+
 // Stop at the nearest Codex: `codex exec` or an adapter started inside an
-// interactive session also has that session's daemon further up.
+// interactive session also has that session's daemon further up. A renamed
+// executable or a script named after Codex may be one of these, so stop there too.
 export function daemon(pid, table = processes) {
   try {
     while (pid > 0) {
       const args = table.args(pid);
-      if (/^codex(-|$)/.test(basename(args[0]))) {
-        const command = args.indexOf('app-server', 1);
-        const listens = command > 0 && args.slice(command + 1).some((arg, i, rest) =>
-          arg.startsWith('--listen=unix://') ||
-          (arg === '--listen' && rest[i + 1]?.startsWith('unix://'))
-        );
-        return listens ? table.identity(pid) : undefined;
+      if (args.slice(0, 2).some((arg) => /^codex/.test(basename(arg)))) {
+        return listens(args) ? table.identity(pid) : undefined;
       }
       pid = table.parent(pid);
     }

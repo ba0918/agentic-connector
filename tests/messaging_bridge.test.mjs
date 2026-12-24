@@ -548,10 +548,11 @@ test('the Codex hook gives no prompt text to the MCP servers', async (t) => {
 });
 
 // Records an input when its command starts, not when the command is done.
-function launchedInputs(t, start = 'Agentic message from another main') {
+function launchedInputs(t) {
   const inputs = [], { spawn } = ChildProcess.prototype;
   t.mock.method(ChildProcess.prototype, 'spawn', function (options) {
-    if (options.args.at(-1).startsWith(start)) inputs.push(options.args.at(-1));
+    const [, command, , , , input] = options.args;
+    if (command === 'queue') inputs.push(input);
     return spawn.call(this, options);
   });
   return inputs;
@@ -570,6 +571,7 @@ test('Codex gets an input only once every MCP server of the daemon can confirm i
   requests.pass();
   requests.release();
   const [, , , , prompt] = await host.until(() => host.queued[0]);
+  assert.deepEqual(inputs, [prompt]);
   await host.hook('daemon', 'UserPromptSubmit', 'main', { prompt });
   assert.equal(await host.report(), 'delivered');
 });
@@ -581,7 +583,7 @@ test('a thread closed before Codex got its input leaves nothing queued', async (
   await host.until(() => host.online('main') === 2);
   const inputs = launchedInputs(t);
   const requests = holdRequests(t);
-  const thread = host.send('main', 'closed');
+  const thread = host.send('main', 'closed', 'withdrawn text');
   await requests.first;
   thread.close();
   // A tool call is answered after the notice before it.
@@ -589,7 +591,8 @@ test('a thread closed before Codex got its input leaves nothing queued', async (
   requests.pass();
   requests.release();
   assert.equal(await host.report('closed'), 'unknown');
-  assert.deepEqual(inputs, []);
+  // The recipient may still be told that the thread closed.
+  assert.ok(!inputs.some((input) => input.includes('withdrawn text')));
 });
 
 test('a Codex session that ended right after a confirmed input stays away', async (t) => {
@@ -698,7 +701,7 @@ test('Codex hears of a disconnect once, when no MCP server is left connected', a
   const servers = [await host.serve('daemon'), await host.serve('daemon')];
   await host.hook('daemon', 'SessionStart', 'main');
   await host.until(() => host.online('main') === 2);
-  const notices = launchedInputs(t, 'Agentic message status');
+  const notices = launchedInputs(t);
   const retries = holdRetries(t, host);
   const { views } = host.peer('main');
   const proofs = [...views.keys()];

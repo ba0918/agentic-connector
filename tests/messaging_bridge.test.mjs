@@ -327,7 +327,7 @@ test('Codex returns to its participation after a disconnect unless the session e
 
 test('a new Codex MCP server does not replace a disconnected participation', async (t) => {
   const host = await codexHost(t);
-  await host.serve('daemon');
+  const first = await host.serve('daemon');
   await host.hook('daemon', 'SessionStart', 'main');
   await host.until(() => host.online('main'));
   const { id } = host.peer('main');
@@ -338,7 +338,8 @@ test('a new Codex MCP server does not replace a disconnected participation', asy
   assert.equal(host.online('main'), 0);
   const [reconnect, sync] = retries;
   reconnect();
-  await host.until(() => host.online('main') === 1);
+  // The first server answers once it knows its participation.
+  assert.equal((await first.call('peers', {}, { threadId: 'main' })).session, 'main');
   await sync();
   await host.until(() => host.online('main') === 2);
   assert.equal(host.peer('main').id, id);

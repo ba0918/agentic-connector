@@ -107,13 +107,17 @@ fn read(path: &Path) -> Result<String> {
 
 pub fn enabled(product: Product) -> Result<bool> {
     let dir = root(product)?;
-    let paths = files(product, &dir)?;
-    let entry = (dir, paths);
     let account = super::account::directory()?;
     let registered = snapshot(&registrations(product, &account))?;
-    // Settings that messaging never touched cannot make it fail.
-    Ok(installations(registered.as_deref())?.contains(&entry)
-        && configured(product, &entry.0, &entry.1)?)
+    let entries = installations(registered.as_deref())?;
+    // Settings that messaging never touched cannot make it fail, not even
+    // while looking for them.
+    if !entries.iter().any(|(plugin, _)| *plugin == dir) {
+        return Ok(false);
+    }
+    let paths = files(product, &dir)?;
+    let entry = (dir, paths);
+    Ok(entries.contains(&entry) && configured(product, &entry.0, &entry.1)?)
 }
 
 fn registered(product: Product, dir: &Path, path: &Path) -> Result<bool> {

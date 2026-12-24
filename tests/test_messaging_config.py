@@ -403,6 +403,11 @@ trust_level = "trusted"
                 self.assertFalse(self.enabled())
                 path.unlink()
 
+    def test_status_reports_an_unusable_home_as_not_enabled(self):
+        self.home.rmdir()
+        self.home.write_text("")
+        self.assertFalse(self.enabled())
+
     def test_edited_integration_is_refused_by_disable(self):
         self.run_cli("messaging", "enable", "codex")
         config, hooks = self.config.read_text(), self.hooks.read_text()

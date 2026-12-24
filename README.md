@@ -44,7 +44,7 @@ Restart the main agent and ask it to list destinations with `agents`. If the lis
 
 To import destinations, pass a JSON array of MCP `register` arguments to `agentic-connector register --file seats.json` (`--file -` reads stdin). Use `--project DIR` for project entries and `--update` to replace existing registrations. The CLI prints one JSON result per entry and exits nonzero on any conflict or failure, keeping successful registrations.
 
-To delegate to Codex, register [examples/codex/seats.json](examples/codex/seats.json) after installing the `codex-acp` adapter (`@agentclientprotocol/codex-acp`) on `PATH`; to run the `codex` on your `PATH`, add `CODEX_PATH=/path/to/codex` to the `env` arguments.
+To delegate to Codex, register [examples/codex/seats.json](examples/codex/seats.json) after installing the `codex-acp` adapter (`@agentclientprotocol/codex-acp`) on `PATH`; to run the `codex` on your `PATH`, add `CODEX_PATH=/path/to/codex` to the `env` arguments. With this example’s `permission: deny`, a request in which Codex attempts a write can end as `cancelled` with no answer (observed with `codex-acp` 2.16.1).
 
 ## Message another open conversation
 

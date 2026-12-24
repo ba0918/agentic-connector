@@ -42,7 +42,7 @@ agentic-connector setup codex user     # Codex
 
 CLI で一括登録するには、MCP `register` の引数を JSON 配列にして `agentic-connector register --file seats.json` に渡す。`--file -` なら標準入力から読める。プロジェクト登録は `--project DIR`、既存の登録を置き換える場合は `--update` を指定する。結果は1件1行の JSON。競合や失敗があれば終了コードは非0で、成功分は残る。
 
-Codex に委譲するには、ACP アダプタの `codex-acp`（`@agentclientprotocol/codex-acp`）を `PATH` に用意してから [examples/codex/seats.json](examples/codex/seats.json) を登録する。`PATH` にある `codex` を使わせる場合は、`env` の引数に `CODEX_PATH=/path/to/codex`（絶対パス） を足す。
+Codex に委譲するには、ACP アダプタの `codex-acp`（`@agentclientprotocol/codex-acp`）を `PATH` に用意してから [examples/codex/seats.json](examples/codex/seats.json) を登録する。`PATH` にある `codex` を使わせる場合は、`env` の引数に `CODEX_PATH=/path/to/codex`（絶対パス） を足す。この例の `permission: deny` では、Codex が書き込みを試みた依頼は、回答を返さずに `cancelled` で終わることがある（`codex-acp` 2.16.1 で確認）。
 
 ## 開いている別のメインに相談する
 

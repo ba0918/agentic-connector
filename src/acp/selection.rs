@@ -268,7 +268,7 @@ mod tests {
     #[test]
     fn model_name_that_ends_in_brackets_is_still_selected_by_its_option() {
         let info = json!({
-            "models":{"currentModelId":"sonnet","availableModels":[{"modelId":"sonnet"},{"modelId":"opus[1m]"}]},
+            "models":{"currentModelId":"sonnet[high]","availableModels":[{"modelId":"sonnet[high]"},{"modelId":"opus[1m]"}]},
             "configOptions":[
                 {"id":"model","category":"model","currentValue":"sonnet",
                  "options":[{"value":"sonnet"},{"value":"opus[1m]"}]},

@@ -8,8 +8,9 @@ use jsonc_parser::{
 use std::{collections::BTreeSet, path::Path};
 use toml_edit::{InlineTable, Value as TomlValue};
 
-// Codex starts MCP servers with a reduced environment. Name the directories
-// this installation was made with, for the connector and for `codex queue`.
+// Codex might not pass these variables on to MCP servers. As a precaution, name
+// the directories this installation was made with, for the connector and for
+// `codex queue`.
 fn block(dir: &Path, path: &Path) -> Result<String> {
     let text = |path: Option<&Path>| {
         path.and_then(Path::to_str)

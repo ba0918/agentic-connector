@@ -4,7 +4,7 @@
 
 ### Added
 
-- Interactive Codex CLI sessions can exchange proposals with other open conversations through `agentic-connector messaging enable codex`. Trust the added hooks once in Codex's `/hooks`; a new session joins at its first prompt, and a resumed one when Codex reports its start. `codex exec`, delegated Codex and the VS Code extension do not join.
+- Interactive Codex CLI sessions can exchange proposals with other open conversations through `agentic-connector messaging enable codex`. Trust the added hooks once in Codex's `/hooks`; a new session joins at its first prompt, and a resumed one when Codex reports its start. `codex exec`, delegated Codex and the VS Code extension do not join. After updating from an earlier release, close every open conversation that uses messaging before reopening any: until the previous message relay has ended, Codex cannot join and its message tools return `relay_outdated`.
 
 ## [0.4.0] - 2026-12-24
 

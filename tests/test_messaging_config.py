@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import subprocess
 import tomllib
@@ -390,6 +391,10 @@ trust_level = "trusted"
             self.assertEqual((result.returncode, result.stdout), (3, f"{script}\nhook\nevent\n"))
         for result in run(empty):
             self.assertEqual((result.returncode, result.stdout), (0, ""))
+        if os.geteuid():
+            script.chmod(0)
+            for result in run(available):
+                self.assertEqual((result.returncode, result.stdout), (0, ""))
         script.unlink()
         for result in run(available):
             self.assertEqual((result.returncode, result.stdout), (0, ""))

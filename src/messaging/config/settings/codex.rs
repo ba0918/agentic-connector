@@ -60,7 +60,7 @@ pub(super) fn server(old: &str, dir: &Path, path: &Path, action: Action) -> Resu
     );
     let text = match (action, found) {
         (Action::Enable, false) => codex::add(old, ID, &block).context("conflict")?,
-        (Action::Disable, true) => codex::remove(old, ID, &block, TOOLS).context("conflict")?,
+        (Action::Disable, true) => codex::remove(old, ID).context("conflict")?,
         _ => old.to_owned(),
     };
     Ok((text, found))

@@ -203,76 +203,97 @@ pub(crate) fn add(text: &str, name: &str, block: &str) -> Option<String> {
     edit(text, name, block, false, append).map(|(result, _)| result)
 }
 
-/// Collect the lines of `table`: its header with everything up to the next one,
-/// or each setting when a header elsewhere covers it.
-fn regions(table: &toml_edit::Table, found: &mut Vec<Range<usize>>) {
-    let mut own = vec![];
+/// Collect the parts of the text that hold `table`: from each of its headers to
+/// the last setting below it, or a setting alone when its header is not part of
+/// the table. `own` takes the settings below the header that `table` is part of.
+fn parts(table: &toml_edit::Table, own: &mut Vec<Range<usize>>, found: &mut Vec<Range<usize>>) {
+    if table.is_dotted() {
+        return settings(table, own, found);
+    }
+    let mut below = vec![];
+    settings(table, &mut below, found);
+    match table.span().filter(|_| !table.is_implicit()) {
+        Some(header) => {
+            let end = below
+                .iter()
+                .map(|part| part.end)
+                .fold(header.end, usize::max);
+            found.push(header.start..end);
+        }
+        None => found.append(&mut below),
+    }
+}
+
+fn settings(table: &toml_edit::Table, own: &mut Vec<Range<usize>>, found: &mut Vec<Range<usize>>) {
     for (key, item) in table.iter() {
         match item {
-            Item::Table(table) if table.is_dotted() => regions(table, &mut own),
-            Item::Table(table) => regions(table, found),
+            Item::Table(table) => parts(table, own, found),
+            Item::ArrayOfTables(tables) => tables.iter().for_each(|table| parts(table, own, found)),
             _ => {
-                let start = table.key(key).and_then(Key::span);
+                let key = table.key(key).and_then(Key::span);
                 own.extend(
-                    start
-                        .zip(item.span())
+                    key.zip(item.span())
                         .map(|(key, value)| key.start..value.end),
                 );
             }
         }
     }
-    let header = table
-        .span()
-        .filter(|_| !table.is_dotted() && !table.is_implicit());
-    match header {
-        Some(header) => {
-            let end = own
-                .iter()
-                .map(|range| range.end)
-                .fold(header.end, usize::max);
-            found.push(header.start..end);
-        }
-        None => found.append(&mut own),
-    }
 }
 
-/// Cut the table `key` out of the entry, leaving only its comments.
-fn without_table(text: &str, name: &str, key: &str) -> Option<String> {
+fn without_line_end(text: &str) -> Option<&str> {
+    let line = text.strip_suffix('\n')?;
+    Some(line.strip_suffix('\r').unwrap_or(line))
+}
+
+/// The comments in `lines` with their own line ends, and with their indentation
+/// where nothing else precedes them.
+fn comment_lines(lines: &str) -> String {
+    let line_start = |index: usize| lines[..index].rfind('\n').map_or(0, |end| end + 1);
+    toml_parser::Source::new(lines)
+        .lex()
+        .filter(|token| token.kind() == toml_parser::lexer::TokenKind::Comment)
+        .filter_map(|token| {
+            let comment = token.span().start();
+            let line = line_start(comment);
+            let blank = lines[line..comment].trim().is_empty();
+            lines[if blank { line } else { comment }..]
+                .split_inclusive('\n')
+                .next()
+        })
+        .collect()
+}
+
+/// Cut the entry out of the text it is written in, leaving its comments. `None`
+/// when it is part of an inline table.
+fn cut(text: &str, name: &str) -> Option<String> {
     let doc = Document::parse(text).ok()?;
-    let entry = doc.get(SERVERS)?.get(name)?.as_table_like()?;
-    let mut found = vec![];
-    match entry.get(key)? {
-        Item::Table(table) => regions(table, &mut found),
-        item => found.push(entry.key(key)?.span()?.start..item.span()?.end),
-    }
-    found.sort_by_key(|range| range.start);
+    let entry = doc.get(SERVERS)?.get(name)?.as_table()?;
+    let (mut own, mut found) = (vec![], vec![]);
+    parts(entry, &mut own, &mut found);
+    found.append(&mut own);
+    found.sort_by_key(|part| part.start);
+    let header = entry.span()?.start;
     let mut result = text.to_owned();
-    for range in found.into_iter().rev() {
-        let mut start = text[..range.start].rfind('\n').map_or(0, |index| index + 1);
-        let end = text[range.end..]
+    for part in found.into_iter().rev() {
+        let start = text[..part.start].rfind('\n').map_or(0, |end| end + 1);
+        let end = text[part.end..]
             .find('\n')
-            .map_or(text.len(), |index| range.end + index + 1);
-        let kept: String = comments(&text[start..end])
-            .iter()
-            .map(|comment| format!("{comment}\n"))
-            .collect();
-        if kept.is_empty() {
-            // The empty line that separated the table goes with it.
-            let before = &text[..start];
-            let line = before.strip_suffix('\n').unwrap_or(before);
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            if line.ends_with('\n') {
-                start = line.len();
-            }
-        }
-        result.replace_range(start..end, &kept);
+            .map_or(text.len(), |index| part.end + index + 1);
+        let kept = comment_lines(&text[start..end]);
+        let last = part.start == header && result.len() == end;
+        // The empty line that `add` or the person put before it goes as well, or
+        // the line end that `add` gave to a text without one.
+        let before = without_line_end(&text[..start])
+            .filter(|before| kept.is_empty() && (last || before.ends_with('\n')));
+        // A later part may have taken the line end of this one.
+        let end = end.min(result.len());
+        result.replace_range(before.map_or(start, str::len)..end, &kept);
     }
     Some(result)
 }
 
-/// Remove the entry `block` describes, together with its table `extra` if there
-/// is one, without changing anything else.
-pub(crate) fn remove(text: &str, name: &str, block: &str, extra: &str) -> Option<String> {
+/// Remove the entry with everything in it, without changing anything else.
+pub(crate) fn remove(text: &str, name: &str) -> Option<String> {
     let without = |text: &str| {
         let mut settings: Table = toml::from_str(text).ok()?;
         if let Some(servers) = settings.get_mut(SERVERS) {
@@ -290,16 +311,7 @@ pub(crate) fn remove(text: &str, name: &str, block: &str, extra: &str) -> Option
             && without(result).as_ref() == Some(&expected)
             && lost_comments(text, result).is_empty()
     };
-    let plain = without_table(text, name, extra);
-    let plain = plain.as_deref().unwrap_or(text);
-    let cut = plain.match_indices(block).map(|(start, _)| {
-        let (mut before, after) = (&plain[..start], &plain[start + block.len()..]);
-        if before.ends_with("\n\n") || after.is_empty() {
-            before = before.strip_suffix('\n').unwrap_or(before);
-        }
-        [before, after].concat()
-    });
-    cut.into_iter().find(valid).or_else(|| {
+    cut(text, name).filter(valid).or_else(|| {
         let mut doc: DocumentMut = text.parse().ok()?;
         doc.get_mut(SERVERS)?.as_table_like_mut()?.remove(name)?;
         Some(doc.to_string()).filter(|result| keeps_order(text) && valid(result))

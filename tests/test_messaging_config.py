@@ -421,6 +421,47 @@ trust_level = "trusted"
                     kept = "\n" if left and original and not original.endswith("\n") else ""
                     self.assertEqual(self.config.read_bytes().decode(), original + kept + left)
 
+    def test_disable_keeps_every_byte_outside_the_registration(self):
+        tools = "[mcp_servers.agentic-message.tools"
+        peers = f'{tools}.peers]\napproval_mode = "approve"\n'
+        marked = peers.replace("]\n", "] # keep\n")
+        reply = f'{tools}.reply]\napproval_mode = "approve"\n'
+        dotted, sub = f"{tools}]\npeers.a = 1\n", f"{tools}.peers.sub]\nb = 2\n"
+        rules = f"[[{tools[1:]}.peers.rules]]\na = 1\n"
+        other, last = "[other]\nk = 1\n", "\n[other]\nx = 1"
+
+        def crlf(text):
+            return text.replace("\n", "\r\n")
+        original = 'model = "m"\n'
+        # What becomes of the enabled settings, and what disabling leaves.
+        cases = {
+            "all CRLF": (lambda text: crlf(text + last), crlf(original + last)),
+            "all CRLF with approvals": (lambda text: crlf(f"{text}\n{peers}{last}"), crlf(original + last)),
+            "all CRLF with a comment": (lambda text: crlf(f"{text}\n{marked}{last}"),
+                                        crlf(f"{original}\n# keep\n{last}")),
+            "CRLF approvals": (lambda text: f"{text}\n{crlf(marked)}", f"{original}\n# keep\r\n"),
+            "comment at the end": (lambda text: f"{text}\n{crlf(peers).rstrip()} # keep", f"{original}\n# keep"),
+            "indented comment": (lambda text: f"{text}\n{peers}  # keep\nx = 1\n", f"{original}\n  # keep\n"),
+            "comment in the registration": (lambda text: text.replace('"node"', '"node" # keep'),
+                                            f"{original}\n# keep\n"),
+            "nested tables": (lambda text: f"{text}\n{dotted}\n{reply}\n{sub}", original),
+            "nested tables apart": (lambda text: f"{text}\n{dotted}\n{other}\n{reply}\n{sub}",
+                                    f"{original}\n{other}"),
+            "approvals first": (lambda text: text.replace("[mcp_servers.agentic", f"{peers}[mcp_servers.agentic"),
+                                original),
+            "arrays of tables": (lambda text: f"{text}\n{rules}\n{rules}\n{other}", f"{original}\n{other}"),
+        }
+        for name, (edit, left) in cases.items():
+            with self.subTest(name):
+                self.config.write_text(original)
+                self.run_cli("messaging", "enable", "codex")
+                self.config.write_bytes(edit(self.config.read_text()).encode())
+                before = self.snapshot()
+                self.run_cli("messaging", "enable", "codex")
+                self.assertEqual(self.snapshot(), before)
+                self.run_cli("messaging", "disable", "codex")
+                self.assertEqual(self.config.read_bytes().decode(), left)
+
     def test_tool_approvals_hide_no_other_change_of_the_registration(self):
         self.run_cli("messaging", "enable", "codex")
         enabled = self.config.read_text()

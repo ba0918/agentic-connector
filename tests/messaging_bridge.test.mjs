@@ -453,7 +453,6 @@ test('waiting Codex sessions let the relay of an earlier release end', async (t)
   const host = await codexHost(t);
   host.outdated = true;
   for (const identity of ['one', 'two']) await host.serve(identity);
-  // Time stands still between the attempts. These start evenly spread.
   let now = 0;
   const retries = [];
   t.mock.method(Date, 'now', () => now);
@@ -461,21 +460,22 @@ test('waiting Codex sessions let the relay of an earlier release end', async (t)
     retries.push({ run, due: now + ms });
     host.changed();
   });
-  for (let i = 0; i < 8; i++, now += 125) {
-    await host.hook(i % 2 ? 'one' : 'two', 'SessionStart', `session-${i}`);
-    await host.until(() => retries.length === i + 1);
+  // That relay ends after 250 ms without a connection. However spread over a
+  // period the sessions begin to wait, they must all try again at one instant.
+  let period = 0;
+  let begin = Array.from({ length: 8 }, (_, i) => () =>
+    host.hook(i % 2 ? 'one' : 'two', 'SessionStart', `session-${i}`));
+  for (let round = 0; round < 3; round++) {
+    for (const [i, wait] of begin.entries()) {
+      now = (round + i / begin.length) * period;
+      await wait();
+      await host.until(() => retries.length === i + 1);
+      period ||= retries[0].due;
+    }
+    assert.deepEqual(retries.map(({ due }) => due), begin.map(() => (round + 1) * period));
+    begin = retries.splice(0).map(({ run }) => run);
   }
-  now -= 125;
-  // That relay ends after 250 ms without a connection.
-  let quiet = 0;
-  for (let i = 0; i < 24; i++) {
-    const { run, due } = retries.sort((a, b) => a.due - b.due).shift();
-    quiet = Math.max(quiet, due - now);
-    now = due;
-    run();
-    await host.until(() => retries.length === 8);
-  }
-  assert.ok(quiet >= 1000, `at most ${quiet} ms without a connection`);
+  assert.ok(period > 250, `only ${period} ms between the attempts`);
 });
 
 test('Codex callers are identified only by the thread of the tool call', async (t) => {

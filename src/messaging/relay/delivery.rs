@@ -69,7 +69,11 @@ impl Hub {
         let key = self.awaiting.get(message).filter(|key| {
             self.threads.get(*key).is_some_and(|thread| {
                 thread.record.last == message
-                    && thread.pending.as_ref().is_some_and(|p| p.screen == id)
+                    && thread.pending.as_ref().is_some_and(|p| {
+                        let to = &thread.record.parties[1 - thread.turn.next];
+                        let accepted = r["method"] == "delivered" && p.unsent.is_none();
+                        self.can_confirm(id, p.screen, to, accepted)
+                    })
             })
         });
         let Some(mut t) = key.and_then(|key| self.threads.remove(key)) else {

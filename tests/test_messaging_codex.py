@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from time import sleep
 import unittest
 
 from tests.messaging_support import MessagingCase
@@ -29,7 +30,7 @@ class Codex(MessagingCase):
         fake.write_text(f"""#!{sys.executable}
 import json, os, sys
 with open({str(self.queued)!r}, "w") as out:
-    json.dump([sys.argv[1:], os.environ["CODEX_HOME"]], out)
+    json.dump([sys.argv[1:], os.environ["CODEX_HOME"], os.getppid()], out)
 """)
         fake.chmod(0o700)
         node = str(Path(shutil.which("node")).parent)
@@ -73,7 +74,7 @@ with open({str(self.queued)!r}, "w") as out:
         self.assertEqual((peer["product"], peer["title"], peer["cwd"]), ("codex", "main", str(self.work)))
         self.assertEqual(self.participants(), 1)
         sent = self.sender.call("send_message", to=peer["id"], subject="s", text="proposal")
-        args, home = json.loads(self.queued.read_text())
+        args, home, _ = json.loads(self.queued.read_text())
         self.assertEqual((args[:4], home), (["queue", "--thread", "main", "--message"], self.env["CODEX_HOME"]))
         self.assertEqual(self.sender.call("thread_status", thread=sent["thread"])["delivery"], "pending")
         codex(hook=self.event("UserPromptSubmit", prompt=args[4]))
@@ -94,6 +95,30 @@ with open({str(self.queued)!r}, "w") as out:
         notice = self.sender.read()
         self.assertEqual((notice["thread"], notice["delivery"], notice["state"]),
                          (sent["thread"], "unknown", "closed"))
+
+    def test_queued_input_outlives_the_server_that_queued_it(self):
+        codex = self.interactive()
+        codex(hook=self.event("SessionStart"))
+        peer = self.peer(codex)
+
+        def join(index):
+            # A new screen learns the open sessions from the other server.
+            while codex(call=["peers", {}, {"threadId": "main"}, index]) == {"error": "unknown_caller"}:
+                sleep(0.02)
+
+        codex(screen=True)
+        join(1)
+        sent = self.sender.call("send_message", to=peer["id"], subject="s", text="proposal")
+        args, _, owner = json.loads(self.queued.read_text())
+        codex(close_owner=owner)
+        # The last one starts after the input was queued.
+        codex(screen=True)
+        join(1)
+        codex(close=0)
+        self.assertEqual(self.sender.call("thread_status", thread=sent["thread"])["delivery"], "pending")
+        codex(hook=self.event("UserPromptSubmit", prompt=args[4]))
+        status = self.sender.call("thread_status", thread=sent["thread"])
+        self.assertEqual((status["delivery"], status["state"]), ("delivered", "open"))
 
     def test_daemons_in_separate_pid_namespaces_and_exec_stay_apart(self):
         first, second = self.interactive(), self.interactive()

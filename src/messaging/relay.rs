@@ -125,6 +125,19 @@ impl Thread {
         let next = (self.turn.state != State::Closed).then_some(self.turn.next);
         self.record.status(self.turn.label(), next)
     }
+    /// Let another screen report an input that `from` handed to the product.
+    fn hand_over(&mut self, from: usize, to: usize) -> bool {
+        let screen = match (&mut self.pending, &mut self.continuation) {
+            (Some(p), _) if p.unsent.is_none() => &mut p.screen,
+            (None, Some(p)) => &mut p.screen,
+            _ => return false,
+        };
+        let held = *screen == from;
+        if held {
+            *screen = to;
+        }
+        held
+    }
     fn persist(&mut self) {
         if let Some(a) = &mut self.record.archive
             && a.update(self.turn.label(), self.record.delivery).is_err()
@@ -170,6 +183,19 @@ impl Hub {
                 caller: false,
             },
         );
+    }
+    /// Codex reports an accepted prompt to every screen of the session, not only
+    /// to the one that queued it.
+    fn confirms_together(&self, peer: &str) -> bool {
+        self.peers
+            .get(peer)
+            .is_some_and(|p| p.public["product"] == Product::Codex.name())
+    }
+    fn can_confirm(&self, id: usize, screen: usize, peer: &str, accepted: bool) -> bool {
+        screen == id
+            || (accepted
+                && self.confirms_together(peer)
+                && self.clients.get(&id).is_some_and(|c| c.peer == peer))
     }
     pub fn empty(&self) -> bool {
         self.clients.is_empty()

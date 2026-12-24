@@ -14,8 +14,27 @@ config = tomllib.loads((home / "config.toml").read_text())["mcp_servers"]["agent
 hooks = json.loads((home / "hooks.json").read_text())["hooks"]
 # Codex passes only a few variables to MCP servers besides the configured ones.
 reduced = {name: os.environ[name] for name in ("HOME", "PATH")}
-server = subprocess.Popen(["sh", "-c", '"$@"; exit', "wrapper", config["command"], *config["args"]],
-                          env=reduced | config["env"], stdin=-1, stdout=-1, text=True)
+servers = []
+
+
+def screen():
+    servers.append(subprocess.Popen(
+        ["sh", "-c", '"$@"; exit', "wrapper", config["command"], *config["args"]],
+        env=reduced | config["env"], stdin=-1, stdout=-1, text=True))
+
+
+def close(server):
+    server.stdin.close()
+    server.wait()
+
+
+def close_owner(child):
+    # The connector's process is the child of its wrapper.
+    stat = Path(f"/proc/{child}/stat").read_text()
+    wrapper = int(stat.rpartition(")")[2].split()[1])
+    owner, = [server for server in servers if server.pid == wrapper]
+    servers.remove(owner)
+    close(owner)
 
 
 def hook(**event):
@@ -25,17 +44,21 @@ def hook(**event):
                            check=True, timeout=item["timeout"])
 
 
-def call(name, arguments, meta):
+def call(name, arguments, meta, index=0):
+    server = servers[index]
     print(json.dumps(dict(jsonrpc="2.0", id=1, method="tools/call",
                           params=dict(name=name, arguments=arguments, _meta=meta))),
           file=server.stdin, flush=True)
     return json.loads(json.loads(server.stdout.readline())["result"]["content"][0]["text"])
 
 
+ACTIONS = {"hook": lambda event: hook(**event), "call": lambda args: call(*args),
+           "screen": lambda _: screen(), "close_owner": close_owner,
+           "close": lambda index: close(servers.pop(index))}
+screen()
 print(json.dumps(sys.orig_argv), flush=True)
 for line in sys.stdin:
-    request = json.loads(line)
-    print(json.dumps(hook(**request["hook"]) if "hook" in request else call(*request["call"])),
-          flush=True)
-server.stdin.close()
-server.wait()
+    (action, value), = json.loads(line).items()
+    print(json.dumps(ACTIONS[action](value)), flush=True)
+for server in servers:
+    close(server)

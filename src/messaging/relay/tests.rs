@@ -72,3 +72,46 @@ fn expired_view_cannot_reclaim_participation() -> std::io::Result<()> {
     assert_ne!(hub.join(2, &view)["id"], before["id"]);
     Ok(())
 }
+
+#[test]
+fn another_codex_screen_confirms_a_resume_after_the_first_one_exits() -> std::io::Result<()> {
+    let mut hub = Hub::default();
+    let (socket, _reader) = UnixStream::pair()?;
+    let mut peers = vec![];
+    for (id, session, proof) in [(0, "a", "a"), (1, "b", "first"), (2, "b", "second")] {
+        hub.add(id, socket.try_clone()?);
+        hub.input(id, &json!({"product":"codex"}));
+        let view = json!({"session":session,"service":"daemon","proof":proof,"cwd":"/work","binding":"private"});
+        peers.push(string(&hub.join(id, &view), "id").to_owned());
+    }
+    let mut turn = Turn::default();
+    turn.delivered(Kind::Proposal, "proposal");
+    turn.state = State::Paused;
+    hub.store_thread(Thread {
+        subject: "topic".into(),
+        turn,
+        record: ThreadRecord {
+            id: "discussion".into(),
+            parties: [peers[0].clone(), peers[1].clone()],
+            last: "proposal".into(),
+            delivery: "delivered",
+            reason: "",
+            archive: None,
+        },
+        originals: None,
+        pending: None,
+        continuation: Some(Continuation {
+            early: vec![],
+            token: "token".into(),
+            screen: 1,
+            caller: 0,
+            request: json!({"tag":"resume"}),
+            since: Instant::now(),
+        }),
+    });
+    hub.remove(1);
+    let report = json!({"thread":"discussion","control":"token","status":"delivered"});
+    hub.input(2, &json!({"method":"continued","params":report}));
+    assert_eq!(hub.threads["discussion"].turn.label(), "open");
+    Ok(())
+}

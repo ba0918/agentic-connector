@@ -76,9 +76,9 @@ function enter() {
   }
   process.chdir(root);
 }
-const prefix = (identity) =>
-  createHash('sha256').update(identity).digest('hex').slice(0, 32) + '-';
+const prefix = (identity) => digest(identity).slice(0, 32) + '-';
 const sockets = () => readdirSync('.').filter((name) => name.endsWith('.sock')).sort();
+const digest = (text) => createHash('sha256').update(text).digest('hex');
 const siblings = (identity) => sockets().filter((name) => name.startsWith(prefix(identity)));
 
 // Resolves to the answer, or undefined when no server gave one.
@@ -141,6 +141,9 @@ export function serve({
   const ended = new Set();
   // Sessions reported by a hook that this server has yet to join.
   const wanted = new Map();
+  // Inputs handed to `codex queue`, by the digest of their text. Every server
+  // knows them all, so the hook still confirms one after its own server exits.
+  const inputs = new Map();
   let own;
   let retry;
   let stopped = false;
@@ -180,12 +183,35 @@ export function serve({
     }
     return false;
   }
+  function keep(entries) {
+    for (const [key, input] of entries) {
+      if (!ended.has(input.session) && !inputs.has(key)) inputs.set(key, input);
+    }
+  }
+  function forget(session, thread) {
+    for (const [key, input] of inputs) {
+      if (input.session !== session || (thread && input.thread !== thread)) continue;
+      inputs.delete(key);
+      input.resolve?.('unknown');
+    }
+  }
+  function confirm(session, prompt) {
+    const key = digest(prompt);
+    const input = inputs.get(key);
+    const screen = screens.get(session);
+    if (input?.session !== session || !screen) return false;
+    inputs.delete(key);
+    const { thread, message, control, resolve } = input;
+    if (resolve) resolve('delivered');
+    else if (control) screen.write('continued', { thread, control, status: 'delivered' });
+    else screen.write('delivered', { message });
+    return true;
+  }
   function join(session, cwd) {
     wanted.delete(session);
     const old = screens.get(session);
     if (stopped || old?.view.cwd === cwd) return;
     old?.close();
-    const waiting = new Map();
     const current = () => screens.get(session) === screen;
     const screen = new View('codex', {
       service: identity,
@@ -196,27 +222,24 @@ export function serve({
     }, {
       check: current,
       current,
-      confirm(prompt) {
-        waiting.get(prompt)?.resolve('delivered');
-        return waiting.has(prompt);
-      },
-      async deliver(text, { thread }) {
-        const confirmed = new Promise((resolve) => waiting.set(text, { thread, resolve }));
+      async deliver(text, { thread, message, control }) {
+        const key = digest(text);
+        const input = { session, thread, message, control };
+        const confirmed = new Promise((resolve) => inputs.set(key, { ...input, resolve }));
+        for (const name of siblings(identity)) {
+          if (name !== own) request(name, { identity, input: [key, input] });
+        }
         const queued = queue(session, text).then((status) =>
           status === 'queued' ? confirmed : status
         );
         try {
           return await Promise.race([confirmed, queued]);
         } finally {
-          waiting.delete(text);
+          inputs.delete(key);
         }
       },
       async notify(event) {
-        if (event.state === 'closed' || !event.message) {
-          for (const { thread, resolve } of waiting.values()) {
-            if (thread === event.thread) resolve('unknown');
-          }
-        }
+        if (event.state === 'closed' || !event.message) forget(session, event.thread);
         if (await announcer(session, event) && current()) {
           await queue(
             session,
@@ -226,7 +249,7 @@ export function serve({
       },
       dispose() {
         if (current()) screens.delete(session);
-        for (const { resolve } of waiting.values()) resolve('unknown');
+        forget(session);
       },
     });
     screens.set(session, screen);
@@ -239,13 +262,19 @@ export function serve({
         sessions: Array.from(screens.values(), ({ id, known, view }) => (
           { session: view.session, cwd: view.cwd, joined: !!id, lost: !id && !!known }
         )),
+        inputs: [...inputs],
       };
+    }
+    if (message.input) {
+      keep([message.input]);
+      return {};
     }
     if (typeof session !== 'string' || !session || !EVENTS.includes(name)) return {};
     if (name === 'SessionEnd') {
       ended.add(session);
       wanted.delete(session);
       screens.get(session)?.close();
+      forget(session);
       return {};
     }
     ended.delete(session);
@@ -254,7 +283,7 @@ export function serve({
     // A later event for the session may arrive first and settle this one.
     const admit = () => wanted.has(session) && join(session, wanted.get(session));
     // Report an acceptance before a new directory ends the participation.
-    if (name === 'UserPromptSubmit' && screens.get(session)?.adapter.confirm(prompt)) {
+    if (name === 'UserPromptSubmit' && typeof prompt === 'string' && confirm(session, prompt)) {
       setImmediate(admit);
     } else if (screens.has(session)) admit();
     else await sync();
@@ -270,6 +299,7 @@ export function serve({
         .map((name) => request(name, { identity, sync: true }, 1000)),
     );
     if (stopped) return;
+    keep(answers.flatMap((answer) => answer?.inputs ?? []));
     const held = answers.flatMap((answer) => answer?.sessions ?? []);
     let pending = false;
     for (const [session, cwd] of new Map([...held.map((s) => [s.session, s.cwd]), ...wanted])) {

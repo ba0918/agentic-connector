@@ -65,12 +65,13 @@ impl Hub {
     }
     pub(super) fn continued(&mut self, id: usize, args: &Value) {
         let key = string(args, "thread");
-        if !self
-            .threads
-            .get(key)
-            .and_then(|t| t.continuation.as_ref())
-            .is_some_and(|p| p.screen == id && p.token == args["control"])
-        {
+        if !self.threads.get(key).is_some_and(|t| {
+            let to = &t.record.parties[t.turn.next];
+            t.continuation.as_ref().is_some_and(|p| {
+                p.token == args["control"]
+                    && self.can_confirm(id, p.screen, to, args["status"] == "delivered")
+            })
+        }) {
             return;
         }
         let Some(mut t) = self.threads.remove(key) else {

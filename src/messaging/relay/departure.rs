@@ -26,6 +26,13 @@ impl Hub {
                 })
             });
             if !last
+                && !lost_original
+                && self.confirms_together(me)
+                && let Some(other) = self.peers.get(me).and_then(Peer::screen)
+                && t.hand_over(id, other)
+            {
+                // Another screen can still report the acceptance.
+            } else if !last
                 && let Some(p) = &mut t.pending
                 && p.unsent.is_some()
                 && p.screen == id

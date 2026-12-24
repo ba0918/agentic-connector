@@ -100,12 +100,12 @@ fn read(path: &Path) -> Result<String> {
 pub fn enabled(product: Product) -> Result<bool> {
     let dir = root(product)?;
     let paths = files(product, &dir)?;
-    if !configured(product, &dir, &paths)? {
-        return Ok(false);
-    }
+    let entry = (dir, paths);
     let account = super::account::directory()?;
     let registered = snapshot(&registrations(product, &account))?;
-    Ok(installations(registered.as_deref())?.contains(&(dir, paths)))
+    // Settings that messaging never touched cannot make it fail.
+    Ok(installations(registered.as_deref())?.contains(&entry)
+        && configured(product, &entry.0, &entry.1)?)
 }
 
 fn registered(product: Product, dir: &Path, path: &Path) -> Result<bool> {

@@ -1,7 +1,7 @@
 use super::account::directory;
-use super::{Value, json, relay::Hub};
+use super::{Product, Value, json, relay::Hub};
 use crate::storage;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs::{self, File, Permissions},
     io::{self, BufRead, BufReader, Read, Write},
@@ -94,10 +94,30 @@ pub fn admin(action: &str, product: &str) -> Result<Value> {
     read(&mut BufReader::new(s)).context("Relay disconnected")
 }
 
-pub fn connect(product: &'static str) -> Result<()> {
+/// Whether the relay took the product of this connection. The relay of an earlier
+/// release can outlive an update. It ignores a product it does not know and never
+/// answers a join, but it still accepts an admin request there.
+fn identified(s: &mut UnixStream, input: &mut impl BufRead) -> Result<bool> {
+    writeln!(s, "{}", json!({"admin":"status","tag":"identified"}))?;
+    loop {
+        let data = read(input).context("Relay disconnected")?;
+        if data["tag"] == "identified" {
+            return Ok(data.get("error").is_some());
+        }
+        println!("{data}");
+    }
+}
+
+pub fn connect(product: Product) -> Result<()> {
     let mut s = open(true)?.context("No relay")?;
-    writeln!(s, "{}", json!({"product":product}))?;
+    writeln!(s, "{}", json!({"product":product.name()}))?;
     let mut writer = s.try_clone()?;
+    let mut input = BufReader::new(s.try_clone()?);
+    // The other products were released before, so their exchange stays as it is.
+    if product == Product::Codex && !identified(&mut s, &mut input)? {
+        println!("{}", json!({"event":"outdated_relay"}));
+        bail!("The relay of an earlier release is still running");
+    }
     thread::spawn(move || {
         let mut input = io::stdin().lock();
         while let Some(data) = read(&mut input) {
@@ -107,7 +127,6 @@ pub fn connect(product: &'static str) -> Result<()> {
         }
         let _ = writer.shutdown(std::net::Shutdown::Write);
     });
-    let mut input = BufReader::new(s);
     while let Some(data) = read(&mut input) {
         println!("{data}");
     }

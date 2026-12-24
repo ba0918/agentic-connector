@@ -68,7 +68,7 @@ pub fn run(action: Command) -> Result<()> {
                 println!("{}", json!({"event":"disabled"}));
             }
             ensure!(enabled, "Messaging disabled");
-            transport::connect(product.name())?;
+            transport::connect(product)?;
         }
     }
     Ok(())

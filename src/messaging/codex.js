@@ -99,16 +99,32 @@ function request(name, message, timeout = 1500) {
   });
 }
 
-// Tells a screen that lost its connection from one that never had any.
+const OUTDATED = {
+  error: 'relay_outdated',
+  instruction:
+    'The message relay of an earlier agentic-connector release is still running and cannot serve Codex. Ask your user to close every participating conversation of the other products before reopening any. This session then joins by itself.',
+};
+
+// Tells a screen that lost its connection from one that never had any, and
+// knows why it cannot join.
 class View extends Screen {
   announced = new Set();
   async join(proc) {
     const id = await super.join(proc);
     if (id) {
       this.known = true;
+      this.outdated = false;
       this.announced.clear();
     }
     return id;
+  }
+  dispatch(proc, event) {
+    if (event.event === 'outdated_relay') this.outdated = true;
+    else super.dispatch(proc, event);
+  }
+  async invoke(method, params) {
+    const result = await super.invoke(method, params);
+    return this.outdated ? OUTDATED : result;
   }
 }
 

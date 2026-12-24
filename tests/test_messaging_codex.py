@@ -2,12 +2,25 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socketserver
 import subprocess
 import sys
+from threading import Thread
 from time import sleep
 import unittest
 
 from tests.messaging_support import MessagingCase
+
+
+class OldRelay(socketserver.StreamRequestHandler):
+    """A relay of a release without Codex: it does not take the connection's
+    product and leaves everything but an admin request unanswered."""
+    def handle(self):
+        self.wfile.write(b"\x01")
+        for line in self.rfile:
+            request = json.loads(line)
+            if "admin" in request:
+                self.wfile.write(json.dumps({"tag": request.get("tag")}).encode() + b"\n")
 
 
 @unittest.skipUnless(shutil.which("node"), "Codex messaging requires node")
@@ -134,3 +147,36 @@ with open({str(self.queued)!r}, "w") as out:
         first.process.stdin.close()
         self.wait_for_exit(first.process)
         self.assertEqual(self.sender.call("peers")["items"], [])
+
+    def replace_relay(self):
+        """Put a relay of the previous release where the current one was."""
+        path, = [path for path in self.root.rglob("*") if path.is_socket()]
+        self.sender.proc.stdin.close()
+        while path.exists():
+            sleep(0.02)
+        # Socket paths are short, so name the directory by a descriptor.
+        directory = os.open(path.parent, os.O_PATH)
+        self.addCleanup(os.close, directory)
+        relay = socketserver.ThreadingUnixStreamServer(f"/proc/self/fd/{directory}/{path.name}", OldRelay)
+        relay.daemon_threads = True
+        self.addCleanup(relay.server_close)
+        Thread(target=relay.serve_forever, daemon=True).start()
+
+        def end():
+            relay.shutdown()
+            relay.server_close()
+            path.unlink()
+        return end
+
+    def test_a_relay_of_an_earlier_release_is_reported_until_it_ends(self):
+        end = self.replace_relay()
+        codex = self.interactive()
+        codex(hook=self.event("SessionStart"))
+        peers = ["peers", {}, {"threadId": "main"}]
+        refused = codex(call=peers)
+        self.assertIn("error", refused)
+        self.assertNotEqual(refused, {"error": "unknown_caller"})
+        end()
+        while codex(call=peers) == refused:
+            sleep(0.05)
+        self.assertEqual(codex(call=peers), {"items": []})

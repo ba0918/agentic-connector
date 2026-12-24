@@ -12,7 +12,8 @@ import tomllib
 home = Path(os.environ["CODEX_HOME"])
 config = tomllib.loads((home / "config.toml").read_text())["mcp_servers"]["agentic-message"]
 hooks = json.loads((home / "hooks.json").read_text())["hooks"]
-# Codex passes only a few variables to MCP servers besides the configured ones.
+# Codex might pass only a few variables to MCP servers besides the configured
+# ones. As a precaution, give them no others.
 reduced = {name: os.environ[name] for name in ("HOME", "PATH")}
 servers = []
 

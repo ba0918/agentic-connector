@@ -4,7 +4,9 @@ agentic-connector は、同じ PC 上でメインに MCP ツールを提供し�
 
 ## メインへの導入
 
-メイン自身が実行できるセットアップコマンドで、指定した製品の MCP 設定にコネクタを追加する。Claude Code と OpenCode はユーザー全体か指定プロジェクトかを選べる。両方に設定がある場合、どの接続を使うかは製品の優先順位に従う。
+メイン自身が実行できるセットアップコマンドで、指定した製品の MCP 設定にコネクタを追加する。Claude Code、OpenCode、Codex はユーザー全体か指定プロジェクトかを選べる。両方に設定がある場合、どの接続を使うかは製品の優先順位に従う。
+
+`agentic-connector setup codex user` は Codex の `$CODEX_HOME/config.toml`（既定は `~/.codex/config.toml`）に、`setup codex project --project DIR` は `DIR/.codex/config.toml` に `[mcp_servers.agentic-connector]` を追加する。既存のコメントと他の設定は保持する。Codex がプロジェクトの設定を読み込むのは、そのプロジェクトを信頼済みの場合だけである。`setup` は信頼の有無を調べずに書き込む。
 
 `agentic-connector setup gemini user` は Antigravity CLI（`agy`）の `~/.gemini/config/mcp_config.json` に接続を追加する。ユーザー全体のみ対応し、`project` を指定すると設定を変更せずエラーを返す。
 
@@ -56,6 +58,8 @@ Claude Code は会話履歴を保存せずにローカルコマンド `/usage` �
 [依頼](delegation.md)を送る前に、委譲先が報告する選択中のモデルと登録モデルを照合する。新規セッションの初期モデルが異なる場合、委譲先が登録モデルの ID を候補に挙げていれば、その ID への切り替えを一度だけ要求する。切り替え後に一致を確認できない場合や、通知と応答が矛盾する場合は送信しない。
 
 `model` と `thought_level` が別々に報告された場合、`モデル名-思考レベル` が候補にあれば、複合 ID として照合できる。`currentModelId` も報告された場合は複合 ID との一致が必要になる。思考レベルを指定せずモデル名だけで登録することもできる。従来の `gemini-4-neon` と `high` の組み合わせは、候補一覧がなくても `currentModelId` が `gemini-4-neon-high` なら認める。
+
+選択中のモデルが `モデル名[思考レベル]` の形で報告され、モデル名と思考レベルが設定項目としても別々に報告された場合は、その形を複合 ID として照合する。例えば `currentModelId` が `gpt-6.2-astra[low]` で、モデルの設定項目が `gpt-6.2-astra`、思考レベルの設定項目が `low` の場合、登録モデルは `gpt-6.2-astra[low]` と `gpt-6.2-astra` のどちらでも一致する。複合 ID で登録した場合は思考レベルの一致も必要で、異なれば複合 ID への切り替えを一度だけ要求する。モデル名だけで登録した場合は思考レベルを照合せず、変更もしない。登録の ID は委譲先が報告する形のまま書く。`gpt-6.2-astra-low` のような別の区切りへの読み替えはしない。
 
 選択中のモデルが未報告の場合に限り、登録時に `allow_unverified` を有効にしていれば起動設定を信頼して送信し、結果に未確認と表示する。この例外で既知の不一致を許してはならない。
 

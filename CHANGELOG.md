@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- `setup codex user` and `setup codex project --project DIR` add the connector to Codex's `config.toml`, keeping existing comments and settings. Codex loads project settings only for trusted projects.
+- Delegate to Codex through the `codex-acp` adapter. Model IDs that carry the thinking level in brackets, such as `gpt-6.3-astra[high]`, are now verified and selected instead of failing with `model_mismatch`. See `examples/codex/seats.json`.
+
 ## [0.3.0] - 2026-12-14
 
 ### Changed

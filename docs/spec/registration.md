@@ -14,7 +14,9 @@ agentic-connector は、同じ PC 上でメインに MCP ツールを提供し�
 
 接続先を切り替えるときは、接続元ごとに `setup` に `--update` を付けて実行し、メインを再起動する。起動コマンドには実行ファイルの絶対パスを登録する。引数は `serve` と、プロジェクトの場合は `--project DIR`。委譲先の登録と相談記録は変更しない。
 
-例えば `agentic-connector setup claude user --update` で既存の起動コマンドを変更すると、既定では `~/.claude.json` の `mcpServers.agentic-connector` を更新し、標準出力に `updated` を表示して終了コード 0 を返す。`setup` が競合を検出した場合は標準出力に `conflict` を表示し、終了コード 1 を返す。
+例えば `agentic-connector setup claude user --update` で既存の起動コマンドを変更すると、既定では `~/.claude.json` の `mcpServers.agentic-connector` を更新し、標準出力に `updated` を表示して終了コード 0 を返す。
+
+`setup` が競合を検出した場合は設定を変更せず、標準出力に `conflict` の1行を表示し、終了コード 1 を返す。標準エラー出力には対象のパスと変更を断った理由を表示する。設定値や設定ファイルの行は表示しない。
 
 `setup --command PATH` で MCP の起動に使う実行ファイルを指定できる。実行可能な通常ファイルを指す UTF-8 の絶対パスだけを受け付け、シンボリックリンクは解決せず指定どおり登録する。省略時は実行中のコネクタの実体パスを使う。`messaging enable` の登録先はこの指定の対象外。
 

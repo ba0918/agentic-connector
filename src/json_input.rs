@@ -20,22 +20,38 @@ pub fn parse(text: &str, comments: bool) -> Result<Node<'_>> {
 }
 
 pub fn unique(node: &Node<'_>) -> Option<Value> {
-    Some(match node {
+    unique_value(node).ok()
+}
+
+pub enum ValueError {
+    DuplicateKey,
+    InvalidNumber,
+}
+
+pub fn unique_value(node: &Node<'_>) -> Result<Value, ValueError> {
+    Ok(match node {
         Node::Object(obj) => {
             let mut map = serde_json::Map::new();
             for prop in &obj.properties {
                 if map
-                    .insert(prop.name.as_str().into(), unique(&prop.value)?)
+                    .insert(prop.name.as_str().into(), unique_value(&prop.value)?)
                     .is_some()
                 {
-                    return None;
+                    return Err(ValueError::DuplicateKey);
                 }
             }
             Value::Object(map)
         }
-        Node::Array(a) => Value::Array(a.elements.iter().map(unique).collect::<Option<_>>()?),
+        Node::Array(a) => Value::Array(
+            a.elements
+                .iter()
+                .map(unique_value)
+                .collect::<Result<_, _>>()?,
+        ),
         Node::StringLit(s) => json!(s.value),
-        Node::NumberLit(n) => serde_json::from_str(n.value).ok()?,
+        Node::NumberLit(n) => {
+            serde_json::from_str(n.value).map_err(|_| ValueError::InvalidNumber)?
+        }
         Node::BooleanLit(b) => json!(b.value),
         Node::NullKeyword(_) => Value::Null,
     })

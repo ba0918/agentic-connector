@@ -1,3 +1,4 @@
+use super::{Change, Reason};
 use crate::{NAME, storage};
 use anyhow::{Context, Result};
 use std::{
@@ -157,31 +158,45 @@ fn edit(
     block: &str,
     update: bool,
     append: impl Fn(&str, &str) -> String,
-) -> Option<(String, &'static str)> {
-    let entry = toml::from_str::<Table>(block).ok()?[SERVERS][name].clone();
-    let mut expected: Table = toml::from_str(text).ok()?;
+) -> Result<(String, &'static str), Reason> {
+    let entry =
+        toml::from_str::<Table>(block).map_err(|_| Reason::UnsafeEdit)?[SERVERS][name].clone();
+    let mut expected: Table = toml::from_str(text).map_err(|error| {
+        if error.message() == "duplicate key" {
+            Reason::DuplicateKey
+        } else {
+            Reason::InvalidToml
+        }
+    })?;
     let servers = expected
         .entry(SERVERS)
         .or_insert_with(|| Table::new().into())
-        .as_table_mut()?;
-    let (result, status) = match servers.insert(name.into(), entry.clone()) {
-        Some(old) if old == entry => return Some((text.into(), "unchanged")),
-        Some(_) if !update => return None,
-        Some(old) => (splice_in_order(text, name, block, Some(&old))?, "updated"),
+        .as_table_mut()
+        .ok_or(Reason::UnsafeEdit)?;
+    let (result, change) = match servers.insert(name.into(), entry.clone()) {
+        Some(old) if old == entry => return Ok((text.into(), "unchanged")),
+        Some(old) => (
+            splice_in_order(text, name, block, Some(&old)).ok_or(Reason::UnsafeEdit)?,
+            Change::Replace,
+        ),
         None => {
             let appended = append(text, block);
             // An inline server table cannot be extended by a header.
             let result = if toml::from_str::<Table>(&appended).is_ok() {
                 appended
             } else {
-                splice_in_order(text, name, block, None)?
+                splice_in_order(text, name, block, None).ok_or(Reason::UnsafeEdit)?
             };
-            (result, "added")
+            (result, Change::Add)
         }
     };
     // Only write if the edit changed exactly the intended entry.
-    (toml::from_str::<Table>(&result).ok()? == expected && lost_comments(text, &result).is_empty())
-        .then_some((result, status))
+    if !toml::from_str::<Table>(&result).is_ok_and(|table| table == expected)
+        || !lost_comments(text, &result).is_empty()
+    {
+        return Err(Reason::UnsafeEdit);
+    }
+    Ok((result, change.status(update)?))
 }
 
 /// The current entry, or `None` when the text is not a usable settings file.
@@ -200,7 +215,9 @@ pub(crate) fn add(text: &str, name: &str, block: &str) -> Option<String> {
         let separator = if text.is_empty() { "" } else { "\n" };
         format!("{text}{separator}{block}")
     };
-    edit(text, name, block, false, append).map(|(result, _)| result)
+    edit(text, name, block, false, append)
+        .ok()
+        .map(|(result, _)| result)
 }
 
 /// Collect the parts of the text that hold `table`: from each of its headers to
@@ -344,8 +361,9 @@ pub(super) fn install(exe: &Path, project: Option<&Path>, update: bool) -> Resul
         Some(base) => base.join(".codex"),
         None => home()?,
     };
+    let path = home.join("config.toml");
     if super::link_escapes_project(&home, project) {
-        return Ok("conflict");
+        return Err(Reason::OutsideProject.at(&path).into());
     }
     let mut args = vec!["serve"];
     if let Some(dir) = project {
@@ -359,9 +377,8 @@ pub(super) fn install(exe: &Path, project: Option<&Path>, update: bool) -> Resul
         exe.to_str().context("Executable path must be UTF-8")?,
         &args,
     );
-    super::edit_file(&home.join("config.toml"), |bytes| {
-        Ok(std::str::from_utf8(bytes)
-            .ok()
-            .and_then(|text| edit(text, NAME, &block, update, append)))
+    super::edit_file(&path, |bytes| {
+        let text = std::str::from_utf8(bytes).map_err(|_| Reason::InvalidToml.at(&path))?;
+        edit(text, NAME, &block, update, append).map_err(|reason| reason.at(&path).into())
     })
 }

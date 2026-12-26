@@ -136,9 +136,6 @@ impl Registry {
         let update = item.as_object_mut().and_then(|o| o.remove("update")) == Some(json!(true));
         let name = item["name"].as_str().context("Missing name")?.to_owned();
         let _lock = storage::lock_async(&self.path).await?;
-        if self.path.is_symlink() {
-            return Ok(json!({"error":"registry_symlink"}));
-        }
         let (text, mut data) = self.read(ReadMode::Register)?;
         let status = match data[scope].get(&name) {
             Some(old) if equivalent(old, &item) => return Ok(json!("unchanged")),
@@ -146,11 +143,14 @@ impl Registry {
             Some(_) => "updated",
             None => "added",
         };
+        if self.path.is_symlink() {
+            return Ok(json!({"error":"registry_symlink"}));
+        }
         data[scope][&name] = item;
         let Some(edited) = edit(&text, scope, &name, &data) else {
             return Ok(json!({"error":"unsafe_registry_edit"}));
         };
-        storage::replace_exact(&self.path, &edited)?;
+        storage::replace_private(&self.path, &edited)?;
         Ok(json!(status))
     }
 }

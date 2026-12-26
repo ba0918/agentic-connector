@@ -103,6 +103,36 @@ total = 2000.0
         self.assertEqual(path.readlink(), target)
         self.assertFalse(target.exists())
 
+    def test_register_through_a_registry_link_fails_only_when_it_must_write(self):
+        client = self.connect()
+        self.assertEqual(client("register", **registration()), "added")
+        path = self.root / ".config/agentic-connector/agents.toml"
+        target = self.work / "managed.toml"
+        before = path.read_bytes()
+        path.rename(target)
+        path.symlink_to(target)
+        same, changed = registration(), dict(registration(), model="new")
+        for item, flags, expected in [
+            (same, {}, "unchanged"),
+            (same, {"update": True}, "unchanged"),
+            (changed, {}, "conflict"),
+            (changed, {"update": True}, {"error": "registry_symlink"}),
+            (registration("b"), {}, {"error": "registry_symlink"}),
+        ]:
+            with self.subTest(interface="MCP", name=item["name"], model=item["model"], **flags):
+                self.assertEqual(client("register", **item, **flags), expected)
+                self.assertEqual(path.readlink(), target)
+                self.assertEqual(target.read_bytes(), before)
+        for item, status, code in [(same, "unchanged", 0), (changed, "conflict", 1)]:
+            with self.subTest(interface="CLI", status=status):
+                result = subprocess.run(self.sandbox + self.cli + ["register", "--file", "-"],
+                                        input=json.dumps([item]), env=self.env, cwd=self.work,
+                                        text=True, capture_output=True)
+                self.assertEqual(json.loads(result.stdout), {"name": "a", "status": status})
+                self.assertEqual(result.returncode, code)
+                self.assertEqual(path.readlink(), target)
+                self.assertEqual(target.read_bytes(), before)
+
     def test_register_file_explains_registry_errors_without_printing_values(self):
         path = self.root / ".config/agentic-connector/agents.toml"
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -8,8 +8,11 @@
 - `register --file` now reports the `agents.toml` path and the TOML error location or the invalid registration's scope and name on stderr.
 - `setup opencode --update` preserves comments inside the connector entry in `opencode.json` and `opencode.jsonc`.
 - `setup` now reports the affected path and the reason for a conflict on stderr without printing settings. It still prints `conflict` on stdout and exits with code 1.
-- Preserve comments and the formatting and order of other registrations in `agents.toml`. `register` now reports `registry_symlink` when the file is a symbolic link and leaves the link and its target intact.
+- Preserve comments and the formatting and order of other registrations in `agents.toml`.
+- `register` now refuses to write to an `agents.toml` that is a symbolic link and reports `registry_symlink`, leaving the link and its target intact. Earlier versions replaced the link with a regular file. Identical registrations still return `unchanged` and conflicting ones `conflict`.
+- `register` can now report `unsafe_registry_edit` when it cannot edit `agents.toml` without changing other content. It leaves the file unchanged.
 - Preserve large integers, key order and formatting in Claude Code, agy and OpenCode settings when enabling or disabling messaging.
+- `messaging disable` now removes the objects and arrays that `messaging enable` created in Claude Code, agy and OpenCode settings instead of leaving them empty. Containers created by 0.5.0 or earlier are still left empty.
 
 ## [0.5.0] - 2026-12-25
 

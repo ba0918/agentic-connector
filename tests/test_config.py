@@ -614,6 +614,47 @@ command = "other"
         self.assertEqual(self.run_cli(*args), "unchanged")
         self.assertIn("https://example.org/*", path.read_text())
 
+    def test_opencode_update_preserves_comments_in_both_server_layouts(self):
+        path = self.root / ".config/opencode/opencode.jsonc"
+        path.parent.mkdir(parents=True)
+        args = ["setup", "opencode", "user"]
+        servers = '''{
+            "other": {"url": "https://example.org/*"},
+            "agentic-connector": {
+                // pinned for the team
+                "type": "local",
+                "command": ["/old/agentic-connector", /* subcommand */ "serve"] // see the wiki
+            },
+        }'''
+        for mcp in [servers, '{"servers": ' + servers + '}']:
+            with self.subTest(mcp=mcp):
+                original = '{ // outside\n  "mcp": ' + mcp + ', "other": 9007199254740993\n}\n'
+                path.write_text(original)
+                self.assert_setup_conflict(*args)
+                self.assertEqual(path.read_text(), original)
+                self.assertEqual(self.run_cli(*args, "--update"), "updated")
+                expected = original.replace('"/old/agentic-connector"', json.dumps(self.cli[0], ensure_ascii=False))
+                self.assertEqual(path.read_text(), expected)
+                self.assertEqual(self.run_cli(*args, "--update"), "unchanged")
+                self.assertEqual(path.read_text(), expected)
+
+    def test_opencode_update_keeps_comments_from_removed_settings(self):
+        path = self.root / ".config/opencode/opencode.json"
+        path.parent.mkdir(parents=True)
+        path.write_text('''{"mcp":{"agentic-connector":{
+            "extra": {"url": "https://example.org/*", /* keep */ "enabled": true},
+            "command": ["old", // old command
+                        "argument" /* keep */]
+        }}}''')
+        args = ["setup", "opencode", "user", "--update"]
+        self.assertEqual(self.run_cli(*args), "updated")
+        text = path.read_text()
+        self.assertEqual(text.count("/* keep */"), 2)
+        self.assertIn("// old command", text)
+        settings = json.loads(text.replace("/* keep */", "").replace("// old command", ""))
+        self.assertEqual(settings["mcp"]["agentic-connector"], {"command": [self.cli[0], "serve"], "type": "local"})
+        self.assertEqual(self.run_cli(*args), "unchanged")
+
     def test_new_server_is_inserted_only_in_the_last_existing_config(self):
         direct = self.work / "opencode.json"
         hidden = self.work / ".opencode/opencode.jsonc"

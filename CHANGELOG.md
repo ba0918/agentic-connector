@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- `setup opencode --update` preserves comments inside the connector entry in `opencode.json` and `opencode.jsonc`.
 - `setup` now reports the affected path and the reason for a conflict on stderr without printing settings. It still prints `conflict` on stdout and exits with code 1.
 - Preserve comments and the formatting and order of other registrations in `agents.toml`. `register` now reports `registry_symlink` when the file is a symbolic link and leaves the link and its target intact.
 - Preserve large integers, key order and formatting in Claude Code, agy and OpenCode settings when enabling or disabling messaging.

@@ -1,10 +1,10 @@
 pub(crate) mod codex;
 pub(crate) mod dsh;
 
-use crate::json_input::{ValueError, parse, unique_value};
+use crate::json_input::{ValueError, parse, unique, unique_value};
 use crate::{NAME, Product, Value, json, storage};
 use anyhow::{Context, Result};
-use jsonc_parser::common::Ranged;
+use jsonc_parser::{Scanner, ast, common::Ranged, tokens::Token};
 use std::{
     env, fmt, fs,
     path::{Path, PathBuf},
@@ -60,8 +60,75 @@ impl fmt::Display for Conflict {
     }
 }
 
-pub(crate) fn edit(text: &mut String, keys: &[&str], entry: &Value) -> Result<()> {
-    let root = parse(text, true)?;
+fn comments(text: &str) -> Option<Vec<&str>> {
+    let mut scanner = Scanner::new(text, &Default::default());
+    let mut found = Vec::new();
+    while let Some(token) = scanner.scan().ok()? {
+        if matches!(token, Token::CommentLine(_) | Token::CommentBlock(_)) {
+            found.push(&text[scanner.token_start()..scanner.token_end()]);
+        }
+    }
+    Some(found)
+}
+
+/// Edit matching containers from the end so the original offsets stay valid.
+/// When the shape changes, keep even comments from discarded keys or arguments.
+fn splice(text: &mut String, node: &ast::Value<'_>, value: &Value) -> Option<()> {
+    match (node, value) {
+        (ast::Value::StringLit(old), Value::String(new)) if old.value == *new => {}
+        (ast::Value::Object(old), Value::Object(new))
+            if old.properties.len() == new.len() && new.keys().all(|k| old.get(k).is_some()) =>
+        {
+            for prop in old.properties.iter().rev() {
+                splice(text, &prop.value, &new[prop.name.as_str()])?;
+            }
+        }
+        (ast::Value::Array(old), Value::Array(new)) if old.elements.len() == new.len() => {
+            for (element, item) in old.elements.iter().zip(new).rev() {
+                splice(text, element, item)?;
+            }
+        }
+        _ => {
+            let original = node.text(text);
+            let mut replacement = value.to_string();
+            let kept = comments(original)?;
+            if !kept.is_empty() {
+                let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+                // Put comments inside a new container, or before a scalar.
+                let at = if value.is_object() || value.is_array() {
+                    1
+                } else {
+                    0
+                };
+                replacement.insert_str(at, &format!("{newline}{}{newline}", kept.join(newline)));
+            }
+            text.replace_range(node.start()..node.end(), &replacement);
+        }
+    }
+    Some(())
+}
+
+fn update_opencode(
+    text: &str,
+    root: &ast::Value<'_>,
+    node: &ast::Value<'_>,
+    keys: &[&str],
+    entry: &Value,
+) -> Option<String> {
+    let mut expected = unique(root)?;
+    let target = keys.iter().try_fold(&mut expected, |v, k| v.get_mut(*k))?;
+    *target = entry.clone();
+
+    let mut result = text.to_owned();
+    splice(&mut result, node, entry)?;
+    // Compare the full document, including the order and multiplicity of comments.
+    (unique(&parse(&result, true).ok()?)? == expected && comments(text)? == comments(&result)?)
+        .then_some(result)
+}
+
+fn edit(path: &Path, text: &mut String, keys: &[&str], entry: &Value) -> Result<()> {
+    let jsonc = keys == NESTED || keys == DIRECT;
+    let root = parse(text, jsonc)?;
     let mut node = &root;
     for (index, key) in keys.iter().enumerate() {
         let obj = node.as_object().context("Expected a settings object")?;
@@ -77,8 +144,12 @@ pub(crate) fn edit(text: &mut String, keys: &[&str], entry: &Value) -> Result<()
         text.insert_str(obj.range.start + 1, &format!("\"{key}\": {nested}{comma}"));
         return Ok(());
     }
-    let range = node.range();
-    text.replace_range(range.start..range.end, &entry.to_string());
+    if jsonc {
+        *text = update_opencode(text, &root, node, keys, entry)
+            .ok_or_else(|| Reason::UnsafeEdit.at(path))?;
+    } else {
+        text.replace_range(node.start()..node.end(), &entry.to_string());
+    }
     Ok(())
 }
 
@@ -301,7 +372,7 @@ impl Installation {
         // Validate every edit before replacing the first configuration file.
         for config in &mut configs {
             for key in &config.changes {
-                edit(&mut config.text, key, &self.entry)?
+                edit(&config.path, &mut config.text, key, &self.entry)?
             }
         }
         for config in &configs {

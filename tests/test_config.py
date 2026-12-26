@@ -103,6 +103,30 @@ total = 2000.0
         self.assertEqual(path.readlink(), target)
         self.assertFalse(target.exists())
 
+    def test_register_file_explains_registry_errors_without_printing_values(self):
+        path = self.root / ".config/agentic-connector/agents.toml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        seats = [registration("a", "input-secret"), registration("b")]
+        for text, reason in [
+            ('[user.other]\nargs = ["秘密-secret", ?]\n', "cannot parse TOML at line 2, column 22"),
+            ('[user.other]\nname = "other"\nenv = { TOKEN = "env-secret" }\n',
+             'Invalid agent registration in scope "user" with name "other"'),
+        ]:
+            with self.subTest(reason=reason):
+                path.write_text(text)
+                result = subprocess.run(self.sandbox + self.cli + ["register", "--file", "-"],
+                                        input=json.dumps(seats), env=self.env, cwd=self.work,
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(path.read_bytes(), text.encode())
+                self.assertEqual([json.loads(line) for line in result.stdout.splitlines()], [
+                    {"name": "a", "error": "registry_error"},
+                    {"name": "b", "error": "registry_error"},
+                ])
+                self.assertIn(str(path), result.stderr)
+                self.assertIn(reason, result.stderr)
+                self.assertNotIn("secret", result.stdout + result.stderr)
+
     def test_register_file_reports_each_result_and_requires_explicit_update(self):
         client = self.connect()
         client("register", **registration("a"))

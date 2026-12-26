@@ -9,6 +9,22 @@ use std::{
 use toml_edit::{Document, InlineTable, Item, Key, Table};
 
 pub type Agents = Map<String, Value>;
+
+#[derive(Clone, Copy)]
+enum ReadMode {
+    List,
+    Register,
+}
+
+impl ReadMode {
+    fn invalid(&self, summary: &'static str, detail: impl std::fmt::Display) -> anyhow::Error {
+        match self {
+            Self::List => anyhow::anyhow!(summary),
+            Self::Register => anyhow::anyhow!("{summary}{detail}"),
+        }
+    }
+}
+
 pub struct Registry {
     project: Option<String>,
     path: PathBuf,
@@ -23,28 +39,44 @@ impl Registry {
             path: storage::config()?.join("agentic-connector/agents.toml"),
         })
     }
-    fn read(&self) -> Result<(String, Value)> {
+    fn read(&self, mode: ReadMode) -> Result<(String, Value)> {
         let text = if self.path.try_exists()? {
             fs::read_to_string(&self.path)?
         } else {
             String::new()
         };
-        let data: Value =
-            toml::from_str(&text).map_err(|_| anyhow::anyhow!("Invalid agent registry"))?;
+        let data: Value = toml::from_str(&text).map_err(|error| {
+            // The parser's diagnostic can include a whole line of private settings.
+            let Some(prefix) = error.span().and_then(|span| text.get(..span.start)) else {
+                return mode.invalid("Invalid agent registry", ": cannot parse TOML");
+            };
+            let line = prefix.matches('\n').count() + 1;
+            let column = prefix.chars().rev().take_while(|&c| c != '\n').count() + 1;
+            mode.invalid(
+                "Invalid agent registry",
+                format_args!(": cannot parse TOML at line {line}, column {column}"),
+            )
+        })?;
         for (scope, entries) in data.as_object().context("Invalid registry")? {
-            for (name, item) in entries.as_object().context("Invalid scope")? {
+            let entries = entries
+                .as_object()
+                .ok_or_else(|| mode.invalid("Invalid scope", format_args!(" {scope:?}")))?;
+            for (name, item) in entries {
                 ensure!(
                     valid_arguments("register", item)
                         && item["name"] == *name
                         && item["scope"] == if scope == "user" { "user" } else { "project" },
-                    "Invalid agent registration"
+                    mode.invalid(
+                        "Invalid agent registration",
+                        format_args!(" in scope {scope:?} with name {name:?}")
+                    )
                 );
             }
         }
         Ok((text, data))
     }
     pub fn agents(&self) -> Result<Agents> {
-        let (_, mut data) = self.read()?;
+        let (_, mut data) = self.read(ReadMode::List)?;
         let mut entries = data
             .get_mut("user")
             .and_then(Value::as_object_mut)
@@ -73,9 +105,10 @@ impl Registry {
             let result = if valid_arguments("register", &item) {
                 // Only the operator, not a file supplied to the CLI, can authorize replacement.
                 item["update"] = json!(update);
-                self.register(item)
-                    .await
-                    .unwrap_or_else(|_| json!({"error":"registry_error"}))
+                self.register(item).await.unwrap_or_else(|error| {
+                    let _ = writeln!(io::stderr(), "{}: {error}", self.path.display());
+                    json!({"error":"registry_error"})
+                })
             } else {
                 json!({"error":"invalid_arguments"})
             };
@@ -106,7 +139,7 @@ impl Registry {
         if self.path.is_symlink() {
             return Ok(json!({"error":"registry_symlink"}));
         }
-        let (text, mut data) = self.read()?;
+        let (text, mut data) = self.read(ReadMode::Register)?;
         let status = match data[scope].get(&name) {
             Some(old) if equivalent(old, &item) => return Ok(json!("unchanged")),
             Some(_) if !update => return Ok(json!("conflict")),

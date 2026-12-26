@@ -251,12 +251,20 @@ fn plan_settings(
         };
         let old = snapshot(&path)?;
         let mut created = None;
-        let tracked = target.selected && product == Product::Codex && path.ends_with("hooks.json");
-        if tracked {
+        let record_key = match product {
+            _ if !target.selected => None,
+            Product::Codex if path.ends_with("hooks.json") => Some(path.clone()),
+            Product::Claude => Some(path.clone()),
+            Product::Agy if path.ends_with("mcp_config.json") => Some(path.clone()),
+            // OpenCode can move the same registration between .json and .jsonc.
+            Product::Opencode => Some(path.with_extension("json")),
+            _ => None,
+        };
+        if let Some(key) = &record_key {
             if !records.contains_key(target.plugin) {
                 records.insert(target.plugin, Record::read(target.plugin)?);
             }
-            created = records[target.plugin].files.get(&path).cloned().flatten();
+            created = records[target.plugin].files.get(key).cloned().flatten();
         }
         let (new, found) = settings::evaluate(
             product,
@@ -267,25 +275,28 @@ fn plan_settings(
             &mut created,
         )
         .context("messaging settings conflict")?;
-        let ours = created
-            .as_ref()
-            .is_some_and(|names| names.contains(settings::FILE));
+        let ours = product == Product::Codex
+            && created
+                .as_ref()
+                .is_some_and(|names| names.contains(settings::FILE));
         let new = if !install && ours && new.trim() == "{}" {
             Content::Removed
         } else {
             new.into()
         };
-        if tracked && let Some(record) = records.get_mut(target.plugin) {
-            record.files.remove(&path);
+        if let Some(key) = record_key
+            && let Some(record) = records.get_mut(target.plugin)
+        {
+            record.files.remove(&key);
             if install && created.is_some() {
-                record.files.insert(path.clone(), created);
+                record.files.insert(key, created);
             }
         }
         if target.selected && (found || install) {
             edits.push((path, old, new));
         }
     }
-    // An interrupted change may leave a record without hooks, not the reverse.
+    // An interrupted change may leave a record without settings, not the reverse.
     for record in records.into_values() {
         if let Some(edit) = record.edit()? {
             let index = if install { 0 } else { edits.len() };

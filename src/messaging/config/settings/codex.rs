@@ -1,10 +1,7 @@
-use super::{Action, BASE, ID, hook_command, parse, quoted, unique};
+use super::{Action, BASE, Created, FILE, ID, cut, hook_command, parse, push, quoted, unique};
 use crate::{Value, json, setup::codex};
 use anyhow::{Context, Result, ensure};
-use jsonc_parser::{
-    ast,
-    common::{Range, Ranged},
-};
+use jsonc_parser::{ast, common::Ranged};
 use std::{collections::BTreeSet, path::Path};
 use toml_edit::{InlineTable, Value as TomlValue};
 
@@ -66,32 +63,10 @@ pub(super) fn server(old: &str, dir: &Path, path: &Path, action: Action) -> Resu
     Ok((text, found))
 }
 
-/// What enabling had to create around its hooks: the file, the `hooks` object
-/// and the events. `None` when an earlier version did not record it.
-pub(in super::super) type Created = Option<BTreeSet<String>>;
-pub(in super::super) const FILE: &str = "file";
 const HOOKS: &str = "hooks";
 
 fn property<'a>(object: &'a ast::Object<'a>, name: &str) -> Option<&'a ast::ObjectProp<'a>> {
     object.properties.iter().find(|p| p.name.as_str() == name)
-}
-
-// Splice text instead of writing values back. Codex users share this file with
-// other hooks, whose order and formatting must survive.
-fn push(text: &mut String, container: Range, last: Option<Range>, item: &str) {
-    match last {
-        Some(last) => text.insert_str(last.end, &format!(", {item}")),
-        None => text.insert_str(container.start + 1, item),
-    }
-}
-
-fn cut(text: &mut String, items: &[Range], index: usize) {
-    let range = match (index.checked_sub(1), items.get(index + 1)) {
-        (Some(previous), _) => items[previous].end..items[index].end,
-        (None, Some(next)) => items[0].start..next.start,
-        (None, None) => items[0].start..items[0].end,
-    };
-    text.replace_range(range, "");
 }
 
 fn add(text: &mut String, event: &str, hook: &Value) -> Result<()> {
@@ -131,8 +106,7 @@ fn remove(text: &mut String, event: &str, hook: &Value, created: &Created) -> Re
             .iter()
             .position(|item| unique(item).as_ref() == Some(hook))
             .context("conflict")?;
-        let items: Vec<_> = elements.iter().map(Ranged::range).collect();
-        cut(text, &items, index);
+        text.replace_range(cut(elements, index), "");
         return Ok(());
     }
     let (container, emptied) = if events.properties.len() > 1 || !created(HOOKS) {
@@ -140,12 +114,12 @@ fn remove(text: &mut String, event: &str, hook: &Value, created: &Created) -> Re
     } else {
         (root, hooks)
     };
-    let items: Vec<_> = container.properties.iter().map(Ranged::range).collect();
-    let index = items
+    let index = container
+        .properties
         .iter()
-        .position(|item| item.start == emptied.start())
+        .position(|item| item.start() == emptied.start())
         .context("conflict")?;
-    cut(text, &items, index);
+    text.replace_range(cut(&container.properties, index), "");
     Ok(())
 }
 

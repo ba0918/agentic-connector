@@ -8,6 +8,89 @@ from tests.support import Sandbox
 
 
 class MessagingConfig(Sandbox):
+    def test_messaging_preserves_json_text(self):
+        values = b'"zeta" : 123456789012345678901234567890,\r\n\t"alpha": 1.00e-2'
+        server = b'{ "mcpServers" : { "other": { ' + values + b' }  }, "more":true }\r\n'
+        hook = b'{"hooks": [ { "command": "local", ' + values + b' } ]}'
+        allow = br'"Read(\u002ftmp/*)" ,  "Write"'
+        settings = (b'{"hooks": { "SessionStart": [ ' + hook + b'  ], "SessionEnd": [  ] },\n'
+                    b' "permissions": {"allow": [' + allow + b']}}\n')
+        plugin = b'[ "other", { ' + values + b' } ]'
+        cases = [
+            ("claude", ".claude.json", b'{\n    ' + values + b'\n}\n', values),
+            ("claude", ".claude.json", server, values),
+            ("claude", ".claude/settings.json", settings, hook),
+            ("agy", ".gemini/config/mcp_config.json", server, values),
+            ("agy", ".gemini/antigravity-cli/settings.json", b'{ ' + values + b' }\n', values),
+            ("opencode", ".config/opencode/opencode.json", b'{"plugins": [' + plugin + b' ]}', plugin),
+            ("opencode", ".config/opencode/opencode.jsonc",
+             b'{ // keep\r\n "plugins" : [ ' + plugin + b', ],\r\n}\r\n', plugin),
+            ("opencode", ".config/opencode/opencode.jsonc",
+             b'{ ' + values + b', // keep\n}\n', values),
+        ]
+        for product, name, original, preserved in cases:
+            with self.subTest(name=name):
+                path = self.root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(original)
+                self.run_cli("messaging", "enable", product)
+                enabled = path.read_bytes()
+                self.run_cli("messaging", "enable", product)
+                repeated = path.read_bytes()
+                self.run_cli("messaging", "disable", product)
+                disabled = path.read_bytes()
+                path.unlink()
+                self.assertIn(preserved, enabled)
+                if name == ".claude/settings.json":
+                    self.assertIn(allow, enabled)
+                self.assertIn(b"agentic-connector/messaging/", enabled)
+                self.assertEqual(repeated, enabled)
+                self.assertEqual(disabled, original)
+
+    def test_disable_pretty_printed_agy_settings_without_creation_record(self):
+        self.run_cli("messaging", "enable", "agy")
+        config = self.root / ".gemini/config/mcp_config.json"
+        settings = self.root / ".gemini/antigravity-cli/settings.json"
+        (self.root / ".config/agentic-connector/messaging/agy/.created").unlink(missing_ok=True)
+        other = {"z": 123456789012345678901234567890, "a": "keep"}
+        servers = json.loads(config.read_text())["mcpServers"]
+        servers["other"] = other
+        title = json.loads(settings.read_text())["title"]
+        config.write_text(json.dumps({"mcpServers": servers}, indent=2))
+        settings.write_text(json.dumps({"first": 0, "title": title, "last": other}, indent=2))
+        self.run_cli("messaging", "disable", "agy")
+        self.assertEqual(config.read_text(), json.dumps({"mcpServers": {"other": other}}, indent=2))
+        self.assertEqual(settings.read_text(), json.dumps({"first": 0, "last": other}, indent=2))
+
+    def test_disable_opencode_preserves_comments_and_rejects_annotated_arrays(self):
+        path = self.root / ".config/opencode/opencode.jsonc"
+        path.parent.mkdir(parents=True)
+        path.write_text('{}')
+        self.run_cli("messaging", "enable", "opencode")
+        plugin = json.dumps(json.loads(path.read_text())["plugins"][0])
+        annotated = '{"plugins": [/* keep */ ' + plugin + ',],}'
+        path.write_text(annotated)
+        result = subprocess.run(self.sandbox + self.cli + ["messaging", "disable", "opencode"],
+                                cwd=self.work, env=self.env, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"conflict: annotated array", result.stderr)
+        self.assertEqual(path.read_text(), annotated)
+        path.write_text('{"plugins": /* keep */ [' + plugin + ',],}')
+        self.run_cli("messaging", "disable", "opencode")
+        self.assertEqual(path.read_text(), '{"plugins": /* keep */ [],}')
+
+    def test_disable_removes_only_created_plugins_after_rename(self):
+        path = self.root / ".config/opencode/opencode.json"
+        path.parent.mkdir(parents=True)
+        for original in ('{ "z": 1 }', '{ "plugins" : [  ] }'):
+            with self.subTest(original=original):
+                path.write_text(original)
+                self.run_cli("messaging", "enable", "opencode")
+                renamed = path.rename(path.with_suffix(".jsonc"))
+                self.run_cli("messaging", "disable", "opencode")
+                self.assertEqual(renamed.read_text(), original)
+                renamed.unlink()
+
     def test_agy_keeps_delegation_and_status_line(self):
         self.run_cli("setup", "gemini", "user")
         settings = self.root / ".gemini/antigravity-cli/settings.json"

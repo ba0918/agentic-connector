@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Preserve large integers, key order and formatting in Claude Code, agy and OpenCode settings when enabling or disabling messaging.
+
 ## [0.5.0] - 2026-12-25
 
 ### Added

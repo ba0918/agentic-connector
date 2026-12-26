@@ -1,3 +1,4 @@
+use super::{Change, Reason};
 use crate::{NAME, storage};
 use anyhow::{Context, Result};
 use std::{
@@ -27,7 +28,7 @@ fn append(text: &str, block: &str) -> String {
     format!("{text}{separator}{block}")
 }
 
-fn comments(text: &str) -> Vec<&str> {
+pub(crate) fn comments(text: &str) -> Vec<&str> {
     toml_parser::Source::new(text)
         .lex()
         .filter(|token| token.kind() == toml_parser::lexer::TokenKind::Comment)
@@ -157,31 +158,45 @@ fn edit(
     block: &str,
     update: bool,
     append: impl Fn(&str, &str) -> String,
-) -> Option<(String, &'static str)> {
-    let entry = toml::from_str::<Table>(block).ok()?[SERVERS][name].clone();
-    let mut expected: Table = toml::from_str(text).ok()?;
+) -> Result<(String, &'static str), Reason> {
+    let entry =
+        toml::from_str::<Table>(block).map_err(|_| Reason::UnsafeEdit)?[SERVERS][name].clone();
+    let mut expected: Table = toml::from_str(text).map_err(|error| {
+        if error.message() == "duplicate key" {
+            Reason::DuplicateKey
+        } else {
+            Reason::InvalidToml
+        }
+    })?;
     let servers = expected
         .entry(SERVERS)
         .or_insert_with(|| Table::new().into())
-        .as_table_mut()?;
-    let (result, status) = match servers.insert(name.into(), entry.clone()) {
-        Some(old) if old == entry => return Some((text.into(), "unchanged")),
-        Some(_) if !update => return None,
-        Some(old) => (splice_in_order(text, name, block, Some(&old))?, "updated"),
+        .as_table_mut()
+        .ok_or(Reason::UnsafeEdit)?;
+    let (result, change) = match servers.insert(name.into(), entry.clone()) {
+        Some(old) if old == entry => return Ok((text.into(), "unchanged")),
+        Some(old) => (
+            splice_in_order(text, name, block, Some(&old)).ok_or(Reason::UnsafeEdit)?,
+            Change::Replace,
+        ),
         None => {
             let appended = append(text, block);
             // An inline server table cannot be extended by a header.
             let result = if toml::from_str::<Table>(&appended).is_ok() {
                 appended
             } else {
-                splice_in_order(text, name, block, None)?
+                splice_in_order(text, name, block, None).ok_or(Reason::UnsafeEdit)?
             };
-            (result, "added")
+            (result, Change::Add)
         }
     };
     // Only write if the edit changed exactly the intended entry.
-    (toml::from_str::<Table>(&result).ok()? == expected && lost_comments(text, &result).is_empty())
-        .then_some((result, status))
+    if !toml::from_str::<Table>(&result).is_ok_and(|table| table == expected)
+        || !lost_comments(text, &result).is_empty()
+    {
+        return Err(Reason::UnsafeEdit);
+    }
+    Ok((result, change.status(update)?))
 }
 
 /// The current entry, or `None` when the text is not a usable settings file.
@@ -200,7 +215,9 @@ pub(crate) fn add(text: &str, name: &str, block: &str) -> Option<String> {
         let separator = if text.is_empty() { "" } else { "\n" };
         format!("{text}{separator}{block}")
     };
-    edit(text, name, block, false, append).map(|(result, _)| result)
+    edit(text, name, block, false, append)
+        .ok()
+        .map(|(result, _)| result)
 }
 
 /// Collect the parts of the text that hold `table`: from each of its headers to
@@ -252,7 +269,7 @@ fn line_start(text: &str, index: usize) -> usize {
 
 /// The comments in `lines` with their own line ends, and with their indentation
 /// where nothing else precedes them.
-fn comment_lines(lines: &str) -> String {
+pub(crate) fn comment_lines(lines: &str) -> String {
     toml_parser::Source::new(lines)
         .lex()
         .filter(|token| token.kind() == toml_parser::lexer::TokenKind::Comment)
@@ -267,22 +284,32 @@ fn comment_lines(lines: &str) -> String {
         .collect()
 }
 
+/// The source ranges belonging to a table, including its nested tables.
+pub(crate) fn table_parts(entry: &toml_edit::Table) -> Vec<Range<usize>> {
+    let (mut own, mut found) = (vec![], vec![]);
+    parts(entry, &mut own, &mut found);
+    found.append(&mut own);
+    found.sort_by_key(|part| part.start);
+    found
+}
+
+pub(crate) fn whole_lines(text: &str, part: &Range<usize>) -> Range<usize> {
+    let start = line_start(text, part.start);
+    let end = text[part.end..]
+        .find('\n')
+        .map_or(text.len(), |index| part.end + index + 1);
+    start..end
+}
+
 /// Cut the entry out of the text it is written in, leaving its comments. `None`
 /// when it is part of an inline table.
 fn cut(text: &str, name: &str) -> Option<String> {
     let doc = Document::parse(text).ok()?;
     let entry = doc.get(SERVERS)?.get(name)?.as_table()?;
-    let (mut own, mut found) = (vec![], vec![]);
-    parts(entry, &mut own, &mut found);
-    found.append(&mut own);
-    found.sort_by_key(|part| part.start);
     let header = entry.span()?.start;
     let mut result = text.to_owned();
-    for part in found.into_iter().rev() {
-        let start = line_start(text, part.start);
-        let end = text[part.end..]
-            .find('\n')
-            .map_or(text.len(), |index| part.end + index + 1);
+    for part in table_parts(entry).into_iter().rev() {
+        let Range { start, end } = whole_lines(text, &part);
         let kept = comment_lines(&text[start..end]);
         let last = part.start == header && result.len() == end;
         // The empty line that `add` or the person put before it goes as well, or
@@ -334,8 +361,9 @@ pub(super) fn install(exe: &Path, project: Option<&Path>, update: bool) -> Resul
         Some(base) => base.join(".codex"),
         None => home()?,
     };
+    let path = home.join("config.toml");
     if super::link_escapes_project(&home, project) {
-        return Ok("conflict");
+        return Err(Reason::OutsideProject.at(&path).into());
     }
     let mut args = vec!["serve"];
     if let Some(dir) = project {
@@ -349,9 +377,8 @@ pub(super) fn install(exe: &Path, project: Option<&Path>, update: bool) -> Resul
         exe.to_str().context("Executable path must be UTF-8")?,
         &args,
     );
-    super::edit_file(&home.join("config.toml"), |bytes| {
-        Ok(std::str::from_utf8(bytes)
-            .ok()
-            .and_then(|text| edit(text, NAME, &block, update, append)))
+    super::edit_file(&path, |bytes| {
+        let text = std::str::from_utf8(bytes).map_err(|_| Reason::InvalidToml.at(&path))?;
+        edit(text, NAME, &block, update, append).map_err(|reason| reason.at(&path).into())
     })
 }

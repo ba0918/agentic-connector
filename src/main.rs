@@ -173,10 +173,14 @@ async fn main() -> Result<ExitCode> {
                 usage("--project DIR is required only for project scope")
             }
             let project = project.as_deref().map(directory).transpose()?;
-            let status = setup::install(product, project.as_deref(), update, command.as_deref())?;
-            println!("{status}");
-            if status == "conflict" {
-                return Ok(ExitCode::FAILURE);
+            match setup::install(product, project.as_deref(), update, command.as_deref()) {
+                Ok(status) => println!("{status}"),
+                Err(error) => {
+                    let conflict = error.downcast::<setup::Conflict>()?;
+                    println!("conflict");
+                    eprintln!("{conflict}");
+                    return Ok(ExitCode::FAILURE);
+                }
             }
         }
     }

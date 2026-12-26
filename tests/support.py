@@ -44,10 +44,11 @@ class Sandbox(unittest.TestCase):
                                        cwd=self.work, text=True).strip()
 
     def assert_setup_conflict(self, *args):
-        with self.assertRaises(subprocess.CalledProcessError) as failure:
-            self.run_cli(*args)
-        self.assertEqual(failure.exception.returncode, 1)
-        self.assertEqual(failure.exception.output.strip(), "conflict")
+        result = subprocess.run(self.sandbox + self.cli + list(args), env=self.env,
+                                cwd=self.work, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, "conflict\n")
+        return result.stderr
 
     def connect(self, project=None, command=None):
         cmd = command or self.cli + ["serve"]

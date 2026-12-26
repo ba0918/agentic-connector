@@ -1,5 +1,6 @@
+use super::EditError;
 use crate::storage;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -26,49 +27,75 @@ impl Content {
 
 pub(super) type Edit = (PathBuf, Option<String>, Content);
 
+pub(super) fn check_link(path: &Path) -> Result<()> {
+    ensure!(
+        !path.is_symlink(),
+        EditError::conflict(format_args!("{} is a symbolic link", path.display()))
+    );
+    Ok(())
+}
+
 pub(super) fn snapshot(path: &Path) -> Result<Option<String>> {
-    ensure!(!path.is_symlink(), "conflict");
+    check_link(path)?;
     match fs::read_to_string(path) {
         Ok(s) => Ok(Some(s)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
+        Err(e) => Err(EditError::at(path, e.into()).into()),
     }
 }
 fn rollback(edits: &[Edit]) -> Result<()> {
-    let mut failed = false;
+    let mut failure = None;
     for (path, previous, written) in edits.iter().rev() {
         if written.matches(previous.as_ref()) {
             continue;
         }
-        match snapshot(path) {
-            Ok(current) if written.matches(current.as_ref()) => {
-                let restored = match previous {
-                    Some(text) => storage::replace_exact(path, text),
-                    None => fs::remove_file(path),
-                };
-                failed |= restored.is_err();
+        let restored = match snapshot(path) {
+            Ok(current) if written.matches(current.as_ref()) => match previous {
+                Some(text) => storage::replace_exact(path, text),
+                None => fs::remove_file(path),
             }
-            Ok(_) => (),
-            Err(_) => failed = true,
+            .with_context(|| format!("cannot restore {}", path.display())),
+            Ok(_) => continue,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = restored {
+            failure.get_or_insert(error);
         }
     }
-    ensure!(!failed, "messaging settings conflict: rollback incomplete");
+    if let Some(error) = failure {
+        return Err(error.context("messaging settings conflict: rollback incomplete"));
+    }
     Ok(())
 }
 
 pub(super) fn apply(edits: &[Edit]) -> Result<()> {
     for (i, (path, old, new)) in edits.iter().enumerate() {
-        let unchanged = snapshot(path).is_ok_and(|current| current == *old);
-        if unchanged && new.matches(old.as_ref()) {
+        match snapshot(path) {
+            Ok(current) if current == *old => (),
+            result => {
+                rollback(&edits[..i])?;
+                result.context("messaging settings conflict")?;
+                anyhow::bail!(
+                    "messaging settings conflict: {} changed during update",
+                    path.display()
+                );
+            }
+        }
+        if new.matches(old.as_ref()) {
             continue;
         }
-        let write = || match new {
+        let write = match new {
             Content::Text(text) => storage::replace_exact(path, text),
             Content::Removed => fs::remove_file(path),
         };
-        if !unchanged || write().is_err() {
-            rollback(&edits[..i + usize::from(unchanged)])?;
-            anyhow::bail!("messaging settings conflict");
+        if let Err(error) = write {
+            rollback(&edits[..=i])?;
+            return Err(error).with_context(|| {
+                format!(
+                    "messaging settings conflict: cannot update {}",
+                    path.display()
+                )
+            });
         }
     }
     Ok(())
@@ -90,10 +117,12 @@ mod tests {
         fs::set_permissions(&protected, fs::Permissions::from_mode(0o500))?;
         let result = rollback(&[
             (first.clone(), Some("original".into()), "new".into()),
-            (second, None, "new".into()),
+            (second.clone(), None, "new".into()),
         ]);
         fs::set_permissions(protected, fs::Permissions::from_mode(0o700))?;
-        assert!(result.is_err());
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains("rollback incomplete"));
+        assert!(error.contains(second.to_str().unwrap()));
         assert_eq!(fs::read_to_string(first)?, "original");
         Ok(())
     }
@@ -111,7 +140,9 @@ mod tests {
                 (first.clone(), original.map(String::from), "{}".into()),
                 (second.clone(), Some("{}".into()), "{ }".into()),
             ];
-            assert!(apply(&edits).is_err());
+            let error = apply(&edits).unwrap_err().to_string();
+            assert!(error.contains("changed during update"));
+            assert!(error.contains(second.to_str().unwrap()));
             assert_eq!(fs::read_to_string(first).ok().as_deref(), original);
             assert_eq!(fs::read_to_string(second)?, "{\"changed\":true}");
         }

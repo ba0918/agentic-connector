@@ -10,14 +10,53 @@ pub(super) use auth::authenticate;
 use settings::{Action, Created};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, fs,
+    env, fmt, fs,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
-use transaction::{Content, Edit, apply, snapshot};
+use transaction::{Content, Edit, apply, check_link, snapshot};
 
 const ID: &str = "agentic-message";
 const BASE: &str = "agentic-connector/messaging";
+
+// Status and the edit planner both inspect registrations, including both
+// OpenCode files. Keep the extra diagnostics specific to enable and disable.
+#[derive(Debug)]
+struct EditError {
+    status: anyhow::Error,
+    detail: String,
+}
+
+impl fmt::Display for EditError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+
+impl std::error::Error for EditError {}
+
+impl EditError {
+    fn conflict(detail: impl fmt::Display) -> Self {
+        Self {
+            status: anyhow::anyhow!("conflict"),
+            detail: format!("conflict: {detail}"),
+        }
+    }
+
+    fn at(path: &Path, error: anyhow::Error) -> Self {
+        Self {
+            detail: format!("{}: {error:#}", path.display()),
+            status: Self::for_status(error),
+        }
+    }
+
+    fn for_status(error: anyhow::Error) -> anyhow::Error {
+        match error.downcast::<Self>() {
+            Ok(edit) => edit.status,
+            Err(error) => error,
+        }
+    }
+}
 
 fn root(product: Product) -> Result<PathBuf> {
     Ok(storage::config()?.join(BASE).join(product.name()))
@@ -50,7 +89,15 @@ fn opencode_settings(base: &Path, plugin: &Path) -> Result<PathBuf> {
         registered(Product::Opencode, plugin, &path)?,
         registered(Product::Opencode, plugin, &alt)?,
     ) {
-        (true, true) => anyhow::bail!("conflict: duplicate OpenCode messaging plugin"),
+        (true, true) => Err(EditError {
+            status: anyhow::anyhow!("conflict: duplicate OpenCode messaging plugin"),
+            detail: format!(
+                "conflict: duplicate OpenCode messaging plugin in {} and {}",
+                path.display(),
+                alt.display()
+            ),
+        }
+        .into()),
         (false, true) => Ok(alt),
         _ => Ok(path),
     }
@@ -106,6 +153,10 @@ fn read(path: &Path) -> Result<String> {
 }
 
 pub fn enabled(product: Product) -> Result<bool> {
+    check_enabled(product).map_err(EditError::for_status)
+}
+
+fn check_enabled(product: Product) -> Result<bool> {
     let dir = root(product)?;
     let account = super::account::directory()?;
     let registered = snapshot(&registrations(product, &account))?;
@@ -128,7 +179,8 @@ fn registered(product: Product, dir: &Path, path: &Path) -> Result<bool> {
         snapshot(path)?.as_deref(),
         Action::Inspect,
         &mut None,
-    )?;
+    )
+    .map_err(|error| EditError::at(path, error))?;
     Ok(found)
 }
 
@@ -156,7 +208,8 @@ fn settings_targets<'a>(
             // Two Claude profiles can share settings.json. Resolve parent aliases
             // before locking, but keep the leaf for snapshot's symlink check.
             let parent = path.parent().context("invalid settings path")?;
-            let (_, base, tail) = storage::resolve(parent, true)?;
+            let (_, base, tail) = storage::resolve(parent, true)
+                .with_context(|| format!("cannot resolve settings path {}", path.display()))?;
             let file = base
                 .join(tail)
                 .join(path.file_name().context("invalid settings path")?);
@@ -166,7 +219,8 @@ fn settings_targets<'a>(
             });
             ensure!(
                 target.plugin == dir,
-                "conflict: different plugins for shared settings"
+                "conflict: different plugins for shared settings in {}",
+                path.display()
             );
             target.selected |= current.is_none_or(|profile| profile == entry);
         }
@@ -209,11 +263,17 @@ struct Record {
 }
 impl Record {
     fn read(plugin: &Path) -> Result<Self> {
-        ensure!(!plugin.is_symlink(), "conflict: symbolic link");
+        check_link(plugin)?;
         let path = plugin.join(".created");
         let original = snapshot(&path)?;
         let files = serde_json::from_str(original.as_deref().unwrap_or("{}"))
-            .context("conflict: invalid record of created settings")?;
+            .ok()
+            .with_context(|| {
+                format!(
+                    "{}: conflict: invalid record of created settings",
+                    path.display()
+                )
+            })?;
         Ok(Self {
             path,
             original,
@@ -242,7 +302,12 @@ fn plan_settings(
         if product == Product::Opencode {
             let parent = path.parent().context("invalid settings path")?;
             let active = opencode_settings(parent, target.plugin)?;
-            ensure!(path == active, "conflict: OpenCode settings moved");
+            ensure!(
+                path == active,
+                "conflict: OpenCode settings moved from {} to {}",
+                path.display(),
+                active.display()
+            );
         }
         let action = match (target.selected, install) {
             (false, _) => Action::Inspect,
@@ -251,12 +316,20 @@ fn plan_settings(
         };
         let old = snapshot(&path)?;
         let mut created = None;
-        let tracked = target.selected && product == Product::Codex && path.ends_with("hooks.json");
-        if tracked {
+        let record_key = match product {
+            _ if !target.selected => None,
+            Product::Codex if path.ends_with("hooks.json") => Some(path.clone()),
+            Product::Claude => Some(path.clone()),
+            Product::Agy if path.ends_with("mcp_config.json") => Some(path.clone()),
+            // OpenCode can move the same registration between .json and .jsonc.
+            Product::Opencode => Some(path.with_extension("json")),
+            _ => None,
+        };
+        if let Some(key) = &record_key {
             if !records.contains_key(target.plugin) {
                 records.insert(target.plugin, Record::read(target.plugin)?);
             }
-            created = records[target.plugin].files.get(&path).cloned().flatten();
+            created = records[target.plugin].files.get(key).cloned().flatten();
         }
         let (new, found) = settings::evaluate(
             product,
@@ -266,26 +339,29 @@ fn plan_settings(
             action,
             &mut created,
         )
-        .context("messaging settings conflict")?;
-        let ours = created
-            .as_ref()
-            .is_some_and(|names| names.contains(settings::FILE));
+        .map_err(|error| EditError::at(&path, error))?;
+        let ours = product == Product::Codex
+            && created
+                .as_ref()
+                .is_some_and(|names| names.contains(settings::FILE));
         let new = if !install && ours && new.trim() == "{}" {
             Content::Removed
         } else {
             new.into()
         };
-        if tracked && let Some(record) = records.get_mut(target.plugin) {
-            record.files.remove(&path);
+        if let Some(key) = record_key
+            && let Some(record) = records.get_mut(target.plugin)
+        {
+            record.files.remove(&key);
             if install && created.is_some() {
-                record.files.insert(path.clone(), created);
+                record.files.insert(key, created);
             }
         }
         if target.selected && (found || install) {
             edits.push((path, old, new));
         }
     }
-    // An interrupted change may leave a record without hooks, not the reverse.
+    // An interrupted change may leave a record without settings, not the reverse.
     for record in records.into_values() {
         if let Some(edit) = record.edit()? {
             let index = if install { 0 } else { edits.len() };
@@ -300,7 +376,12 @@ pub fn set(product: Product, install: bool) -> Result<()> {
     let registry = registrations(product, &account);
     let _registry_lock = storage::lock(&registry)?;
     let original = snapshot(&registry)?;
-    let mut entries = installations(original.as_deref())?;
+    let mut entries = installations(original.as_deref()).ok().with_context(|| {
+        format!(
+            "{}: conflict: invalid messaging registrations",
+            registry.display()
+        )
+    })?;
     let current = reconcile_profiles(product, &mut entries, install)?;
     let targets = settings_targets(&entries, current.as_ref())?;
     let mut directories = BTreeSet::new();
@@ -311,8 +392,11 @@ pub fn set(product: Product, install: bool) -> Result<()> {
     }
     let _locks = directories
         .into_iter()
-        .map(storage::lock_settings_dir)
-        .collect::<std::io::Result<Vec<_>>>()?;
+        .map(|dir| {
+            storage::lock_settings_dir(dir)
+                .with_context(|| format!("cannot lock settings directory {}", dir.display()))
+        })
+        .collect::<Result<Vec<_>>>()?;
     let mut edits = plan_settings(product, targets, install)?;
     if !install {
         entries.clear();

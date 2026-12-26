@@ -1,17 +1,134 @@
 pub(crate) mod codex;
 pub(crate) mod dsh;
 
-use crate::json_input::{parse, unique};
+use crate::json_input::{ValueError, parse, unique, unique_value};
 use crate::{NAME, Product, Value, json, storage};
 use anyhow::{Context, Result};
-use jsonc_parser::common::Ranged;
+use jsonc_parser::{Scanner, ast, common::Ranged, tokens::Token};
 use std::{
-    env, fs,
+    env, fmt, fs,
     path::{Path, PathBuf},
 };
 
-pub(crate) fn edit(text: &mut String, keys: &[&str], entry: &Value) -> Result<()> {
-    let root = parse(text, true)?;
+#[derive(Debug)]
+pub struct Conflict {
+    path: PathBuf,
+    reason: Reason,
+}
+
+#[derive(Debug)]
+pub(crate) enum Reason {
+    DifferentEntry,
+    DuplicateKey,
+    Symlink,
+    OutsideProject,
+    InvalidJsonNumber,
+    InvalidToml,
+    InvalidYaml,
+    UnsafeEdit,
+}
+
+impl Reason {
+    fn at(self, path: &Path) -> Conflict {
+        Conflict {
+            path: path.to_owned(),
+            reason: self,
+        }
+    }
+}
+
+impl std::error::Error for Conflict {}
+
+impl fmt::Display for Conflict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Parser diagnostics can include keys, values and entire lines.
+        let message = match self.reason {
+            Reason::DifferentEntry => {
+                "a different agentic-connector entry exists. Use --update to replace it"
+            }
+            Reason::DuplicateKey => "duplicate key",
+            Reason::Symlink => "settings file is a symbolic link",
+            Reason::OutsideProject => {
+                "symbolic link points outside the project or cannot be resolved"
+            }
+            Reason::InvalidJsonNumber => "cannot parse JSON number",
+            Reason::InvalidToml => "cannot parse TOML",
+            Reason::InvalidYaml => "cannot parse YAML",
+            Reason::UnsafeEdit => "cannot safely edit these settings",
+        };
+        write!(f, "{}: {message}", self.path.display())
+    }
+}
+
+fn comments(text: &str) -> Option<Vec<&str>> {
+    let mut scanner = Scanner::new(text, &Default::default());
+    let mut found = Vec::new();
+    while let Some(token) = scanner.scan().ok()? {
+        if matches!(token, Token::CommentLine(_) | Token::CommentBlock(_)) {
+            found.push(&text[scanner.token_start()..scanner.token_end()]);
+        }
+    }
+    Some(found)
+}
+
+/// Edit matching containers from the end so the original offsets stay valid.
+/// When the shape changes, keep even comments from discarded keys or arguments.
+fn splice(text: &mut String, node: &ast::Value<'_>, value: &Value) -> Option<()> {
+    match (node, value) {
+        (ast::Value::StringLit(old), Value::String(new)) if old.value == *new => {}
+        (ast::Value::Object(old), Value::Object(new))
+            if old.properties.len() == new.len() && new.keys().all(|k| old.get(k).is_some()) =>
+        {
+            for prop in old.properties.iter().rev() {
+                splice(text, &prop.value, &new[prop.name.as_str()])?;
+            }
+        }
+        (ast::Value::Array(old), Value::Array(new)) if old.elements.len() == new.len() => {
+            for (element, item) in old.elements.iter().zip(new).rev() {
+                splice(text, element, item)?;
+            }
+        }
+        _ => {
+            let original = node.text(text);
+            let mut replacement = value.to_string();
+            let kept = comments(original)?;
+            if !kept.is_empty() {
+                let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+                // Put comments inside a new container, or before a scalar.
+                let at = if value.is_object() || value.is_array() {
+                    1
+                } else {
+                    0
+                };
+                replacement.insert_str(at, &format!("{newline}{}{newline}", kept.join(newline)));
+            }
+            text.replace_range(node.start()..node.end(), &replacement);
+        }
+    }
+    Some(())
+}
+
+fn update_opencode(
+    text: &str,
+    root: &ast::Value<'_>,
+    node: &ast::Value<'_>,
+    keys: &[&str],
+    entry: &Value,
+) -> Option<String> {
+    let mut expected = unique(root)?;
+    let target = keys.iter().try_fold(&mut expected, |v, k| v.get_mut(*k))?;
+    *target = entry.clone();
+
+    let mut result = text.to_owned();
+    splice(&mut result, node, entry)?;
+    // Compare the full document, including the order and multiplicity of comments.
+    (unique(&parse(&result, true).ok()?)? == expected && comments(text)? == comments(&result)?)
+        .then_some(result)
+}
+
+fn edit(path: &Path, text: &mut String, keys: &[&str], entry: &Value) -> Result<()> {
+    let jsonc = keys == NESTED || keys == DIRECT;
+    let root = parse(text, jsonc)?;
     let mut node = &root;
     for (index, key) in keys.iter().enumerate() {
         let obj = node.as_object().context("Expected a settings object")?;
@@ -27,8 +144,12 @@ pub(crate) fn edit(text: &mut String, keys: &[&str], entry: &Value) -> Result<()
         text.insert_str(obj.range.start + 1, &format!("\"{key}\": {nested}{comma}"));
         return Ok(());
     }
-    let range = node.range();
-    text.replace_range(range.start..range.end, &entry.to_string());
+    if jsonc {
+        *text = update_opencode(text, &root, node, keys, entry)
+            .ok_or_else(|| Reason::UnsafeEdit.at(path))?;
+    } else {
+        text.replace_range(node.start()..node.end(), &entry.to_string());
+    }
     Ok(())
 }
 
@@ -49,24 +170,37 @@ fn link_escapes_project(path: &Path, project: Option<&Path>) -> bool {
     })
 }
 
-/// Apply an edit that returns the new text and its status, or `None` when the
-/// file cannot be edited safely.
+enum Change {
+    Add,
+    Replace,
+}
+
+impl Change {
+    // Check this after validating the edit so we only suggest --update
+    // when the existing entry can actually be replaced.
+    fn status(self, update: bool) -> Result<&'static str, Reason> {
+        match self {
+            Self::Add => Ok("added"),
+            Self::Replace if update => Ok("updated"),
+            Self::Replace => Err(Reason::DifferentEntry),
+        }
+    }
+}
+
 fn edit_file(
     path: &Path,
-    edit: impl FnOnce(&[u8]) -> Result<Option<(String, &'static str)>>,
+    edit: impl FnOnce(&[u8]) -> Result<(String, &'static str)>,
 ) -> Result<&'static str> {
     let _lock = storage::lock_settings_dir(storage::parent(path))?;
     if path.is_symlink() {
-        return Ok("conflict");
+        return Err(Reason::Symlink.at(path).into());
     }
     let original = if path.try_exists()? {
         fs::read(path)?
     } else {
         Vec::new()
     };
-    let Some((result, status)) = edit(&original)? else {
-        return Ok("conflict");
-    };
+    let (result, status) = edit(&original)?;
     if result.as_bytes() != original {
         storage::replace_settings(path, &result)?;
     }
@@ -133,7 +267,7 @@ pub fn install(
             let mut roots = vec![base.clone()];
             let hidden = base.join(".opencode");
             if link_escapes_project(&hidden, project) {
-                return Ok("conflict");
+                return Err(Reason::OutsideProject.at(&hidden).into());
             }
             if project.is_some() && hidden.is_dir() {
                 let hidden = hidden.canonicalize()?;
@@ -172,7 +306,7 @@ impl Installation {
         })
     }
 
-    fn plan(&self, update: bool) -> Result<Option<Plan>> {
+    fn plan(&self, update: bool) -> Result<Plan> {
         let (keys, jsonc): (&[KeyPath], bool) = match self.product {
             Product::Opencode => (&[NESTED, DIRECT], true),
             _ => (&[SERVERS], false),
@@ -181,15 +315,16 @@ impl Installation {
         let mut found = false;
         for path in &self.paths {
             if path.is_symlink() {
-                return Ok(None);
+                return Err(Reason::Symlink.at(path).into());
             }
             if !path.try_exists()? {
                 continue;
             }
             let text = fs::read_to_string(path)?;
-            let Some(data) = unique(&parse(&text, jsonc)?) else {
-                return Ok(None);
-            };
+            let data = unique_value(&parse(&text, jsonc)?).map_err(|error| match error {
+                ValueError::DuplicateKey => Reason::DuplicateKey.at(path),
+                ValueError::InvalidNumber => Reason::InvalidJsonNumber.at(path),
+            })?;
             let mut changes = vec![];
             for (key, old) in Self::existing_entries(keys, &data) {
                 found = true;
@@ -197,7 +332,7 @@ impl Installation {
                     continue;
                 }
                 if !update {
-                    return Ok(None);
+                    return Err(Reason::DifferentEntry.at(path).into());
                 }
                 changes.push(key);
             }
@@ -214,10 +349,10 @@ impl Installation {
                 changes: vec![],
             });
             target.changes.push(keys[0]);
-            return Ok(Some(Plan {
+            return Ok(Plan {
                 configs: vec![target],
                 status: "added",
-            }));
+            });
         }
         configs.retain(|config| !config.changes.is_empty());
         let status = if configs.is_empty() {
@@ -225,22 +360,19 @@ impl Installation {
         } else {
             "updated"
         };
-        Ok(Some(Plan { configs, status }))
+        Ok(Plan { configs, status })
     }
 
     fn apply(&self, update: bool) -> Result<&'static str> {
         let _lock = storage::lock_settings_dir(storage::parent(&self.paths[0]))?;
-        let Some(Plan {
+        let Plan {
             mut configs,
             status,
-        }) = self.plan(update)?
-        else {
-            return Ok("conflict");
-        };
+        } = self.plan(update)?;
         // Validate every edit before replacing the first configuration file.
         for config in &mut configs {
             for key in &config.changes {
-                edit(&mut config.text, key, &self.entry)?
+                edit(&config.path, &mut config.text, key, &self.entry)?
             }
         }
         for config in &configs {

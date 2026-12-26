@@ -1,6 +1,6 @@
 use super::{
     ID, Product,
-    transaction::{Edit, snapshot},
+    transaction::{Edit, check_link, snapshot},
 };
 use crate::{Value, json};
 use anyhow::{Context, Result, ensure};
@@ -9,16 +9,18 @@ use std::{env, path::Path};
 
 pub(super) fn plan_install(product: Product, dir: &Path) -> Result<Vec<Edit>> {
     let mut edits = vec![];
-    ensure!(!dir.is_symlink(), "conflict");
+    check_link(dir)?;
     let secret = dir.join(".binding");
-    ensure!(!secret.is_symlink(), "conflict");
+    check_link(&secret)?;
     let manifest = dir.join(".managed");
     let original = snapshot(&manifest)?;
     let previous = original.as_deref().unwrap_or_default();
     let previous: Value = if previous.is_empty() {
         json!({})
     } else {
-        serde_json::from_str(previous).context("conflict: invalid plugin manifest")?
+        serde_json::from_str(previous)
+            .ok()
+            .with_context(|| format!("{}: conflict: invalid plugin manifest", manifest.display()))?
     };
     let mut files = vec![];
     let mut package = json!({"name":ID,"version":crate::VERSION,"type":"module","main":"./index.js","exports":{".":"./index.js","./cli":"./index.js","./server":"./index.js","./tui":"./index.js","./package.json":"./package.json"}});
@@ -55,7 +57,8 @@ pub(super) fn plan_install(product: Product, dir: &Path) -> Result<Vec<Edit>> {
         if let Some(old) = &old {
             ensure!(
                 previous[name] == json!(Sha256::digest(old.as_bytes()).as_slice()),
-                "conflict: unmanaged or edited plugin file {name}"
+                "conflict: unmanaged or edited plugin file {}",
+                path.display()
             );
         }
         let normalized = format!("{}\n", contents.strip_suffix('\n').unwrap_or(&contents));

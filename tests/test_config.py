@@ -16,6 +16,117 @@ class Version(Sandbox):
 
 
 class Registry(Sandbox):
+    def test_register_preserves_other_entries_and_comments(self):
+        client = self.connect(self.work)
+        path = self.root / ".config/agentic-connector/agents.toml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        seat = """# Team seats
+[user.z] # keep this header
+scope = 'user'
+name = 'z'
+model  =  'm'
+agent = "example"
+[user.z.profiles.read]
+command = '/bin/true' # keep this wrapper
+args = [ "# literal", ]
+history = 'local'
+permission = "deny"
+idle = 1_000
+total = 2000.0
+"""
+        first = seat.replace("\n", "\r\n").encode()
+        last = first.replace(b"user.z", b"user.a").replace(b"'z'", b"'a'").rstrip()
+        path.write_bytes(first)
+        item = dict(registration("a"), scope="project")
+        self.assertEqual(client("register", **item), "added")
+        added = path.read_bytes()
+        self.assertTrue(added.startswith(first))
+        # Follow the project entry with a same-name user entry without a final newline.
+        path.write_bytes(added + last)
+        for model in ["new", "m"]:
+            item["model"] = model
+            self.assertEqual(client("register", **item, update=True), "updated")
+            self.assertEqual(client("agents")[0], item)
+        self.assertEqual(path.read_bytes(), added + last)
+
+    def test_register_keeps_newlines_in_args_with_crlf_registry(self):
+        client = self.connect()
+        path = self.root / ".config/agentic-connector/agents.toml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"# Team seats\r\n")
+        seats = self.work / "seats.json"
+        for status, arg in [("added", "first\nsecond"), ("updated", "new\nvalue")]:
+            item = registration("a", arg)
+            seats.write_text(json.dumps([item]))
+            flags = ["--update"] if status == "updated" else []
+            result = self.run_cli("register", "--file", str(seats), *flags)
+            self.assertEqual(json.loads(result), {"name": "a", "status": status})
+            self.assertEqual(client("agents"), [item])
+            self.assertTrue(path.read_bytes().startswith(b"# Team seats\r\n\r\n[user.a]\r\n"))
+
+    def test_register_keeps_inline_registry_entries(self):
+        client = self.connect()
+        path = self.root / ".config/agentic-connector/agents.toml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        old = Path("fixtures/python/agents.toml").read_text().splitlines()[0]
+        path.write_text(old + " # shared\n")
+        item = registration("new.name")
+        for status in ["added", "updated"]:
+            self.assertEqual(client("register", **item, update=True), status)
+            self.assertIn(old.removeprefix('"user" = {').removesuffix("}"), path.read_text())
+            self.assertIn(" # shared\n", path.read_text())
+            self.assertIn(item, client("agents"))
+            item["model"] = "new"
+
+    def test_register_refuses_registry_links_but_agents_reads_them(self):
+        client = self.connect()
+        self.assertEqual(client("register", **registration()), "added")
+        path = self.root / ".config/agentic-connector/agents.toml"
+        target = self.work / "managed.toml"
+        before = path.read_bytes()
+        path.rename(target)
+        path.symlink_to(target)
+        self.assertEqual(client("agents"), [registration()])
+        items = [dict(registration(), model="new"), registration("b")]
+        result = subprocess.run(self.sandbox + self.cli + ["register", "--file", "-", "--update"],
+                                input=json.dumps(items), env=self.env, cwd=self.work,
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual([json.loads(line) for line in result.stdout.splitlines()], [
+            {"name": "a", "error": "registry_symlink"},
+            {"name": "b", "error": "registry_symlink"},
+        ])
+        self.assertEqual(path.readlink(), target)
+        self.assertEqual(target.read_bytes(), before)
+        target.unlink()
+        self.assertEqual(client("register", **registration()), {"error": "registry_symlink"})
+        self.assertEqual(path.readlink(), target)
+        self.assertFalse(target.exists())
+
+    def test_register_file_explains_registry_errors_without_printing_values(self):
+        path = self.root / ".config/agentic-connector/agents.toml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        seats = [registration("a", "input-secret"), registration("b")]
+        for text, reason in [
+            ('[user.other]\nargs = ["秘密-secret", ?]\n', "cannot parse TOML at line 2, column 22"),
+            ('[user.other]\nname = "other"\nenv = { TOKEN = "env-secret" }\n',
+             'Invalid agent registration in scope "user" with name "other"'),
+        ]:
+            with self.subTest(reason=reason):
+                path.write_text(text)
+                result = subprocess.run(self.sandbox + self.cli + ["register", "--file", "-"],
+                                        input=json.dumps(seats), env=self.env, cwd=self.work,
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(path.read_bytes(), text.encode())
+                self.assertEqual([json.loads(line) for line in result.stdout.splitlines()], [
+                    {"name": "a", "error": "registry_error"},
+                    {"name": "b", "error": "registry_error"},
+                ])
+                self.assertIn(str(path), result.stderr)
+                self.assertIn(reason, result.stderr)
+                self.assertNotIn("secret", result.stdout + result.stderr)
+
     def test_register_file_reports_each_result_and_requires_explicit_update(self):
         client = self.connect()
         client("register", **registration("a"))
@@ -101,6 +212,34 @@ class Registry(Sandbox):
 
 
 class Setup(Sandbox):
+    def test_setup_explains_conflicts_without_printing_settings(self):
+        claude = self.root / ".claude.json"
+        codex = self.root / ".codex/config.toml"
+        dsh = self.root / ".dsh/cordis.patch.yml"
+        for product, path, text, reason in [
+            ("claude", claude, '{"mcpServers":{"agentic-connector":{"command":"secret"}}}', "--update"),
+            ("claude", claude, '{"theme":"secret","theme":"secret2"}', "duplicate key"),
+            ("claude", claude, '{"secret":1e999}', "cannot parse JSON"),
+            ("codex", codex, 'model = "secret', "cannot parse TOML"),
+            ("codex", codex, 'secret = 1\nsecret = 2\n', "duplicate key"),
+            ("codex", codex, 'mcp_servers = "secret"\n', "cannot safely edit"),
+            ("dsh", dsh, "- [secret\n", "cannot parse YAML"),
+            ("dsh", dsh, "- secret: 1\n  secret: 2\n", "duplicate key"),
+            ("dsh", dsh, "- id: agentic-connector\n  name: secret\n", "cannot safely edit"),
+        ]:
+            with self.subTest(product=product, reason=reason):
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(text)
+                error = self.assert_setup_conflict("setup", product, "user")
+                self.assertEqual(path.read_bytes(), text.encode())
+                self.assertIn(str(path), error)
+                self.assertIn(reason, error)
+                self.assertNotIn("secret", error)
+                if reason != "--update":
+                    self.assertNotIn("--update", error)
+                    self.assertEqual(self.assert_setup_conflict("setup", product, "user", "--update"), error)
+                    self.assertEqual(path.read_bytes(), text.encode())
+
     def test_setup_keeps_project_clean_and_preserves_shared_mode(self):
         path = self.work / ".mcp.json"
         path.write_text("{}")
@@ -117,14 +256,18 @@ class Setup(Sandbox):
 
     def test_setup_preserves_user_and_internal_project_links(self):
         target = self.work / "managed"
-        target.write_text("{}")
+        original = '{"token":"secret"}'
+        target.write_text(original)
         for path, args in [(self.root / ".claude.json", ["user"]),
                            (self.work / ".mcp.json", ["project", "--project", str(self.work)])]:
             with self.subTest(path=path):
                 path.symlink_to(target)
-                self.assert_setup_conflict("setup", "claude", *args, "--update")
-                self.assertTrue(path.is_symlink())
-                self.assertEqual(target.read_text(), "{}")
+                error = self.assert_setup_conflict("setup", "claude", *args, "--update")
+                self.assertIn(str(path), error)
+                self.assertIn("symbolic link", error)
+                self.assertNotIn("secret", error)
+                self.assertEqual(path.readlink(), target)
+                self.assertEqual(target.read_bytes(), original.encode())
 
     def test_empty_claude_config_dir_uses_home(self):
         self.env["CLAUDE_CONFIG_DIR"] = ""
@@ -147,7 +290,10 @@ class Setup(Sandbox):
             with self.subTest(product=product):
                 args = ["setup", product, "user"]
                 self.run_cli(*args)
-                self.assert_setup_conflict(*args, "--command", str(launcher))
+                error = self.assert_setup_conflict(*args, "--command", str(launcher))
+                self.assertIn(str(self.root / file), error)
+                self.assertIn("--update", error)
+                self.assertNotIn(self.cli[0], error)
                 self.assertEqual(self.run_cli(*args, "--command", str(launcher), "--update"), "updated")
                 text = (self.root / file).read_text()
                 self.assertIn(str(launcher), text)
@@ -193,11 +339,16 @@ class Setup(Sandbox):
         self.assertEqual(self.run_cli(*args), "added")
         installed = path.read_text()
         for text in [installed * 2, "- id: agentic-connector\n  name: other\n",
+                     installed.replace("args: [serve]", "args: [secret]"),
                      "- id: other\n  config: {serverName: agentic-connector}\n",
                      "- invalid: ["]:
             with self.subTest(text=text):
                 path.write_text(text)
-                self.assert_setup_conflict(*args, "--update")
+                error = self.assert_setup_conflict(*args)
+                self.assertNotIn("--update", error)
+                self.assertNotIn("secret", error)
+                self.assertEqual(path.read_text(), text)
+                self.assertEqual(self.assert_setup_conflict(*args, "--update"), error)
                 self.assertEqual(path.read_text(), text)
         self.assertFalse((self.root / ".dsh").exists())
 
@@ -337,12 +488,15 @@ command = "other"
                 self.assertEqual(self.run_cli("setup", "codex", "user", "--update"), "updated")
                 self.assertEqual(path.read_text(), before + self.codex_block() + after)
         for text, flags in [
+            (mixed + '[mcp_servers]\nagentic-connector.command = "old"\n', []),
             (mixed + '[mcp_servers]\nagentic-connector.command = "old"\n', ["--update"]),
             (mixed + 'mcp_servers = { other = { command = "x" } }\n', []),
         ]:
             with self.subTest(text=text):
                 path.write_text(text)
-                self.assert_setup_conflict("setup", "codex", "user", *flags)
+                error = self.assert_setup_conflict("setup", "codex", "user", *flags)
+                self.assertIn("cannot safely edit", error)
+                self.assertNotIn("--update", error)
                 self.assertEqual(path.read_text(), text)
 
     def test_codex_setup_refuses_settings_it_cannot_parse_or_that_are_links(self):
@@ -367,7 +521,9 @@ command = "other"
         outside = self.root / ".codex"
         outside.mkdir()
         (self.work / ".codex").symlink_to(outside)
-        self.assert_setup_conflict("setup", "codex", "project", "--project", str(self.work), "--update")
+        error = self.assert_setup_conflict("setup", "codex", "project", "--project", str(self.work), "--update")
+        self.assertIn(str(self.work / ".codex/config.toml"), error)
+        self.assertIn("outside the project", error)
         self.assertEqual(list(outside.iterdir()), [])
 
     def test_large_integer_survives_setup(self):
@@ -421,7 +577,9 @@ command = "other"
         for original, flags in [("{}", []), (existing, ["--update"])]:
             with self.subTest(flags=flags):
                 path.write_text(original)
-                self.assert_setup_conflict(*args, *flags)
+                error = self.assert_setup_conflict(*args, *flags)
+                self.assertIn(str(self.work / ".opencode"), error)
+                self.assertIn("outside the project", error)
                 self.assertEqual(path.read_text(), original)
 
     def test_external_project_config_links_are_preserved(self):
@@ -480,6 +638,47 @@ command = "other"
         self.assertEqual(self.run_cli(*args), "unchanged")
         self.assertIn("https://example.org/*", path.read_text())
 
+    def test_opencode_update_preserves_comments_in_both_server_layouts(self):
+        path = self.root / ".config/opencode/opencode.jsonc"
+        path.parent.mkdir(parents=True)
+        args = ["setup", "opencode", "user"]
+        servers = '''{
+            "other": {"url": "https://example.org/*"},
+            "agentic-connector": {
+                // pinned for the team
+                "type": "local",
+                "command": ["/old/agentic-connector", /* subcommand */ "serve"] // see the wiki
+            },
+        }'''
+        for mcp in [servers, '{"servers": ' + servers + '}']:
+            with self.subTest(mcp=mcp):
+                original = '{ // outside\n  "mcp": ' + mcp + ', "other": 9007199254740993\n}\n'
+                path.write_text(original)
+                self.assert_setup_conflict(*args)
+                self.assertEqual(path.read_text(), original)
+                self.assertEqual(self.run_cli(*args, "--update"), "updated")
+                expected = original.replace('"/old/agentic-connector"', json.dumps(self.cli[0], ensure_ascii=False))
+                self.assertEqual(path.read_text(), expected)
+                self.assertEqual(self.run_cli(*args, "--update"), "unchanged")
+                self.assertEqual(path.read_text(), expected)
+
+    def test_opencode_update_keeps_comments_from_removed_settings(self):
+        path = self.root / ".config/opencode/opencode.json"
+        path.parent.mkdir(parents=True)
+        path.write_text('''{"mcp":{"agentic-connector":{
+            "extra": {"url": "https://example.org/*", /* keep */ "enabled": true},
+            "command": ["old", // old command
+                        "argument" /* keep */]
+        }}}''')
+        args = ["setup", "opencode", "user", "--update"]
+        self.assertEqual(self.run_cli(*args), "updated")
+        text = path.read_text()
+        self.assertEqual(text.count("/* keep */"), 2)
+        self.assertIn("// old command", text)
+        settings = json.loads(text.replace("/* keep */", "").replace("// old command", ""))
+        self.assertEqual(settings["mcp"]["agentic-connector"], {"command": [self.cli[0], "serve"], "type": "local"})
+        self.assertEqual(self.run_cli(*args), "unchanged")
+
     def test_new_server_is_inserted_only_in_the_last_existing_config(self):
         direct = self.work / "opencode.json"
         hidden = self.work / ".opencode/opencode.jsonc"
@@ -500,7 +699,8 @@ command = "other"
         hidden.parent.mkdir()
         hidden.write_text('{"mcp":{"agentic-connector":{"type":"local","command":["old"]}}}')
         args = ["setup", "opencode", "project", "--project", str(self.work)]
-        self.assert_setup_conflict(*args)
+        error = self.assert_setup_conflict(*args)
+        self.assertIn(str(hidden), error)
         self.assertEqual(direct.read_text(), "{}")
         self.assertEqual(self.run_cli(*args, "--update"), "updated")
         self.assertEqual(self.run_cli(*args), "unchanged")

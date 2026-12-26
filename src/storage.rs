@@ -232,13 +232,24 @@ pub fn replace_settings(path: &Path, text: &str) -> io::Result<()> {
 }
 
 pub(crate) fn replace_exact(path: &Path, text: &str) -> io::Result<()> {
-    let mode = match path.symlink_metadata() {
-        Ok(meta) if meta.is_file() => Some(meta.mode() & 0o777),
-        Ok(_) => return Err(io::ErrorKind::InvalidInput.into()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e),
-    };
+    let mode = regular_mode(path)?;
     atomic_replace(path, text, mode)
+}
+
+/// Write the exact text readable by the owner only, whatever the previous mode.
+pub(crate) fn replace_private(path: &Path, text: &str) -> io::Result<()> {
+    regular_mode(path)?;
+    atomic_replace(path, text, Some(0o600))
+}
+
+/// The mode of the file to replace, if any. Refuse links and special files.
+fn regular_mode(path: &Path) -> io::Result<Option<u32>> {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() => Ok(Some(meta.mode() & 0o777)),
+        Ok(_) => Err(io::ErrorKind::InvalidInput.into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 fn atomic_replace(path: &Path, text: &str, mode: Option<u32>) -> io::Result<()> {

@@ -150,7 +150,7 @@ impl Registry {
         let Some(edited) = edit(&text, scope, &name, &data) else {
             return Ok(json!({"error":"unsafe_registry_edit"}));
         };
-        storage::replace_exact(&self.path, &edited)?;
+        storage::replace_private(&self.path, &edited)?;
         Ok(json!(status))
     }
 }

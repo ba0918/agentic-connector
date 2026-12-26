@@ -8,6 +8,57 @@ from tests.support import Sandbox
 
 
 class MessagingConfig(Sandbox):
+    def test_enable_explains_conflicts_without_printing_settings(self):
+        claude = self.root / ".claude.json"
+        codex = self.root / ".codex/config.toml"
+        dsh = self.root / ".dsh/cordis.patch.yml"
+        for product, path, text, reason in [
+            ("claude", claude, '{"secret":1,"secret":2}', "duplicate key"),
+            ("claude", claude, '{"mcpServers":{"agentic-message":{"command":"secret"}}}', "different agentic-message"),
+            ("claude", claude, '{"key":"secret}', "cannot parse JSON"),
+            ("claude", claude, '{"secret":1e999}', "cannot parse JSON number"),
+            ("codex", codex, 'model = "secret', "cannot parse TOML"),
+            ("codex", codex, 'secret = 1\nsecret = 2\n', "duplicate key"),
+            ("codex", codex, 'mcp_servers = "secret"\n', "mcp_servers must be a table"),
+            ("dsh", dsh, "a: secret\n", "unsupported YAML"),
+            ("dsh", dsh, "- [secret\n", "cannot parse YAML"),
+            ("dsh", dsh, "- secret: 1\n  secret: 2\n", "duplicate key"),
+        ]:
+            with self.subTest(product=product, reason=reason):
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(text)
+                result = subprocess.run(self.sandbox + self.cli + ["messaging", "enable", product],
+                                        cwd=self.work, env=self.env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("conflict", result.stderr)
+                self.assertIn(str(path), result.stderr)
+                self.assertIn(reason, result.stderr)
+                self.assertNotIn("secret", result.stderr)
+                self.assertEqual(path.read_bytes(), text.encode())
+                self.assertFalse((self.root / ".claude/settings.json").exists())
+                self.assertFalse((self.root / ".codex/hooks.json").exists())
+                self.assertFalse((self.root / ".config/agentic-connector/messaging").exists())
+
+    def test_only_edits_report_details_when_inspecting_both_opencode_files(self):
+        self.run_cli("messaging", "enable", "opencode")
+        path = self.root / ".config/opencode/opencode.json"
+        other = path.with_suffix(".jsonc")
+        other.write_text('{"secret":1,"secret":2}')
+        before = path.read_bytes(), other.read_bytes()
+        for args in (["status"], ["enable", "opencode"], ["disable", "opencode"]):
+            result = subprocess.run(self.sandbox + self.cli + ["messaging"] + args,
+                                    cwd=self.work, env=self.env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, "")
+            if args == ["status"]:
+                self.assertEqual(result.stderr, "Error: conflict\n")
+            else:
+                self.assertIn(str(other), result.stderr)
+                self.assertIn("duplicate key", result.stderr)
+                self.assertNotIn("secret", result.stderr)
+            self.assertEqual((path.read_bytes(), other.read_bytes()), before)
+
     def test_messaging_preserves_json_text(self):
         values = b'"zeta" : 123456789012345678901234567890,\r\n\t"alpha": 1.00e-2'
         server = b'{ "mcpServers" : { "other": { ' + values + b' }  }, "more":true }\r\n'
@@ -156,6 +207,8 @@ class MessagingConfig(Sandbox):
                                     cwd=self.work, env=self.env, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(b"conflict", result.stderr)
+            self.assertIn(bytes(config), result.stderr)
+            self.assertIn(bytes(other), result.stderr)
             self.assertEqual((config.read_bytes(), other.read_bytes()), (original, original))
         other.unlink()
         self.assertTrue(json.loads(self.run_cli("messaging", "status"))["opencode"]["enabled"])
@@ -308,6 +361,9 @@ class MessagingConfig(Sandbox):
         result = subprocess.run(self.sandbox + self.cli + ["messaging", "enable", "opencode"],
                                 cwd=self.work, env=self.env, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn(bytes(path), result.stderr)
+        self.assertIn(b"edited plugin file", result.stderr)
+        self.assertNotIn(b"local plugin", result.stderr)
         self.assertEqual(path.read_text(), "local plugin")
         self.assertEqual(config.read_bytes(), original)
 
@@ -378,8 +434,10 @@ trust_level = "trusted"
         result = subprocess.run(self.sandbox + self.cli + ["messaging", action, "codex"],
                                 cwd=self.work, env=self.env, capture_output=True)
         self.assertEqual(result.returncode, 1)
-        self.assertTrue(result.stderr.strip())
+        self.assertEqual(result.stdout, b"")
+        self.assertIn(b"conflict", result.stderr)
         self.assertEqual(self.snapshot(), before)
+        return result.stderr.decode()
 
     def test_enable_adds_one_server_and_three_hooks_and_disable_restores_both_files(self):
         self.config.write_text(self.SETTINGS)
@@ -601,7 +659,9 @@ trust_level = "trusted"
                 target.write_text(text)
                 path.unlink()
                 path.symlink_to(target)
-                self.assert_refused()
+                error = self.assert_refused()
+                self.assertIn(str(path), error)
+                self.assertIn("symbolic link", error)
                 self.assertTrue(path.is_symlink())
                 # Unusable Codex settings do not hide the state of other products.
                 self.assertFalse(self.enabled())
@@ -618,14 +678,18 @@ trust_level = "trusted"
         partial, edited = json.loads(hooks), json.loads(hooks)
         del partial["hooks"]["SessionEnd"]
         edited["hooks"]["SessionEnd"][0]["hooks"][0]["timeout"] = 60
-        for path, text in ((self.config, config + "enabled = false\n"),
-                           (self.hooks, json.dumps(partial)),
-                           (self.hooks, json.dumps(edited))):
+        for path, text, reason in ((self.config, config + "enabled = false\n", "different agentic-message"),
+                                   (self.config, config + 'key = "secret"\n', "different agentic-message"),
+                                   (self.hooks, json.dumps(partial), "partial hooks"),
+                                   (self.hooks, json.dumps(edited), "edited messaging hook")):
             with self.subTest(path=path.name):
                 self.config.write_text(config)
                 self.hooks.write_text(hooks)
                 path.write_text(text)
-                self.assert_refused("disable")
+                error = self.assert_refused("disable")
+                self.assertIn(str(path), error)
+                self.assertIn(reason, error)
+                self.assertNotIn("secret", error)
 
     def test_disable_refuses_a_linked_integration_directory(self):
         self.run_cli("messaging", "enable", "codex")
@@ -633,4 +697,6 @@ trust_level = "trusted"
         target = self.root / "target"
         plugin.rename(target)
         plugin.symlink_to(target)
-        self.assert_refused("disable")
+        error = self.assert_refused("disable")
+        self.assertIn(str(plugin), error)
+        self.assertIn("symbolic link", error)

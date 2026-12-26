@@ -1,9 +1,9 @@
 mod codex;
 
-use super::{BASE, ID, Product};
+use super::{BASE, EditError, ID, Product};
 use crate::{
     Value, json,
-    json_input::{parse, unique},
+    json_input::{self, ValueError},
     setup,
 };
 use anyhow::{Context, Result, ensure};
@@ -56,17 +56,38 @@ fn array_index(list: &[Value], item: &Value) -> Result<Option<usize>> {
     let mut found = None;
     for (index, value) in list.iter().enumerate() {
         if value == item {
-            ensure!(found.is_none(), "conflict");
+            ensure!(
+                found.is_none(),
+                EditError::conflict("duplicate messaging entry in array")
+            );
             found = Some(index);
         } else {
             let raw = value.to_string();
             ensure!(
                 !raw.contains(BASE) && !raw.contains("mcp__agentic-message__"),
-                "conflict"
+                EditError::conflict("unexpected or edited messaging entry in array")
             );
         }
     }
     Ok(found)
+}
+
+// Do not include parser diagnostics or user-supplied keys in errors.
+fn parse(text: &str, jsonc: bool) -> Result<ast::Value<'_>> {
+    json_input::parse(text, jsonc).map_err(|status| {
+        EditError {
+            status,
+            detail: "conflict: cannot parse JSON".into(),
+        }
+        .into()
+    })
+}
+
+fn settings_value(parsed: &ast::Value<'_>) -> Result<Value> {
+    json_input::unique_value(parsed).map_err(|reason| match reason {
+        ValueError::DuplicateKey => EditError::conflict("duplicate key in JSON").into(),
+        ValueError::InvalidNumber => EditError::conflict("cannot parse JSON number").into(),
+    })
 }
 
 fn check_annotations(raw: &str) -> Result<()> {
@@ -163,13 +184,19 @@ fn update(
     let keys = setting.keys();
     let jsonc = keys == ["plugins"];
     let parsed = parse(text, jsonc)?;
-    let data = unique(&parsed).context("conflict")?;
+    let data = settings_value(&parsed)?;
     let mut current = &data;
     let mut node = &parsed;
     let mut property = None;
     let was_created = |key: &str| created.as_ref().is_some_and(|names| names.contains(key));
     for (depth, key) in keys.iter().enumerate() {
-        let object = node.as_object().context("conflict")?;
+        let object = node.as_object().with_context(|| {
+            if depth == 0 {
+                EditError::conflict("settings must be a JSON object")
+            } else {
+                EditError::conflict(format_args!("{} must be an object", keys[depth - 1]))
+            }
+        })?;
         let Some(index) = object
             .properties
             .iter()
@@ -191,7 +218,7 @@ fn update(
         node = &object.properties[index].value;
         current = &current[key];
     }
-    let property = property.context("conflict")?;
+    let property = property.context("conflict: cannot locate settings property")?;
     let span = match setting {
         Setting::Title if current != item => {
             ensure!(
@@ -201,15 +228,21 @@ fn update(
             return Ok(false);
         }
         Setting::Server | Setting::Title => {
-            ensure!(current == item, "conflict");
+            ensure!(
+                current == item,
+                EditError::conflict("a different agentic-message server entry exists")
+            );
             if action != Action::Disable {
                 return Ok(true);
             }
             property
         }
         Setting::Array(_) => {
-            let list = node.as_array().context("conflict")?;
-            let index = array_index(current.as_array().context("conflict")?, item)?;
+            let expected =
+                || EditError::conflict(format_args!("{} must be an array", keys.join(".")));
+            let list = node.as_array().with_context(expected)?;
+            let index = array_index(current.as_array().with_context(expected)?, item)
+                .with_context(|| keys.join("."))?;
             if action
                 .desired()
                 .is_none_or(|install| install == index.is_some())
@@ -295,7 +328,13 @@ pub(super) fn evaluate(
 }
 fn cordis_patch(old: &str, entry: &Path, action: Action) -> Result<(String, bool)> {
     let patch = format!("- insert:\n    - id: {ID}\n      name: {}", json!(entry));
-    let mut rows = setup::dsh::rows(old).context("conflict")?;
+    let mut rows = setup::dsh::parse_rows(old).map_err(|reason| match reason {
+        setup::Reason::InvalidYaml => EditError::conflict("cannot parse YAML"),
+        setup::Reason::DuplicateKey => EditError::conflict("duplicate key in YAML"),
+        _ => EditError::conflict(
+            "unsupported YAML patch, expected a single sequence without aliases",
+        ),
+    })?;
     let row = setup::dsh::rows(&patch)
         .and_then(|mut v| v.pop())
         .context("invalid patch")?;
@@ -304,7 +343,10 @@ fn cordis_patch(old: &str, entry: &Path, action: Action) -> Result<(String, bool
         return Ok((old.to_owned(), found));
     };
     let rest = old.replacen(&patch, "", 1);
-    ensure!(!rest.contains(ID) && !rest.contains(BASE), "conflict");
+    ensure!(
+        !rest.contains(ID) && !rest.contains(BASE),
+        "conflict: duplicate or edited agentic-message patch"
+    );
     let mut text = old.to_owned();
     if install != found {
         if install {
@@ -314,7 +356,10 @@ fn cordis_patch(old: &str, entry: &Path, action: Action) -> Result<(String, bool
             rows.retain(|v| v != &row);
             text = rest;
         }
-        ensure!(setup::dsh::rows(&text).as_ref() == Some(&rows), "conflict");
+        ensure!(
+            setup::dsh::rows(&text).as_ref() == Some(&rows),
+            "conflict: cannot safely edit the YAML patch without changing other entries"
+        );
     }
 
     Ok((text, found))

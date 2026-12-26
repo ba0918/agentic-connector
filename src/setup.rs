@@ -17,7 +17,7 @@ pub struct Conflict {
 }
 
 #[derive(Debug)]
-enum Reason {
+pub(crate) enum Reason {
     DifferentEntry,
     DuplicateKey,
     Symlink,

@@ -25,7 +25,7 @@ pub(crate) fn rows(text: &str) -> Option<Vec<Yaml>> {
     parse_rows(text).ok()
 }
 
-fn parse_rows(text: &str) -> Result<Vec<Yaml>, Reason> {
+pub(crate) fn parse_rows(text: &str) -> Result<Vec<Yaml>, Reason> {
     // Reject aliases before the loader expands them, and bound recursive traversal.
     let mut parser = Parser::new_from_str(text);
     let mut depth = 0;

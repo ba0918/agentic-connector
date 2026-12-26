@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- `messaging enable` and `messaging disable` now report the affected path and the reason for a conflict on stderr without printing settings.
 - `register --file` now reports the `agents.toml` path and the TOML error location or the invalid registration's scope and name on stderr.
 - `setup opencode --update` preserves comments inside the connector entry in `opencode.json` and `opencode.jsonc`.
 - `setup` now reports the affected path and the reason for a conflict on stderr without printing settings. It still prints `conflict` on stdout and exits with code 1.

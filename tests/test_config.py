@@ -16,6 +16,93 @@ class Version(Sandbox):
 
 
 class Registry(Sandbox):
+    def test_register_preserves_other_entries_and_comments(self):
+        client = self.connect(self.work)
+        path = self.root / ".config/agentic-connector/agents.toml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        seat = """# Team seats
+[user.z] # keep this header
+scope = 'user'
+name = 'z'
+model  =  'm'
+agent = "example"
+[user.z.profiles.read]
+command = '/bin/true' # keep this wrapper
+args = [ "# literal", ]
+history = 'local'
+permission = "deny"
+idle = 1_000
+total = 2000.0
+"""
+        first = seat.replace("\n", "\r\n").encode()
+        last = first.replace(b"user.z", b"user.a").replace(b"'z'", b"'a'").rstrip()
+        path.write_bytes(first)
+        item = dict(registration("a"), scope="project")
+        self.assertEqual(client("register", **item), "added")
+        added = path.read_bytes()
+        self.assertTrue(added.startswith(first))
+        # Follow the project entry with a same-name user entry without a final newline.
+        path.write_bytes(added + last)
+        for model in ["new", "m"]:
+            item["model"] = model
+            self.assertEqual(client("register", **item, update=True), "updated")
+            self.assertEqual(client("agents")[0], item)
+        self.assertEqual(path.read_bytes(), added + last)
+
+    def test_register_keeps_newlines_in_args_with_crlf_registry(self):
+        client = self.connect()
+        path = self.root / ".config/agentic-connector/agents.toml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"# Team seats\r\n")
+        seats = self.work / "seats.json"
+        for status, arg in [("added", "first\nsecond"), ("updated", "new\nvalue")]:
+            item = registration("a", arg)
+            seats.write_text(json.dumps([item]))
+            flags = ["--update"] if status == "updated" else []
+            result = self.run_cli("register", "--file", str(seats), *flags)
+            self.assertEqual(json.loads(result), {"name": "a", "status": status})
+            self.assertEqual(client("agents"), [item])
+            self.assertTrue(path.read_bytes().startswith(b"# Team seats\r\n\r\n[user.a]\r\n"))
+
+    def test_register_keeps_inline_registry_entries(self):
+        client = self.connect()
+        path = self.root / ".config/agentic-connector/agents.toml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        old = Path("fixtures/python/agents.toml").read_text().splitlines()[0]
+        path.write_text(old + " # shared\n")
+        item = registration("new.name")
+        for status in ["added", "updated"]:
+            self.assertEqual(client("register", **item, update=True), status)
+            self.assertIn(old.removeprefix('"user" = {').removesuffix("}"), path.read_text())
+            self.assertIn(" # shared\n", path.read_text())
+            self.assertIn(item, client("agents"))
+            item["model"] = "new"
+
+    def test_register_refuses_registry_links_but_agents_reads_them(self):
+        client = self.connect()
+        self.assertEqual(client("register", **registration()), "added")
+        path = self.root / ".config/agentic-connector/agents.toml"
+        target = self.work / "managed.toml"
+        before = path.read_bytes()
+        path.rename(target)
+        path.symlink_to(target)
+        self.assertEqual(client("agents"), [registration()])
+        items = [dict(registration(), model="new"), registration("b")]
+        result = subprocess.run(self.sandbox + self.cli + ["register", "--file", "-", "--update"],
+                                input=json.dumps(items), env=self.env, cwd=self.work,
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual([json.loads(line) for line in result.stdout.splitlines()], [
+            {"name": "a", "error": "registry_symlink"},
+            {"name": "b", "error": "registry_symlink"},
+        ])
+        self.assertEqual(path.readlink(), target)
+        self.assertEqual(target.read_bytes(), before)
+        target.unlink()
+        self.assertEqual(client("register", **registration()), {"error": "registry_symlink"})
+        self.assertEqual(path.readlink(), target)
+        self.assertFalse(target.exists())
+
     def test_register_file_reports_each_result_and_requires_explicit_update(self):
         client = self.connect()
         client("register", **registration("a"))

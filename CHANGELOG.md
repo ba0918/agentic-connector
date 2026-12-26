@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Preserve comments and the formatting and order of other registrations in `agents.toml`. `register` now reports `registry_symlink` when the file is a symbolic link and leaves the link and its target intact.
 - Preserve large integers, key order and formatting in Claude Code, agy and OpenCode settings when enabling or disabling messaging.
 
 ## [0.5.0] - 2026-12-25

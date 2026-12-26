@@ -27,7 +27,7 @@ fn append(text: &str, block: &str) -> String {
     format!("{text}{separator}{block}")
 }
 
-fn comments(text: &str) -> Vec<&str> {
+pub(crate) fn comments(text: &str) -> Vec<&str> {
     toml_parser::Source::new(text)
         .lex()
         .filter(|token| token.kind() == toml_parser::lexer::TokenKind::Comment)
@@ -252,7 +252,7 @@ fn line_start(text: &str, index: usize) -> usize {
 
 /// The comments in `lines` with their own line ends, and with their indentation
 /// where nothing else precedes them.
-fn comment_lines(lines: &str) -> String {
+pub(crate) fn comment_lines(lines: &str) -> String {
     toml_parser::Source::new(lines)
         .lex()
         .filter(|token| token.kind() == toml_parser::lexer::TokenKind::Comment)
@@ -267,22 +267,32 @@ fn comment_lines(lines: &str) -> String {
         .collect()
 }
 
+/// The source ranges belonging to a table, including its nested tables.
+pub(crate) fn table_parts(entry: &toml_edit::Table) -> Vec<Range<usize>> {
+    let (mut own, mut found) = (vec![], vec![]);
+    parts(entry, &mut own, &mut found);
+    found.append(&mut own);
+    found.sort_by_key(|part| part.start);
+    found
+}
+
+pub(crate) fn whole_lines(text: &str, part: &Range<usize>) -> Range<usize> {
+    let start = line_start(text, part.start);
+    let end = text[part.end..]
+        .find('\n')
+        .map_or(text.len(), |index| part.end + index + 1);
+    start..end
+}
+
 /// Cut the entry out of the text it is written in, leaving its comments. `None`
 /// when it is part of an inline table.
 fn cut(text: &str, name: &str) -> Option<String> {
     let doc = Document::parse(text).ok()?;
     let entry = doc.get(SERVERS)?.get(name)?.as_table()?;
-    let (mut own, mut found) = (vec![], vec![]);
-    parts(entry, &mut own, &mut found);
-    found.append(&mut own);
-    found.sort_by_key(|part| part.start);
     let header = entry.span()?.start;
     let mut result = text.to_owned();
-    for part in found.into_iter().rev() {
-        let start = line_start(text, part.start);
-        let end = text[part.end..]
-            .find('\n')
-            .map_or(text.len(), |index| part.end + index + 1);
+    for part in table_parts(entry).into_iter().rev() {
+        let Range { start, end } = whole_lines(text, &part);
         let kept = comment_lines(&text[start..end]);
         let last = part.start == header && result.len() == end;
         // The empty line that `add` or the person put before it goes as well, or

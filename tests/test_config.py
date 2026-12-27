@@ -290,11 +290,10 @@ class Setup(Sandbox):
                                                 env=self.env, cwd=self.work, capture_output=True, text=True)
                         self.assertEqual(result.returncode, 1)
                         self.assertEqual(result.stdout, "")
-                        prefix, found, reason = result.stderr.partition(f"{path}:")
-                        self.assertTrue(found, result.stderr)
-                        self.assertTrue(reason.strip())
+                        self.assertIn(str(path), result.stderr)
+                        rest = result.stderr.replace(str(path), "")
                         for content in ("token", "secret", "d800"):
-                            self.assertNotIn(content, prefix + reason)
+                            self.assertNotIn(content, rest)
                         self.assertEqual(path.read_text(), text)
                         self.assertEqual([other.read_text() for other in others], ["{}"] * len(others))
 

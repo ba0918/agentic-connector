@@ -126,6 +126,7 @@ pub(super) fn install(exe: &Path, update: bool) -> Result<&'static str> {
     let path = settings()?;
     let desired = patch(exe.to_str().context("Executable path must be UTF-8")?)?;
     super::edit_file(&path, |bytes| {
-        edit(&path, std::str::from_utf8(bytes)?, &desired, update)
+        let text = std::str::from_utf8(bytes).map_err(|_| Reason::NotUtf8.at(&path))?;
+        edit(&path, text, &desired, update)
     })
 }

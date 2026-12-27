@@ -294,6 +294,32 @@ class Setup(Sandbox):
                         self.assertEqual(path.read_text(), text)
                         self.assertEqual([other.read_text() for other in others], ["{}"] * len(others))
 
+    def test_setup_names_the_settings_file_that_is_not_utf8_or_not_an_object(self):
+        project = ["project", "--project", str(self.work)]
+        encoding = b'{"token":"secret\xff"}'
+        claude = [encoding, b'["secret"]', b'{"mcpServers":["secret"]}']
+        opencode = [encoding, b'["secret"]', b'{"mcp":"secret"}', b'{"mcp":{"servers":["secret"]}}']
+        cases = [("claude", ["user"], self.root / ".claude.json", claude),
+                 ("claude", project, self.work / ".mcp.json", claude),
+                 ("gemini", ["user"], self.root / ".gemini/config/mcp_config.json", claude),
+                 ("dsh", ["user"], self.root / ".dsh/cordis.patch.yml", [b'- token: "secret\xff"\n'])]
+        for args, base in [(["user"], self.root / ".config/opencode"), (project, self.work),
+                           (project, self.work / ".opencode")]:
+            cases += [("opencode", args, base / name, opencode) for name in ("opencode.json", "opencode.jsonc")]
+        for product, args, path, contents in cases:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            for content in contents:
+                for flags in ([], ["--update"]):
+                    with self.subTest(product=product, path=path, content=content, flags=flags):
+                        path.write_bytes(content)
+                        error = self.assert_setup_conflict("setup", product, *args, *flags)
+                        self.assertIn(str(path), error)
+                        rest = error.replace(str(path), "")
+                        for value in ("token", "secret"):
+                            self.assertNotIn(value, rest)
+                        self.assertEqual(path.read_bytes(), content)
+            path.unlink()
+
     def test_setup_keeps_project_clean_and_preserves_shared_mode(self):
         path = self.work / ".mcp.json"
         path.write_text("{}")

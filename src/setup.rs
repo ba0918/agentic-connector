@@ -3,7 +3,7 @@ pub(crate) mod dsh;
 
 use crate::json_input::{ValueError, parse, unique, unique_value};
 use crate::{NAME, Product, Value, json, storage};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use jsonc_parser::{Scanner, ast, common::Ranged, errors::ParseError, tokens::Token};
 use std::{
     env, fmt, fs,
@@ -22,6 +22,8 @@ pub(crate) enum Reason {
     DuplicateKey,
     Symlink,
     OutsideProject,
+    NotUtf8,
+    NotObject,
     InvalidJson { line: usize, column: usize },
     EmptyJson,
     InvalidJsonNumber,
@@ -53,6 +55,8 @@ impl fmt::Display for Conflict {
             Reason::OutsideProject => {
                 "symbolic link points outside the project or cannot be resolved"
             }
+            Reason::NotUtf8 => "settings file is not valid UTF-8",
+            Reason::NotObject => "expected a settings object",
             Reason::InvalidJson { line, column } => {
                 return write!(
                     f,
@@ -141,7 +145,7 @@ fn edit(path: &Path, text: &mut String, keys: &[&str], entry: &Value) -> Result<
     let root = parse(text, jsonc)?;
     let mut node = &root;
     for (index, key) in keys.iter().enumerate() {
-        let obj = node.as_object().context("Expected a settings object")?;
+        let obj = node.as_object().ok_or_else(|| Reason::NotObject.at(path))?;
         if let Some(prop) = obj.get(key) {
             node = &prop.value;
             continue;
@@ -343,7 +347,7 @@ impl Installation {
             if !path.try_exists()? {
                 continue;
             }
-            let text = fs::read_to_string(path)?;
+            let text = String::from_utf8(fs::read(path)?).map_err(|_| Reason::NotUtf8.at(path))?;
             let root = parse_settings(path, &text, jsonc)?;
             let data = unique_value(&root).map_err(|error| match error {
                 ValueError::DuplicateKey => Reason::DuplicateKey.at(path),

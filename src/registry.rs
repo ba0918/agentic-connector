@@ -4,6 +4,7 @@ use serde_json::Map;
 use std::{
     fs,
     io::{self, Read, Write},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 use toml_edit::{Document, InlineTable, Item, Key, Table};
@@ -39,12 +40,27 @@ impl Registry {
             path: storage::config()?.join("agentic-connector/agents.toml"),
         })
     }
-    fn read(&self, mode: ReadMode) -> Result<(String, Value)> {
-        let text = if self.path.try_exists()? {
-            fs::read_to_string(&self.path)?
-        } else {
-            String::new()
+    fn read_text(&self, mode: ReadMode) -> Result<String> {
+        // Without O_NONBLOCK, opening a FIFO waits for a writer and stalls the server.
+        let mut file = match fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NONBLOCK)
+            .open(&self.path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+            Err(error) => return Err(error.into()),
         };
+        ensure!(
+            file.metadata()?.is_file(),
+            mode.invalid("Invalid agent registry", ": not a regular file")
+        );
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
+        Ok(text)
+    }
+    fn read(&self, mode: ReadMode) -> Result<(String, Value)> {
+        let text = self.read_text(mode)?;
         let data: Value = toml::from_str(&text).map_err(|error| {
             // The parser's diagnostic can include a whole line of private settings.
             let Some(prefix) = error.span().and_then(|span| text.get(..span.start)) else {

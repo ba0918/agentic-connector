@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Follow-ups no longer fail with `model_mismatch` when the agent reopens a session on a different model but still offers the registered one, as Claude Code's adapter does by returning to its default. The connector now requests the registered model once and sends the follow-up only after confirming the switch. Earlier versions did this only for new sessions.
+
 ## [0.5.1] - 2026-12-27
 
 ### Fixed

@@ -46,6 +46,12 @@ def codex_session():
                 modes=dict(currentModeId="read-only"), configOptions=codex_options())
 
 
+def claude_session(model, *offered):
+    """Options as claude-agent-acp reports them: no `models` field."""
+    return dict(configOptions=[dict(id="model", category="model", type="select", currentValue=model,
+                                    options=[dict(value=value) for value in offered])])
+
+
 def authorize():
     choices = []
     for i, kind in enumerate(["read", "edit", "execute"]):
@@ -62,6 +68,10 @@ def authorize():
 for line in sys.stdin:
     msg = json.loads(line)
     params = msg["params"]
+    if "claude" in flags and msg["method"] in (
+            "session/set_config_option", "session/set_model", "session/prompt"):
+        with open("requests-" + name, "a") as out:
+            out.write(json.dumps([msg["method"], params]) + "\n")
     match msg["method"]:
         case "session/cancel":
             assert params["sessionId"] == session
@@ -115,6 +125,10 @@ for line in sys.stdin:
             result = dict(models=dict(currentModelId="m", availableModels=[]))
             if "codex" in flags:
                 result = codex_session()
+            if "claude" in flags:
+                # Loading resets the model to the default unless it is kept.
+                offered = ["default"] if "unoffered" in flags else ["default", "opus"]
+                result = claude_session("opus" if "kept" in flags else "default", *offered)
             if "invalid-load" in flags:
                 result = json.loads(flags[flags.index("invalid-load") + 1])
             if "mode-only" in flags:
@@ -142,6 +156,15 @@ for line in sys.stdin:
                     send(method="session/update", params=dict(sessionId=session, update=dict(
                         sessionUpdate="config_option_update", **result)))
                 result = {}
+        case "session/set_config_option" | "session/set_model" if "claude" in flags:
+            if msg["method"] == "session/set_model":
+                send(id=msg["id"], error=dict(code=-32601, message="Method not found"))
+                continue
+            if "fixed" in flags or params["configId"] != "model" or params["value"] != "opus":
+                send(id=msg["id"], error=dict(code=-32602, message="Invalid params"))
+                continue
+            result = {} if "silent" in flags else claude_session(
+                "default" if "unchanged" in flags else "opus", "default", "opus")
         case "session/set_config_option":
             assert params["sessionId"] == session
             assert params["configId"] == flags[flags.index("select") + 1]
@@ -178,6 +201,9 @@ for line in sys.stdin:
                                         availableModels=[])
             if "codex" in flags:
                 result.update(codex_session())
+            if "claude" in flags:
+                del result["models"]
+                result.update(claude_session("opus", "default", "opus"))
             if "model-report" in flags:
                 result.update(json.loads(flags[flags.index("model-report") + 1]))
         case "session/prompt":

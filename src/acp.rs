@@ -239,8 +239,8 @@ impl Agent {
         }
         let model = &entry["model"];
         let initial_mismatch = self.selection.check(model) == "mismatch";
-        let select_new = t.old.is_none() && initial_mismatch && self.selection.can_select();
-        if select_new || t.old.is_some_and(|old| old["model"] != *model) {
+        let select_offered = initial_mismatch && self.selection.can_select();
+        if select_offered || t.old.is_some_and(|old| old["model"] != *model) {
             match self.switch(t, model).await {
                 Err(Failure::Rejected) => return Ok(json!({"status":"model_switch_failed"})),
                 other => other?,

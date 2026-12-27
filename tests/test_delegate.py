@@ -272,6 +272,52 @@ Path("wrapper-finished").touch()
         self.assertEqual((row["status"], row["model_check"]), ("answered", "matched"))
         self.assertEqual([method for method, _ in self.switches("resumed")], ["session/set_model"])
 
+    def follow_up_claude(self, name, *flags):
+        """Return the follow-up's result and the switches and prompts the peer received for it."""
+        self.user("register", **dict(registration(name, PEER, name, "claude", *flags), model="opus"))
+        row, = self.batch(name)
+        self.assertEqual((row["status"], row["model_check"]), ("answered", "matched"))
+        log = self.work / f"requests-{name}"
+        self.assertEqual([json.loads(line)[0] for line in log.read_text().splitlines()], ["session/prompt"])
+        log.write_text("")
+        row, = self.user("delegate", cwd=str(self.work), subject="example",
+                         jobs=[dict(id=row["id"], prompt="follow-up")])
+        return row, [json.loads(line) for line in log.read_text().splitlines()]
+
+    def claude_switch(self, name):
+        return ["session/set_config_option",
+                {"sessionId": "session-" + name, "configId": "model", "value": "opus"}]
+
+    def claude_prompt(self, name):
+        return ["session/prompt",
+                {"sessionId": "session-" + name, "prompt": [{"type": "text", "text": "follow-up"}]}]
+
+    def test_resume_restores_the_registered_model_once_before_sending(self):
+        row, requests = self.follow_up_claude("reset")
+        self.assertEqual((row["status"], row.get("model_check")), ("answered", "matched"))
+        self.assertEqual(requests, [self.claude_switch("reset"), self.claude_prompt("reset")])
+
+    def test_resume_never_sends_when_the_registered_model_is_not_restored(self):
+        for name, flag, expected in [
+            ("rejected", "fixed", "model_switch_failed"),
+            ("still-default", "unchanged", "model_mismatch"),
+            ("silent", "silent", "model_unverified"),
+        ]:
+            with self.subTest(name=name):
+                row, requests = self.follow_up_claude(name, flag)
+                self.assertEqual(row["status"], expected)
+                self.assertEqual(requests, [self.claude_switch(name)])
+
+    def test_resume_never_requests_a_model_that_is_not_offered(self):
+        row, requests = self.follow_up_claude("absent", "unoffered")
+        self.assertEqual((row["status"], row["model_check"]), ("model_mismatch", "mismatch"))
+        self.assertEqual(requests, [])
+
+    def test_resume_with_the_registered_model_requests_no_switch(self):
+        row, requests = self.follow_up_claude("kept", "kept")
+        self.assertEqual((row["status"], row["model_check"]), ("answered", "matched"))
+        self.assertEqual(requests, [self.claude_prompt("kept")])
+
     def test_duplicate_permission_fields_cannot_authorize(self):
         for field in ("kind", "sessionId"):
             self.add(field, "duplicate-permission", field, permission="allow")

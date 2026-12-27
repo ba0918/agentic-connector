@@ -270,6 +270,34 @@ class Setup(Sandbox):
                     self.assertEqual(self.assert_setup_conflict("setup", product, "user", "--update"), error)
                     self.assertEqual(path.read_bytes(), text.encode())
 
+    def test_setup_names_the_settings_file_with_a_json_syntax_error(self):
+        project = ["project", "--project", str(self.work)]
+        opencode = self.root / ".config/opencode"
+        hidden = self.work / ".opencode"
+        cases = [("claude", ["user"], self.root / ".claude.json", [])]
+        for args, directories in [(["user"], [opencode]), (project, [self.work, hidden])]:
+            paths = [base / name for base in directories for name in ("opencode.json", "opencode.jsonc")]
+            cases += [("opencode", args, path, [p for p in paths if p != path]) for path in paths]
+        for product, args, path, others in cases:
+            for text in ['{"token":"secret" "x":1}', '{"token":"\\ud800"}', ""]:
+                for flags in ([], ["--update"]):
+                    with self.subTest(product=product, path=path, text=text, flags=flags):
+                        for other in others:
+                            other.parent.mkdir(parents=True, exist_ok=True)
+                            other.write_text("{}")
+                        path.write_text(text)
+                        result = subprocess.run(self.sandbox + self.cli + ["setup", product, *args, *flags],
+                                                env=self.env, cwd=self.work, capture_output=True, text=True)
+                        self.assertEqual(result.returncode, 1)
+                        self.assertEqual(result.stdout, "")
+                        prefix, found, reason = result.stderr.partition(f"{path}:")
+                        self.assertTrue(found, result.stderr)
+                        self.assertTrue(reason.strip())
+                        for content in ("token", "secret", "d800"):
+                            self.assertNotIn(content, prefix + reason)
+                        self.assertEqual(path.read_text(), text)
+                        self.assertEqual([other.read_text() for other in others], ["{}"] * len(others))
+
     def test_setup_keeps_project_clean_and_preserves_shared_mode(self):
         path = self.work / ".mcp.json"
         path.write_text("{}")

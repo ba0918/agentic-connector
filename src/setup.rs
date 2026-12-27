@@ -3,8 +3,8 @@ pub(crate) mod dsh;
 
 use crate::json_input::{ValueError, parse, unique, unique_value};
 use crate::{NAME, Product, Value, json, storage};
-use anyhow::{Context, Result};
-use jsonc_parser::{Scanner, ast, common::Ranged, tokens::Token};
+use anyhow::{Context, Result, anyhow};
+use jsonc_parser::{Scanner, ast, common::Ranged, errors::ParseError, tokens::Token};
 use std::{
     env, fmt, fs,
     path::{Path, PathBuf},
@@ -22,6 +22,8 @@ pub(crate) enum Reason {
     DuplicateKey,
     Symlink,
     OutsideProject,
+    InvalidJson { line: usize, column: usize },
+    EmptyJson,
     InvalidJsonNumber,
     InvalidToml,
     InvalidYaml,
@@ -51,6 +53,14 @@ impl fmt::Display for Conflict {
             Reason::OutsideProject => {
                 "symbolic link points outside the project or cannot be resolved"
             }
+            Reason::InvalidJson { line, column } => {
+                return write!(
+                    f,
+                    "{}: cannot parse JSON at line {line}, column {column}",
+                    self.path.display()
+                );
+            }
+            Reason::EmptyJson => "no JSON value found",
             Reason::InvalidJsonNumber => "cannot parse JSON number",
             Reason::InvalidToml => "cannot parse TOML",
             Reason::InvalidYaml => "cannot parse YAML",
@@ -151,6 +161,21 @@ fn edit(path: &Path, text: &mut String, keys: &[&str], entry: &Value) -> Result<
         text.replace_range(node.start()..node.end(), &entry.to_string());
     }
     Ok(())
+}
+
+fn parse_settings<'a>(path: &Path, text: &'a str, jsonc: bool) -> Result<ast::Value<'a>> {
+    parse(text, jsonc).map_err(|error| {
+        let reason = match error.downcast_ref::<ParseError>() {
+            Some(error) => Reason::InvalidJson {
+                line: error.line_display(),
+                column: error.column_display(),
+            },
+            None => Reason::EmptyJson,
+        };
+        // Returning the Conflict itself would add a `conflict` line on stdout,
+        // which setup does not print for a syntax error.
+        anyhow!("{}", reason.at(path))
+    })
 }
 
 type KeyPath = &'static [&'static str];
@@ -321,7 +346,8 @@ impl Installation {
                 continue;
             }
             let text = fs::read_to_string(path)?;
-            let data = unique_value(&parse(&text, jsonc)?).map_err(|error| match error {
+            let root = parse_settings(path, &text, jsonc)?;
+            let data = unique_value(&root).map_err(|error| match error {
                 ValueError::DuplicateKey => Reason::DuplicateKey.at(path),
                 ValueError::InvalidNumber => Reason::InvalidJsonNumber.at(path),
             })?;

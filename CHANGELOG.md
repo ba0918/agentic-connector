@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-28
+
 ### Fixed
 
 - Follow-ups no longer fail with `model_mismatch` when the agent reopens a session on a different model but still offers the registered one, as Claude Code's adapter does by returning to its default. The connector now requests the registered model once and sends the follow-up only after confirming the switch. Earlier versions did this only for new sessions.
@@ -96,7 +98,8 @@
 - Find consultations by working directory and resume the original session when the agent supports it. The connector keeps recovery metadata without storing prompts or answers. Unconfirmed stops remain `unknown` until you decide how to proceed.
 - Check shared usage limits for Codex, Antigravity CLI, OpenCode Go, and Claude Code from MCP or the command line.
 
-[Unreleased]: https://github.com/ba0918/agentic-connector/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/ba0918/agentic-connector/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/ba0918/agentic-connector/releases/tag/v0.5.2
 [0.5.1]: https://github.com/ba0918/agentic-connector/releases/tag/v0.5.1
 [0.5.0]: https://github.com/ba0918/agentic-connector/releases/tag/v0.5.0
 [0.4.0]: https://github.com/ba0918/agentic-connector/releases/tag/v0.4.0

@@ -9,7 +9,7 @@
 - Reading `agents.toml` now reports an error when it is a FIFO, a device or another non-regular file, or a symbolic link to one, instead of reading it. Earlier versions waited indefinitely on a FIFO.
 - `setup opencode --update` preserves comments inside the connector entry in `opencode.json` and `opencode.jsonc`.
 - `setup` now reports the affected path and the reason for a conflict on stderr without printing settings. It still prints `conflict` on stdout and exits with code 1.
-- `setup claude`, `setup gemini` and `setup opencode` now report the path of a settings file they cannot parse as JSON on stderr, with the line and column of a syntax error. The message no longer quotes invalid Unicode escapes from the file.
+- `setup claude`, `setup gemini` and `setup opencode` now treat a settings file they cannot parse as JSON as a conflict: they print `conflict` on stdout and report the path on stderr, with the line and column of a syntax error. Earlier versions exited with code 1 without printing `conflict`. The message no longer quotes invalid Unicode escapes from the file.
 - Preserve comments and the formatting and order of other registrations in `agents.toml`.
 - `register` now refuses to write to an `agents.toml` that is a symbolic link and reports `registry_symlink`, leaving the link and its target intact. Earlier versions replaced the link with a regular file. Identical registrations still return `unchanged` and conflicting ones `conflict`.
 - `register` can now report `unsafe_registry_edit` when it cannot edit `agents.toml` without changing other content. It leaves the file unchanged.

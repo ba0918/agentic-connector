@@ -286,12 +286,9 @@ class Setup(Sandbox):
                             other.parent.mkdir(parents=True, exist_ok=True)
                             other.write_text("{}")
                         path.write_text(text)
-                        result = subprocess.run(self.sandbox + self.cli + ["setup", product, *args, *flags],
-                                                env=self.env, cwd=self.work, capture_output=True, text=True)
-                        self.assertEqual(result.returncode, 1)
-                        self.assertEqual(result.stdout, "")
-                        self.assertIn(str(path), result.stderr)
-                        rest = result.stderr.replace(str(path), "")
+                        error = self.assert_setup_conflict("setup", product, *args, *flags)
+                        self.assertIn(str(path), error)
+                        rest = error.replace(str(path), "")
                         for content in ("token", "secret", "d800"):
                             self.assertNotIn(content, rest)
                         self.assertEqual(path.read_text(), text)

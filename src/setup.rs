@@ -3,7 +3,7 @@ pub(crate) mod dsh;
 
 use crate::json_input::{ValueError, parse, unique, unique_value};
 use crate::{NAME, Product, Value, json, storage};
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use jsonc_parser::{Scanner, ast, common::Ranged, errors::ParseError, tokens::Token};
 use std::{
     env, fmt, fs,
@@ -172,9 +172,7 @@ fn parse_settings<'a>(path: &Path, text: &'a str, jsonc: bool) -> Result<ast::Va
             },
             None => Reason::EmptyJson,
         };
-        // Returning the Conflict itself would add a `conflict` line on stdout,
-        // which setup does not print for a syntax error.
-        anyhow!("{}", reason.at(path))
+        reason.at(path).into()
     })
 }
 

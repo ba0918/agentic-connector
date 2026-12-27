@@ -6,7 +6,7 @@
 
 - `messaging enable` and `messaging disable` now report the affected path and the reason for a conflict on stderr without printing settings.
 - `register --file` now reports the `agents.toml` path and the TOML error location or the invalid registration's scope and name on stderr.
-- Reading `agents.toml` now fails immediately when it is a FIFO, a device or another non-regular file, or a symbolic link to one. Earlier versions could block indefinitely.
+- Reading `agents.toml` now reports an error when it is a FIFO, a device or another non-regular file, or a symbolic link to one, instead of reading it. Earlier versions waited indefinitely on a FIFO.
 - `setup opencode --update` preserves comments inside the connector entry in `opencode.json` and `opencode.jsonc`.
 - `setup` now reports the affected path and the reason for a conflict on stderr without printing settings. It still prints `conflict` on stdout and exits with code 1.
 - `setup claude`, `setup gemini` and `setup opencode` now report the path of a settings file they cannot parse as JSON on stderr, with the line and column of a syntax error. The message no longer quotes invalid Unicode escapes from the file.

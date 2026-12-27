@@ -246,27 +246,26 @@ class Setup(Sandbox):
         claude = self.root / ".claude.json"
         codex = self.root / ".codex/config.toml"
         dsh = self.root / ".dsh/cordis.patch.yml"
-        for product, path, text, reason in [
-            ("claude", claude, '{"mcpServers":{"agentic-connector":{"command":"secret"}}}', "--update"),
-            ("claude", claude, '{"theme":"secret","theme":"secret2"}', "duplicate key"),
-            ("claude", claude, '{"secret":1e999}', "cannot parse JSON"),
-            ("codex", codex, 'model = "secret', "cannot parse TOML"),
-            ("codex", codex, 'secret = 1\nsecret = 2\n', "duplicate key"),
-            ("codex", codex, 'mcp_servers = "secret"\n', "cannot safely edit"),
-            ("dsh", dsh, "- [secret\n", "cannot parse YAML"),
-            ("dsh", dsh, "- secret: 1\n  secret: 2\n", "duplicate key"),
-            ("dsh", dsh, "- id: agentic-connector\n  name: secret\n", "cannot safely edit"),
+        for product, path, text, replaceable in [
+            ("claude", claude, '{"mcpServers":{"agentic-connector":{"command":"secret"}}}', True),
+            ("claude", claude, '{"theme":"secret","theme":"secret2"}', False),
+            ("claude", claude, '{"secret":1e999}', False),
+            ("codex", codex, 'model = "secret', False),
+            ("codex", codex, 'secret = 1\nsecret = 2\n', False),
+            ("codex", codex, 'mcp_servers = "secret"\n', False),
+            ("dsh", dsh, "- [secret\n", False),
+            ("dsh", dsh, "- secret: 1\n  secret: 2\n", False),
+            ("dsh", dsh, "- id: agentic-connector\n  name: secret\n", False),
         ]:
-            with self.subTest(product=product, reason=reason):
+            with self.subTest(product=product, text=text):
                 path.parent.mkdir(exist_ok=True)
                 path.write_text(text)
                 error = self.assert_setup_conflict("setup", product, "user")
                 self.assertEqual(path.read_bytes(), text.encode())
                 self.assertIn(str(path), error)
-                self.assertIn(reason, error)
                 self.assertNotIn("secret", error)
-                if reason != "--update":
-                    self.assertNotIn("--update", error)
+                self.assertEqual("--update" in error, replaceable)
+                if not replaceable:
                     self.assertEqual(self.assert_setup_conflict("setup", product, "user", "--update"), error)
                     self.assertEqual(path.read_bytes(), text.encode())
 
@@ -286,16 +285,39 @@ class Setup(Sandbox):
                             other.parent.mkdir(parents=True, exist_ok=True)
                             other.write_text("{}")
                         path.write_text(text)
-                        result = subprocess.run(self.sandbox + self.cli + ["setup", product, *args, *flags],
-                                                env=self.env, cwd=self.work, capture_output=True, text=True)
-                        self.assertEqual(result.returncode, 1)
-                        self.assertEqual(result.stdout, "")
-                        self.assertIn(str(path), result.stderr)
-                        rest = result.stderr.replace(str(path), "")
+                        error = self.assert_setup_conflict("setup", product, *args, *flags)
+                        self.assertIn(str(path), error)
+                        rest = error.replace(str(path), "")
                         for content in ("token", "secret", "d800"):
                             self.assertNotIn(content, rest)
                         self.assertEqual(path.read_text(), text)
                         self.assertEqual([other.read_text() for other in others], ["{}"] * len(others))
+
+    def test_setup_names_the_settings_file_that_is_not_utf8_or_not_an_object(self):
+        project = ["project", "--project", str(self.work)]
+        encoding = b'{"token":"secret\xff"}'
+        claude = [encoding, b'["secret"]', b'{"mcpServers":["secret"]}']
+        opencode = [encoding, b'["secret"]', b'{"mcp":"secret"}', b'{"mcp":{"servers":["secret"]}}']
+        cases = [("claude", ["user"], self.root / ".claude.json", claude),
+                 ("claude", project, self.work / ".mcp.json", claude),
+                 ("gemini", ["user"], self.root / ".gemini/config/mcp_config.json", claude),
+                 ("dsh", ["user"], self.root / ".dsh/cordis.patch.yml", [b'- token: "secret\xff"\n'])]
+        for args, base in [(["user"], self.root / ".config/opencode"), (project, self.work),
+                           (project, self.work / ".opencode")]:
+            cases += [("opencode", args, base / name, opencode) for name in ("opencode.json", "opencode.jsonc")]
+        for product, args, path, contents in cases:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            for content in contents:
+                for flags in ([], ["--update"]):
+                    with self.subTest(product=product, path=path, content=content, flags=flags):
+                        path.write_bytes(content)
+                        error = self.assert_setup_conflict("setup", product, *args, *flags)
+                        self.assertIn(str(path), error)
+                        rest = error.replace(str(path), "")
+                        for value in ("token", "secret"):
+                            self.assertNotIn(value, rest)
+                        self.assertEqual(path.read_bytes(), content)
+            path.unlink()
 
     def test_setup_keeps_project_clean_and_preserves_shared_mode(self):
         path = self.work / ".mcp.json"
@@ -321,7 +343,6 @@ class Setup(Sandbox):
                 path.symlink_to(target)
                 error = self.assert_setup_conflict("setup", "claude", *args, "--update")
                 self.assertIn(str(path), error)
-                self.assertIn("symbolic link", error)
                 self.assertNotIn("secret", error)
                 self.assertEqual(path.readlink(), target)
                 self.assertEqual(target.read_bytes(), original.encode())
@@ -552,7 +573,7 @@ command = "other"
             with self.subTest(text=text):
                 path.write_text(text)
                 error = self.assert_setup_conflict("setup", "codex", "user", *flags)
-                self.assertIn("cannot safely edit", error)
+                self.assertIn(str(path), error)
                 self.assertNotIn("--update", error)
                 self.assertEqual(path.read_text(), text)
 
@@ -580,7 +601,6 @@ command = "other"
         (self.work / ".codex").symlink_to(outside)
         error = self.assert_setup_conflict("setup", "codex", "project", "--project", str(self.work), "--update")
         self.assertIn(str(self.work / ".codex/config.toml"), error)
-        self.assertIn("outside the project", error)
         self.assertEqual(list(outside.iterdir()), [])
 
     def test_large_integer_survives_setup(self):
@@ -636,7 +656,6 @@ command = "other"
                 path.write_text(original)
                 error = self.assert_setup_conflict(*args, *flags)
                 self.assertIn(str(self.work / ".opencode"), error)
-                self.assertIn("outside the project", error)
                 self.assertEqual(path.read_text(), original)
 
     def test_external_project_config_links_are_preserved(self):

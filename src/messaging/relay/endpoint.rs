@@ -733,7 +733,7 @@ impl Hub {
         true
     }
 
-    fn notify_views(&mut self, local: &str, notice: Value) {
+    fn notify_views(&mut self, local: &str, notice: &Value) {
         for id in self.views(local) {
             self.send(id, notice.clone(), &Value::Null);
         }
@@ -748,7 +748,7 @@ impl Hub {
                     t.stop("disconnected", true);
                     t.closed_here = false;
                     let (local, notice) = t.notice();
-                    self.notify_views(&local, notice);
+                    self.notify_views(&local, &notice);
                 }
             }
             return;
@@ -781,7 +781,7 @@ impl Hub {
                         notice["message"] = json!(message);
                         notice["delivery"] = json!("delivered");
                     }
-                    self.notify_views(&local, notice);
+                    self.notify_views(&local, &notice);
                 }
             }
             return;

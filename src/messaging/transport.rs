@@ -127,8 +127,18 @@ pub fn connect(product: Product) -> Result<()> {
         }
         let _ = writer.shutdown(std::net::Shutdown::Write);
     });
-    while let Some(data) = read(&mut input) {
-        println!("{data}");
+    // A relay response can combine many individually bounded inputs. Forward
+    // each available chunk without waiting for another request or EOF.
+    let mut output = io::stdout().lock();
+    loop {
+        let chunk = input.fill_buf()?;
+        if chunk.is_empty() {
+            break;
+        }
+        output.write_all(chunk)?;
+        output.flush()?;
+        let n = chunk.len();
+        input.consume(n);
     }
     Ok(())
 }

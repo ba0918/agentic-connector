@@ -138,6 +138,19 @@ class Network(MessagingCase):
             self.run_cli("network", "status")
         self.fail(f"Missing {machine}")
 
+    def test_local_peers_above_input_limit_keeps_connection(self):
+        self.machine("desk")
+        caller=self.screen("caller")
+        titles={}
+        for name in ("a","b"):
+            view=self.channel()
+            params=self.signed(name,proof=name)
+            params["title"]=name*(8<<20)
+            titles[view.call("join",**params)["id"]]=params["title"]
+        items=caller.call("peers")["items"]
+        self.assertEqual({p["id"]:p["title"] for p in items},titles)
+        self.assertIn("error",caller.call("thread_status",thread="absent"))
+
     def test_route_and_record_at_each_endpoint(self):
         self.launch()
         hub = self.screen("same")

@@ -70,7 +70,15 @@ impl Mirror {
     }
 
     fn update(&mut self, mut status: Value) {
-        if self.closed_here || self.status["state"] == "closed" {
+        // Only the same Hub can resolve a provisional unknown. It must have
+        // settled this exact input before detecting the lost connection.
+        let resolved = self.lost.is_some()
+            && self.status["delivery"] == "unknown"
+            && self.status["message"] == status["message"]
+            && ((status["state"] == "closed" && status["delivery"] == "undelivered")
+                || (matches!(string(&status, "state"), "closed" | "disconnected")
+                    && status["delivery"] == "delivered"));
+        if self.closed_here || (self.status["state"] == "closed" && !resolved) {
             return;
         }
         if self.status["message"] != status["message"] {
@@ -181,11 +189,14 @@ impl Hub {
             let Some(t) = net.threads.get_mut(key).filter(|t| t.local == *me) else {
                 return false;
             };
-            if !net.online || t.status["state"] == "closed" {
+            if !net.online
+                || (t.status["state"] == "closed"
+                    && (method != "thread_status" || t.lost.is_none() || t.closed_here))
+            {
                 let result = if method == "thread_status"
                     || (method == "thread_control"
                         && args["action"] == "close"
-                        && t.status["state"] != "closed")
+                        && (t.status["state"] != "closed" || (t.lost.is_some() && !t.closed_here)))
                 {
                     if method == "thread_control" {
                         t.stop("closed_by_user", true);
@@ -259,6 +270,7 @@ impl Hub {
             && let Some(t) = self.endpoint.threads.get_mut(key)
         {
             t.update(item["sync"].take());
+            t.lost = None;
             return;
         }
         let mut data = item["data"].take();
@@ -338,9 +350,11 @@ impl Hub {
         self.endpoint.interrupted.clear();
         self.endpoint.commands.clear();
         self.endpoint.peers.clear();
-        for (_, incoming) in self.endpoint.incoming.drain() {
+        for (message, incoming) in self.endpoint.incoming.drain() {
             if !incoming.handed
                 && let Some(t) = self.endpoint.threads.get_mut(&incoming.thread)
+                && t.status["message"] == message
+                && t.status["delivery"] == "pending"
             {
                 t.evidence = Some("undelivered");
             }
@@ -359,11 +373,15 @@ impl Hub {
                 .is_some_and(|at| at.elapsed() >= Duration::from_secs(300));
             let close = permanent
                 || expired
-                || t.status["delivery"] == "pending"
+                || (t.status["delivery"] == "pending" && t.evidence != Some("delivered"))
                 || !self.peers.contains_key(&t.local);
             if close || t.lost.is_none() {
                 t.lost = Some(Instant::now());
+                let pending = t.status["delivery"] == "pending";
                 t.stop("disconnected", close);
+                if pending && !permanent && t.status["delivery"] == "unknown" {
+                    t.closed_here = false;
+                }
                 let mut notice = t.status.clone();
                 notice["event"] = json!("notice");
                 t.annotate(&mut notice);
@@ -391,6 +409,7 @@ impl Hub {
             if changed {
                 for t in self.endpoint.threads.values_mut() {
                     t.closed_here = false;
+                    t.lost = None;
                 }
             }
             self.endpoint.registration = string(&reply, "id").into();
@@ -418,9 +437,8 @@ impl Hub {
         for (key, t) in &mut self.endpoint.threads {
             if reconnect && t.closed_here {
                 closed.push(key);
-            } else if reconnect && t.status["state"] != "closed" {
+            } else if reconnect && (t.status["state"] != "closed" || t.lost.is_some()) {
                 recover.push(key);
-                t.lost = None;
             }
         }
         let peers: Vec<_> = self

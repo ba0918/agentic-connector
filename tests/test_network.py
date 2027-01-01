@@ -341,6 +341,20 @@ class Network(MessagingCase):
         self.cut()
         self.assertEqual(desk.read()["delivery"],"undelivered")
 
+    def test_sender_recovers_confirmed_non_delivery_before_handoff(self):
+        desk,phone,_ = self.relay_pair()
+        msg = phone.call("send_message",to=self.find(phone,"desk"),subject="s",text="body")
+        self.assertEqual(desk.read()["event"],"offer")
+        self.cut()
+        self.assertEqual(desk.read()["delivery"],"undelivered")
+        self.assertEqual(phone.read()["thread"],msg["thread"])
+        self.link()
+        self.find(desk,"phone")
+        status = phone.call("thread_status",thread=msg["thread"])
+        self.assertEqual(status["delivery"],"undelivered")
+        self.assertEqual(status["state"],"closed")
+
+
     def test_disconnect_during_handoff(self):
         desk, phone, dest = self.relay_pair()
         msg = desk.call("send_message",to=dest,subject="s",text="body")
@@ -571,6 +585,53 @@ class Network(MessagingCase):
         self.machine("desk")
         self.run_cli("hub","revoke","phone")
         self.join("phone")
+
+    def reply_loss_pair(self, method):
+        self.launch()
+        desk=self.screen("desk")
+        path=self.join("phone")/"node.json"
+        node=json.loads(path.read_text())
+        node["address"]=self.drop_reply(method)
+        path.write_text(json.dumps(node))
+        self.machine("phone")
+        phone=self.screen("phone")
+        self.machine("desk")
+        return desk,phone,self.find(desk,"phone")
+
+    def test_resume_when_only_the_receipt_response_was_lost(self):
+        desk,phone,dest=self.reply_loss_pair("delivered")
+        msg=desk.call("send_message",to=dest,subject="s",text="body")
+        offer=phone.read()
+        self.assertEqual(phone.call("ready",message=offer["message"])["event"],"deliver")
+        phone.write(method="delivered",params={"message":msg["message"]})
+        self.assertTrue(self.dropped.wait(5))
+        self.assertEqual(desk.call("thread_status",thread=msg["thread"])["delivery"],"delivered")
+        self.release.set()
+        self.assertEqual(desk.read()["state"],"disconnected")
+        self.assertEqual(phone.read()["delivery"],"delivered")
+        self.link()
+        self.assertEqual(dest,self.find(desk,"phone"))
+        self.assertEqual(desk.resume(msg["thread"],phone)["state"],"open")
+
+    def test_sender_recovers_delivery_confirmed_after_its_last_update(self):
+        desk,phone,_=self.reply_loss_pair("thread_status")
+        msg=phone.call("send_message",to=self.find(phone,"desk"),subject="s",text="body")
+        phone.write(method="thread_status",params={"thread":msg["thread"]})
+        self.assertTrue(self.dropped.wait(5))
+        self.accept(desk)
+        self.release.set()
+        self.assertEqual(desk.read()["state"],"disconnected")
+        self.assertIn("error",phone.read())
+        self.assertEqual(phone.read()["delivery"],"unknown")
+        self.link()
+        self.find(desk,"phone")
+        self.find(phone,"desk")
+        state=phone.call("thread_status",thread=msg["thread"])
+        self.assertEqual(state["delivery"],"delivered")
+        self.assertEqual(state["state"],"disconnected")
+        self.machine("phone")
+        activity=self.connect()("activity",cwd=str(self.work),id=state["activity_id"])
+        self.assertEqual(activity["items"][0]["status"],"delivered")
 
     def test_already_open_conversation_and_later_screen_while_other_link_is_down(self):
         desk,phone,dest = self.relay_pair()

@@ -125,6 +125,11 @@ impl Archive {
         let mut store = Store::writing()?;
         let dir = store.find(&self.id).context("Archive removed")?.dir.clone();
         let mut meta = load(&dir)?;
+        if state != "closed" && self.owner.is_none() {
+            let owner = File::open(dir.join("owner"))?;
+            owner.try_lock()?;
+            self.owner = Some(owner);
+        }
         meta["state"] = json!(state);
         if let Some(last) = meta["jobs"].as_array_mut().and_then(|j| j.last_mut())
             && message.is_none_or(|id| last["message"] == id)

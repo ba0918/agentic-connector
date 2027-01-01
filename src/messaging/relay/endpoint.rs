@@ -10,7 +10,7 @@ pub(super) struct Endpoint {
     pub(super) online: bool,
     pub(super) peers: Vec<Value>,
     commands: Vec<Value>,
-    calls: HashMap<String, (usize, Value)>,
+    calls: HashMap<String, Call>,
     submissions: HashMap<String, Submission>,
     unconfirmed: HashMap<String, Vec<Submission>>,
     threads: HashMap<String, Mirror>,
@@ -19,6 +19,12 @@ pub(super) struct Endpoint {
     pub(super) interrupted: HashSet<String>,
     pending_closes: HashSet<String>,
     sent_closes: Vec<String>,
+}
+
+struct Call {
+    caller: usize,
+    screen: usize,
+    request: Value,
 }
 
 struct Submission {
@@ -42,6 +48,76 @@ struct Mirror {
     lost: Option<Instant>,
     closed_here: bool,
     evidence: Option<&'static str>,
+}
+
+#[test]
+fn departing_early_replier_releases_body_while_another_screen_stays() -> anyhow::Result<()> {
+    let mut hub = Hub::default();
+    let mut router = Router::default();
+    router.open("desk")?;
+    let epoch = router.open("phone")?.to_owned();
+    let (socket, _reader) = UnixStream::pair()?;
+    let join = |hub: &mut Hub, id: usize| -> anyhow::Result<String> {
+        hub.add(id, socket.try_clone()?);
+        hub.input(id, &json!({"product":"dsh"}));
+        Ok(string(&hub.join(id,&json!({"service":"web","session":"s","cwd":"/work","proof":id.to_string(),"binding":"signed"})),"id").into())
+    };
+    let peer = join(&mut hub, 1)?;
+    let packet = hub.network(json!({"epoch":epoch,"id":"phone","name":"phone"}));
+    router.exchange("phone", "phone", &packet)?;
+    let sender = new_id();
+    let mut desk = json!({"peers":[{"id":sender,"product":"dsh","cwd":"/desk","views":{"view":1}}],"commands":[]});
+    let to = router.exchange("desk", "desk", &desk)?["peers"][0]["id"].clone();
+    desk["commands"] = json!([{"screen":1,"peer":sender,"request":{"method":"send_message","params":{"to":to,"subject":"s","text":"first"}}}]);
+    let response = router.exchange("desk", "desk", &desk)?;
+    let accepted = response["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["data"]["status"] == "accepted")
+        .unwrap();
+    let key = string(&accepted["data"], "thread");
+    let message = &accepted["data"]["message"];
+    let events = router.exchange("phone", "phone", &packet)?;
+    hub.network(events);
+    hub.input(1, &json!({"method":"ready","params":{"message":message}}));
+    let delivered = router.exchange("phone", "phone", &hub.network(json!({})))?;
+    // Model an unavailable archive without touching the user's activity store.
+    let status = delivered["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["sync"]["thread"] == key)
+        .unwrap();
+    hub.endpoint.threads.insert(
+        key.into(),
+        Mirror {
+            local: peer.clone(),
+            remote: sender,
+            status: status["sync"].clone(),
+            archive: None,
+            lost: None,
+            closed_here: false,
+            evidence: None,
+        },
+    );
+    assert_eq!(join(&mut hub, 2)?, peer);
+    hub.input(2,&json!({"method":"reply","params":{"thread":key,"to_message":message,"kind":"answer","text":"early"}}));
+    let queued = router.exchange("phone", "phone", &hub.network(json!({})))?;
+    hub.network(queued);
+    assert_eq!(hub.endpoint.submissions.len(), 1);
+    hub.remove(2);
+    let update = router.exchange("phone", "phone", &hub.network(json!({})))?;
+    hub.network(update);
+    hub.input(
+        1,
+        &json!({"method":"delivered","params":{"message":message}}),
+    );
+    let settled = router.exchange("phone", "phone", &hub.network(json!({})))?;
+    hub.network(settled);
+    assert_eq!(hub.endpoint.threads[key].status["delivery"], "delivered");
+    assert!(hub.endpoint.calls.is_empty() && hub.endpoint.submissions.is_empty());
+    Ok(())
 }
 
 #[test]
@@ -170,6 +246,7 @@ impl Endpoint {
     }
 
     pub(super) fn finish(&mut self) {
+        self.submissions.clear();
         self.unconfirmed.clear();
         for (key, mut t) in self.threads.drain() {
             if t.status["state"] != "closed" {
@@ -295,6 +372,32 @@ impl Endpoint {
 }
 
 impl Hub {
+    pub(super) fn detach_calls(&mut self, id: usize) {
+        let net = &mut self.endpoint;
+        let mut failed = vec![];
+        net.calls.retain(|_, call| {
+            if call.caller == id {
+                return false;
+            }
+            if call.screen == id {
+                failed.push((call.caller, call.request.clone()));
+                return false;
+            }
+            true
+        });
+        net.commands.retain(|cmd| {
+            let tag = string(&cmd["request"], "tag");
+            if !tag.is_empty() && !net.calls.contains_key(tag) {
+                net.submissions.remove(tag);
+                return false;
+            }
+            true
+        });
+        for (caller, request) in failed {
+            self.send(caller, error("disconnected"), &request);
+        }
+    }
+
     pub(super) fn remote_request(&mut self, id: usize, r: &Value) -> bool {
         let c = &self.clients[&id];
         let me = &c.peer;
@@ -382,7 +485,14 @@ impl Hub {
         let mut request = r.clone();
         if tool || r.get("tag").is_some() {
             let tag = new_id();
-            net.calls.insert(tag.clone(), (id, json!({"tag":r["tag"]})));
+            net.calls.insert(
+                tag.clone(),
+                Call {
+                    caller: id,
+                    screen,
+                    request: json!({"tag":r["tag"]}),
+                },
+            );
             request["tag"] = json!(tag);
         }
         let command = json!({"peer":me,"screen":screen,"request":request});
@@ -435,16 +545,21 @@ impl Hub {
         let peer = string(&item, "peer")
             .split_once(':')
             .map_or("", |(_, local)| local);
-        if let Some((caller, request)) = self.endpoint.calls.remove(string(&data, "tag")) {
-            let tag = string(&data, "tag");
-            if let Some(submission) = self.endpoint.submissions.remove(tag)
-                && data["status"] == "accepted"
-            {
-                self.endpoint.record_submission(&submission);
-            }
+        let tag = string(&data, "tag");
+        if let Some(submission) = self.endpoint.submissions.remove(tag)
+            && data["status"] == "accepted"
+        {
+            self.endpoint.record_submission(&submission);
+        }
+        if let Some(Call {
+            caller, request, ..
+        }) = self.endpoint.calls.remove(tag)
+        {
             screen = Some(caller);
             data["tag"] = request["tag"].clone();
-        } else if screen.is_none_or(|s| self.clients.get(&s).is_none_or(|c| c.peer != peer)) {
+        } else if !tag.is_empty()
+            || screen.is_none_or(|s| self.clients.get(&s).is_none_or(|c| c.peer != peer))
+        {
             return;
         }
         let Some(id) = screen else { return };
@@ -519,10 +634,19 @@ impl Hub {
             }
         }
         self.endpoint.challenges.clear();
-        for (tag, (id, r)) in std::mem::take(&mut self.endpoint.calls) {
+        for (
+            tag,
+            Call {
+                caller: id,
+                request: r,
+                ..
+            },
+        ) in std::mem::take(&mut self.endpoint.calls)
+        {
             let result = self.endpoint.lost_call(&tag);
             self.send(id, result, &r);
         }
+        self.endpoint.submissions.clear();
         self.endpoint.unconfirmed.retain(|_, group| {
             !permanent && group.iter().all(|s| self.peers.contains_key(&s.local))
         });
@@ -602,6 +726,11 @@ impl Hub {
                     self.network_event(event);
                 }
             }
+            // The response already in flight may still confirm acceptance.
+            // After it, a departed screen cannot receive a queued reply.
+            self.endpoint
+                .submissions
+                .retain(|tag, _| self.endpoint.calls.contains_key(tag));
         }
         let mut recover = vec![];
         if reconnect {

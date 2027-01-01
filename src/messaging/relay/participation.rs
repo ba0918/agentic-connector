@@ -127,6 +127,7 @@ impl Hub {
         self.depart(&peer, usize::MAX, last, Departure::Leave);
     }
     pub(super) fn leave(&mut self, id: usize, explicit: bool) {
+        self.detach_calls(id);
         self.challenges.retain(|_, check| check.caller != id);
         let outstanding: Vec<_> = self
             .challenges

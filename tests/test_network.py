@@ -113,6 +113,22 @@ class Network(MessagingCase):
         self.command("network","join",data=invitation+"yes\n",success=False)
         self.assertTrue(node.is_symlink())
 
+    def test_status_identifies_which_relay_owns_the_connection(self):
+        self.launch()
+        desk=self.screen("desk")
+        original=self.join("phone")/"node.json"
+        self.screen("first")
+        self.find(desk,"phone")
+        self.assertIn(f"Hub: {self.address} connected",self.run_cli("network","status"))
+        copy=self.machine("duplicate")
+        copy.mkdir(mode=0o700,parents=True)
+        with open(os.open(copy/"node.json",os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"wb") as f:
+            f.write(original.read_bytes())
+        self.screen("second")
+        self.assertNotIn(" connected",self.run_cli("network","status"))
+        self.machine("phone")
+        self.assertIn(f"Hub: {self.address} connected",self.run_cli("network","status"))
+
     def find(self, screen, machine):
         for _ in range(100):
             peers = screen.call("peers")["items"]

@@ -225,12 +225,24 @@ fn join() -> Result<()> {
 }
 
 fn status(config: &Value) -> Result<Value> {
+    let relay = super::transport::admin("network", "")?;
     let mut socket = wire::connect(config)?;
+    // With no running relay, test admission on this connection. Otherwise
+    // verify the relay's actual session, including exclusive use of its slot.
+    let op = if relay.get("link").is_some() {
+        "status"
+    } else {
+        "connect"
+    };
     wire::write(
         &mut socket,
-        &json!({"op":"status","name":config["name"],"auth":config["auth"]}),
+        &json!({"op":op,"link":relay["link"],"name":config["name"],"auth":config["auth"]}),
     )?;
-    wire::read(&mut socket, 4096)
+    let response = wire::read(&mut socket, 4096)?;
+    if response["epoch"].is_string() {
+        return Ok(json!({"state":"connected"}));
+    }
+    Ok(response)
 }
 
 pub fn node(action: NodeCommand) -> Result<()> {
@@ -441,16 +453,26 @@ fn serve(
     let Ok(id) = authenticate(&request) else {
         return wire::write(socket, &json!({"state":"revoked"}));
     };
+    let lock = || router.lock().map_err(|_| anyhow::anyhow!("Router stopped"));
     if request["op"] == "status" {
-        return wire::write(socket, &json!({"state":"connected"}));
+        let connected = lock()?
+            .link(&id)
+            .is_some_and(|link| request["link"] == link);
+        return wire::write(
+            socket,
+            &json!({"state":if connected {"connected"} else {"disconnected"}}),
+        );
     }
     ensure!(request["op"] == "connect");
-    let lock = || router.lock().map_err(|_| anyhow::anyhow!("Router stopped"));
-    let epoch = lock()?.open(&id)?.to_owned();
+    let hello = {
+        let mut router = lock()?;
+        let epoch = router.open(&id)?.to_owned();
+        json!({"epoch":epoch,"link":router.link(&id)})
+    };
     drop(permit);
     let mut permanent = false;
     let result = (|| -> Result<()> {
-        wire::write(socket, &json!({"epoch":epoch}))?;
+        wire::write(socket, &hello)?;
         loop {
             let packet = wire::read(socket, crate::MAX_LINE * 4)?;
             if packet["leave"] == true || authenticate(&request).is_err() {
@@ -510,7 +532,8 @@ fn session(
     let hello = wire::read(&mut socket, 4096)?;
     *revoked = hello["state"] == "revoked";
     ensure!(hello["epoch"].is_string());
-    let mut reply = json!({"epoch":hello["epoch"],"id":c["id"],"name":c["name"]});
+    let mut reply =
+        json!({"epoch":hello["epoch"],"link":hello["link"],"id":c["id"],"name":c["name"]});
     loop {
         if settings()?.as_ref() != Some(c) {
             return wire::write(&mut socket, &json!({"leave":true}));

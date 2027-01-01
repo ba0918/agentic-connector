@@ -235,6 +235,9 @@ impl Hub {
     fn handshake(&mut self, id: usize, r: &Value) {
         let product = string(r, "product");
         if r.get("admin").is_some() {
+            if r["admin"] == "network" {
+                return self.send(id, json!({"link":self.endpoint.link}), r);
+            }
             if r["admin"] == "disable" {
                 self.disable(product);
             }

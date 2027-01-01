@@ -7,6 +7,7 @@ pub(in crate::messaging) struct Router {
     hub: Hub,
     next: usize,
     epoch: String,
+    links: HashMap<String, String>,
 }
 
 impl Default for Router {
@@ -18,6 +19,7 @@ impl Default for Router {
             },
             next: 0,
             epoch: new_id(),
+            links: HashMap::new(),
         }
     }
 }
@@ -31,10 +33,16 @@ impl Router {
         let routes = self.hub.routes.as_mut().context("Missing router")?;
         ensure!(!routes.contains_key(reg));
         routes.insert(reg.to_owned(), Vec::new());
+        self.links.insert(reg.into(), new_id());
         Ok(&self.epoch)
     }
 
+    pub(in crate::messaging) fn link(&self, reg: &str) -> Option<&str> {
+        self.links.get(reg).map(String::as_str)
+    }
+
     pub(in crate::messaging) fn disconnect(&mut self, reg: &str, permanent: bool) {
+        self.links.remove(reg);
         if let Some(routes) = &mut self.hub.routes {
             routes.remove(reg);
         }

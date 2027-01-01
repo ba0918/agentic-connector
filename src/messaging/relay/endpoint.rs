@@ -6,6 +6,7 @@ pub(super) struct Endpoint {
     registration: String,
     name: String,
     epoch: String,
+    pub(super) link: String,
     pub(super) online: bool,
     pub(super) peers: Vec<Value>,
     commands: Vec<Value>,
@@ -333,6 +334,7 @@ impl Hub {
 
     fn interrupt(&mut self, permanent: bool) {
         self.endpoint.online = false;
+        self.endpoint.link.clear();
         self.endpoint.interrupted.clear();
         self.endpoint.commands.clear();
         self.endpoint.peers.clear();
@@ -397,6 +399,7 @@ impl Hub {
                 return Value::Null;
             }
             self.endpoint.epoch = string(&reply, "epoch").into();
+            self.endpoint.link = string(&reply, "link").into();
             self.endpoint.online = true;
         } else {
             self.endpoint.peers = reply["peers"]

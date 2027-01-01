@@ -519,14 +519,34 @@ fn matches_secret(entry: &Value, request: &Value, field: &str) -> bool {
     expected.len() == 32 && actual.len() == 32 && openssl::memcmp::eq(expected, actual)
 }
 
-fn register(request: &Value) -> Result<Value> {
-    let _guard = lock()?;
+fn registration_lock(connection: &wire::Accepted) -> Result<File> {
+    let dir = path()?;
+    ensure!(dir.symlink_metadata()?.is_dir());
+    let guard = File::open(dir)?;
+    private(&guard.metadata()?)?;
+    loop {
+        let remaining = connection
+            .remaining()?
+            .context("Missing admission deadline")?;
+        match guard.try_lock() {
+            Ok(()) => return Ok(guard),
+            Err(fs::TryLockError::WouldBlock) => {
+                thread::sleep(remaining.min(Duration::from_millis(10)))
+            }
+            Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+    }
+}
+
+fn register(request: &Value, connection: &wire::Accepted) -> Result<Value> {
+    let _guard = registration_lock(connection)?;
     let mut c = registry()?;
     let name = string(request, "name");
     let entry = &mut c["members"][name];
     ensure!(!unused(entry, now()?) && matches_secret(entry, request, "secret"));
     let registration = json!({"auth":token(),"id":token()});
     *entry = registration.clone();
+    connection.remaining()?;
     save(HUB, &c)?;
     Ok(registration)
 }
@@ -550,7 +570,8 @@ fn serve(
     let request = wire::read(socket, 4096)?;
     socket.get_ref().remaining()?;
     if request["op"] == "join" {
-        return wire::write(socket, &register(&request)?);
+        let reply = register(&request, socket.get_ref())?;
+        return wire::write(socket, &reply);
     }
     let Some(id) = authenticate(&request)? else {
         return wire::write(socket, &json!({"state":"revoked"}));

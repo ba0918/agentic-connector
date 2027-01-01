@@ -1,4 +1,5 @@
 import os
+import fcntl
 import base64
 import json
 import pty
@@ -200,6 +201,27 @@ class Network(MessagingCase):
         for path in (self.root / "desk").rglob("*"):
             if path.is_file():
                 self.assertNotIn(b"private-body", path.read_bytes())
+
+    def test_join_deadline_includes_registry_lock_and_preserves_invitation(self):
+        self.launch()
+        invitation=self.invite("phone")
+        invite=json.loads(base64.b64decode(invitation))
+        directory=self.machine("desk")
+        client=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        client.load_verify_locations(cadata=json.loads((directory/"hub.json").read_text())["cert"])
+        fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd,fcntl.LOCK_EX)
+            with socket.create_connection(("127.0.0.1",int(self.address.split(":")[1])),timeout=7) as raw:
+                with client.wrap_socket(raw,server_hostname="agentic-connector") as channel:
+                    request=json.dumps({"op":"join","name":"phone","secret":invite["secret"]}).encode()
+                    channel.sendall(len(request).to_bytes(4,"big")+request)
+                    self.assertEqual(channel.recv(1),b"")
+        finally:
+            os.close(fd)
+        self.machine("phone")
+        self.command("network","join",data=invitation+"yes\n")
+        self.assertIn(" connected",self.run_cli("network","status"))
 
     def test_terminal_pin_expiry_and_concurrent_exchange(self):
         self.launch()

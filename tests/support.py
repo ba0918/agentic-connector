@@ -54,8 +54,13 @@ class Sandbox(unittest.TestCase):
         cmd = command or self.cli + ["serve"]
         if project:
             cmd += ["--project", str(project)]
-        proc = subprocess.Popen(self.sandbox + cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                cwd=self.work, env=self.env, text=True)
+        # Popen tracks bwrap. Killing the wrapper need not stop the connector
+        # or release its locks before another client checks recovery.
+        info = tempfile.TemporaryFile()
+        self.addCleanup(info.close)
+        sandbox = self.sandbox[:-1] + ["--info-fd", str(info.fileno()), "--"]
+        proc = subprocess.Popen(sandbox + cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                cwd=self.work, env=self.env, text=True, pass_fds=(info.fileno(),))
         self.addCleanup(proc.stdout.close)
         self.addCleanup(self.wait_for_exit, proc)
         self.addCleanup(proc.stdin.close)
@@ -66,6 +71,9 @@ class Sandbox(unittest.TestCase):
             self.assertTrue(line, "missing MCP response")
             return json.loads(line)["result"]
         initialized = rpc("initialize", protocolVersion="2025-06-18")
+        info.seek(0)
+        child = json.load(info)["child-pid"]
+        info.close()
         self.assertIn("tools", initialized["capabilities"])
         self.assertIn("register", [t["name"] for t in rpc("tools/list")["tools"]])
 
@@ -76,6 +84,16 @@ class Sandbox(unittest.TestCase):
             print(json.dumps(dict(jsonrpc="2.0", id=2, method="tools/call",
                                   params=dict(name=tool, arguments=args))),
                   file=proc.stdin, flush=True)
+        def crash():
+            pidfd = os.pidfd_open(child)
+            try:
+                self.assertIsNone(proc.poll())
+                signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+            finally:
+                os.close(pidfd)
+            self.assertNotEqual(proc.wait(5), 0)
+
+        call.crash = crash
         call.start = start
         call.process = proc
         call.server_info = initialized["serverInfo"]

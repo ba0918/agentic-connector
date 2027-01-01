@@ -232,8 +232,7 @@ class Recovery(Sandbox):
             return {r["name"]: r for r in self.user("consultations", cwd=self.cwd)}
         slow = rows()["slow"]["id"]
         self.assertEqual(self.resume(slow, continue_unknown=True)["status"], "busy")
-        main.process.kill()
-        main.process.wait()
+        main.crash()
         self.user = self.connect()
         records = rows()
         self.assertEqual(records["fast"]["status"], "answered")
@@ -286,15 +285,14 @@ class Recovery(Sandbox):
         main = self.connect()
         main.start("delegate", cwd=self.cwd, jobs=[dict(id=key, prompt="follow")], subject="retry")
         (self.work / "loading").read_text()
-        return main.process
+        return main
 
     def test_interrupted_resume_attempt(self):
         original = self.aged_consultation("ask-load", "pause-load")
         key = original["id"]
-        process = self.pause_resume(key)
+        main = self.pause_resume(key)
         active, = self.user("consultations", cwd=self.cwd)
-        process.kill()
-        process.wait()
+        main.crash()
         self.assertEqual(active["attempt"]["status"], "starting")
         recovered, = self.connect()("consultations", cwd=self.cwd)
         self.assertEqual(recovered["attempt"]["status"], "unknown")
@@ -315,7 +313,7 @@ class Recovery(Sandbox):
 
     def test_disconnected_resume_attempt_before_progress(self):
         original = self.aged_consultation("pause-load")
-        process = self.pause_resume(original["id"])
+        process = self.pause_resume(original["id"]).process
         active, = self.user("consultations", cwd=self.cwd)
         process.stdin.close()
         process.wait(5)

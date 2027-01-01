@@ -220,8 +220,7 @@ class Activity(ActivitySandbox):
             self.assertIn("fast", [i.get("text") for i in page["items"]])
             self.assertIn("partial-private", self.run_cli("show", key))
             if running:
-                self.main.process.kill()
-                self.main.process.wait()
+                self.main.crash()
         self.assertNotEqual(*states)
         slow = next(r for r in self.other("consultations", cwd=self.cwd) if r["name"] == "slow")
         self.assertEqual(json.loads(self.run_cli("prune", "--id", key, "--apply"))["deleted"], 1)

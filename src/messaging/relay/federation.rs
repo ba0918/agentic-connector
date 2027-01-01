@@ -28,6 +28,14 @@ fn owns(reg: &str, id: &str) -> bool {
     id.split_once(':').is_some_and(|(prefix, _)| prefix == reg)
 }
 
+struct Publication<'a> {
+    key: String,
+    public: Value,
+    product: Product,
+    views: &'a serde_json::Map<String, Value>,
+    undo: bool,
+}
+
 impl Router {
     pub(in crate::messaging) fn open(&mut self, reg: &str) -> Result<&str> {
         let routes = self.hub.routes.as_mut().context("Missing router")?;
@@ -110,19 +118,23 @@ impl Router {
         self.next
     }
 
-    fn sync(&mut self, reg: &str, name: &str, snapshot: &Value) -> Result<()> {
-        let mut removed: HashSet<_> = self
-            .hub
-            .peers
-            .keys()
-            .filter(|k| owns(reg, k))
-            .cloned()
-            .collect();
+    fn validate<'a>(
+        &self,
+        reg: &str,
+        name: &str,
+        snapshot: &'a Value,
+    ) -> Result<Vec<Publication<'a>>> {
+        let mut ids = HashSet::new();
+        let mut screens = HashSet::new();
+        let mut publications = vec![];
         for item in snapshot.as_array().context("Missing peers")? {
             let local = string(item, "id");
-            ensure!(uuid::Uuid::parse_str(local).is_ok());
+            ensure!(uuid::Uuid::parse_str(local).is_ok() && ids.insert(local));
             let key = format!("{reg}:{local}");
-            removed.remove(&key);
+            let views = item["views"].as_object().context("Missing views")?;
+            for screen in views.values().filter(|s| !s.is_null()) {
+                ensure!(screens.insert(screen.as_u64().context("Invalid screen")?));
+            }
             let public = if item["hidden"] == true {
                 let Some(previous) = self.hub.peers.get(&key) else {
                     continue;
@@ -139,9 +151,37 @@ impl Router {
                     p.public["product"] == public["product"] && p.public["cwd"] == public["cwd"]
                 );
             }
+            publications.push(Publication {
+                key,
+                public,
+                product,
+                views,
+                undo: item["undo"] == true || item["hidden"] == true,
+            });
+        }
+        Ok(publications)
+    }
+
+    fn sync(&mut self, reg: &str, publications: Vec<Publication<'_>>) {
+        let mut removed: HashSet<_> = self
+            .hub
+            .peers
+            .keys()
+            .filter(|k| owns(reg, k))
+            .cloned()
+            .collect();
+        for Publication {
+            key,
+            public,
+            product,
+            views: published,
+            undo,
+        } in publications
+        {
+            removed.remove(&key);
             let mut old = self.hub.peers.remove(&key);
             let mut views = HashMap::new();
-            for (proof, screen) in item["views"].as_object().context("Missing views")? {
+            for (proof, screen) in published {
                 let before = old.as_ref().and_then(|p| p.views.get(proof));
                 let view = if let Some(screen) = screen.as_u64() {
                     if let Some(View::Connected(id)) = before
@@ -162,7 +202,7 @@ impl Router {
                 key: Value::Null,
                 public,
                 views,
-                undo: item["undo"] == true || item["hidden"] == true,
+                undo,
             };
             let last = peer.screen().is_none();
             let lost: Vec<_> = old
@@ -191,14 +231,11 @@ impl Router {
                 }
             }
         }
-        Ok(())
     }
 
-    fn command(&mut self, reg: &str, command: &Value) -> Result<()> {
-        let key = format!("{reg}:{}", string(command, "peer"));
+    fn validate_command(command: &Value) -> Result<u64> {
         let r = &command["request"];
         let method = string(r, "method");
-        let params = &r["params"];
         let control = matches!(
             method,
             "send_message" | "thread_status" | "thread_control" | "reply"
@@ -216,7 +253,14 @@ impl Router {
                         | "delivered"
                 )
         );
-        let screen = command["screen"].as_u64().context("Missing screen")?;
+        command["screen"].as_u64().context("Missing screen")
+    }
+
+    fn command(&mut self, reg: &str, command: &Value, screen: u64) {
+        let key = format!("{reg}:{}", string(command, "peer"));
+        let r = &command["request"];
+        let method = string(r, "method");
+        let params = &r["params"];
         let id = self.hub.views(&key).into_iter().find(
             |id| matches!(&self.hub.clients[id].out,Output::Network{screen:s,..} if *s==screen),
         );
@@ -229,7 +273,6 @@ impl Router {
         } else if let Some(queue) = self.hub.routes.as_mut().and_then(|r| r.get_mut(reg)) {
             queue.push(json!({"data":{"tag":r["tag"],"error":"unavailable"}}));
         }
-        Ok(())
     }
 
     pub(in crate::messaging) fn exchange(
@@ -238,6 +281,19 @@ impl Router {
         name: &str,
         packet: &Value,
     ) -> Result<Value> {
+        ensure!(self.link(reg).is_some());
+        let batch = if let Some(peers) = packet.get("peers") {
+            let commands = packet["commands"]
+                .as_array()
+                .context("Missing commands")?
+                .iter()
+                .map(|cmd| Ok((cmd, Self::validate_command(cmd)?)))
+                .collect::<Result<Vec<_>>>()?;
+            Some((self.validate(reg, name, peers)?, commands))
+        } else {
+            ensure!(packet["recover"].is_array());
+            None
+        };
         self.hub.expire();
         // Apply offline closes before any original screen can become resumable.
         for key in packet["closed"]
@@ -269,13 +325,11 @@ impl Router {
                     .depart(&key, usize::MAX, true, Departure::Disconnect);
             }
         }
-        if packet.get("peers").is_some() {
-            self.sync(reg, name, &packet["peers"])?;
-            for cmd in packet["commands"].as_array().context("Missing commands")? {
-                self.command(reg, cmd)?;
+        if let Some((peers, commands)) = batch {
+            self.sync(reg, peers);
+            for (cmd, screen) in commands {
+                self.command(reg, cmd, screen);
             }
-        } else {
-            ensure!(packet["recover"].is_array());
         }
         let peers: Vec<_> = self
             .hub
@@ -331,6 +385,51 @@ mod tests {
 
     fn snapshot(id: &str, proof: &str) -> Value {
         json!({"peers":[{"id":id,"product":"dsh","title":"same","cwd":"/work","views":{(proof):1}}],"commands":[]})
+    }
+
+    #[test]
+    fn invalid_snapshot_preserves_registered_screens_and_other_routes() -> Result<()> {
+        let mut router = Router::default();
+        for reg in ["a", "b", "c"] {
+            router.open(reg)?;
+        }
+        let mut a = snapshot(&new_id(), "one");
+        let b = snapshot(&new_id(), "two");
+        let sender = new_id();
+        let mut c = snapshot(&sender, "three");
+        router.exchange("a", "a", &a)?;
+        router.exchange("b", "b", &b)?;
+        let before = router.exchange("c", "c", &c)?;
+        let mut invalid = a["peers"][0].clone();
+        invalid["views"] = Value::Null;
+        a = snapshot(&new_id(), "new");
+        a["peers"][0]["views"]["new"] = json!(2);
+        a["peers"].as_array_mut().unwrap().push(invalid);
+        assert!(router.exchange("a", "a", &a).is_err());
+        let after = router.exchange("c", "c", &c)?;
+        assert_eq!(
+            before["peers"].as_array().unwrap().len(),
+            after["peers"].as_array().unwrap().len()
+        );
+        for peer in before["peers"].as_array().unwrap() {
+            assert!(after["peers"].as_array().unwrap().contains(peer));
+        }
+        let dest = after["peers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["machine"] == "b")
+            .unwrap();
+        c["commands"] = json!([{"peer":sender,"screen":1,"request":{"method":"send_message","params":{"to":dest["id"],"subject":"s","text":"body"}}}]);
+        router.exchange("c", "c", &c)?;
+        assert!(
+            router.exchange("b", "b", &b)?["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["data"]["event"] == "offer")
+        );
+        Ok(())
     }
 
     #[test]

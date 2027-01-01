@@ -560,6 +560,7 @@ class Network(MessagingCase):
             self.proxy.listen()
         self.dropped = threading.Event()
         self.release = threading.Event()
+        self.departure_processed = threading.Event()
         self.addCleanup(self.release.set)
         if pause_close:
             self.closing=threading.Event()
@@ -583,8 +584,13 @@ class Network(MessagingCase):
             with server.wrap_socket(raw,server_side=True) as node:
                 upstream=socket.create_connection(("127.0.0.1",int(self.address.split(":")[1])))
                 with client.wrap_socket(upstream,server_hostname="agentic-connector") as hub:
+                    sent_departure=False
                     while True:
                         request=frame(node)
+                        # The sender requests the next batch only after persisting
+                        # the events from the previous response.
+                        if sent_departure:
+                            self.departure_processed.set()
                         hub.sendall(request)
                         reply=frame(hub)
                         if pause_recovery:
@@ -601,6 +607,7 @@ class Network(MessagingCase):
                             if not forward_reply:
                                 return
                         node.sendall(reply)
+                        sent_departure=self.dropped.is_set() and json.loads(request[4:]).get("peers")==[]
         def forward():
             try:
                 relay()
@@ -690,6 +697,7 @@ class Network(MessagingCase):
         self.wait_for_exit(phone.proc)
         self.release.set()
         self.assertEqual(desk.read()["state"],"closed")
+        self.assertTrue(self.departure_processed.wait(5))
         self.machine("phone")
         rpc=self.connect()
         archives=rpc("activities",cwd=str(self.work))["items"]

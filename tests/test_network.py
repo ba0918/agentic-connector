@@ -304,6 +304,19 @@ class Network(MessagingCase):
         self.assertEqual(desk.call("peers")["items"],[])
         self.assertEqual([p["id"] for p in local.call("peers")["items"]],[phone.id])
 
+    def test_leave_interrupts_continuous_partial_response(self):
+        desk,phone,_=self.reply_loss_pair("thread_status",fragment=True)
+        msg=phone.call("send_message",to=self.find(phone,"desk"),subject="s",text="first")
+        self.accept(desk)
+        self.machine("phone")
+        phone.write(method="thread_status",params={"thread":msg["thread"]})
+        self.assertTrue(self.dropped.wait(5))
+        self.run_cli("network","leave")
+        self.assertTrue(self.leave_received.wait(5))
+        self.assertFalse(self.frame_complete.is_set())
+        self.assertIn("error",phone.read())
+        self.assertEqual(phone.read()["state"],"closed")
+
     def relay_pair(self):
         self.launch()
         desk = self.screen("desk")
@@ -588,7 +601,7 @@ class Network(MessagingCase):
         self.run_cli("hub","revoke","phone")
         self.join("phone")
 
-    def drop_reply(self, method=None, *, pause_recovery=False, pause_close=False, forward_reply=False):
+    def drop_reply(self, method=None, *, pause_recovery=False, pause_close=False, forward_reply=False, fragment=False):
         """Use the isolated Hub's own TLS identity and forward real requests to it."""
         c = json.loads((self.machine("desk")/"hub.json").read_text())
         client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -605,6 +618,8 @@ class Network(MessagingCase):
             self.proxy.bind(("127.0.0.1",0))
             self.proxy.listen()
         self.dropped = threading.Event()
+        self.frame_complete=threading.Event()
+        self.leave_received=threading.Event()
         self.release = threading.Event()
         self.departure_processed = threading.Event()
         self.addCleanup(self.release.set)
@@ -633,6 +648,8 @@ class Network(MessagingCase):
                     sent_departure=False
                     while True:
                         request=frame(node)
+                        if fragment and json.loads(request[4:]).get("leave"):
+                            self.leave_received.set()
                         # The sender requests the next batch only after persisting
                         # the events from the previous response.
                         if sent_departure:
@@ -648,6 +665,17 @@ class Network(MessagingCase):
                                 self.finish_close.wait(10)
                         elif method is None or any(cmd["request"]["method"]==method
                                                  for cmd in json.loads(request[4:]).get("commands",[])):
+                            if fragment:
+                                node.sendall(reply[:5])
+                                self.dropped.set()
+                                step=max(1,len(reply)//100)
+                                for offset in range(5,len(reply),step):
+                                    if select.select([node],[],[],0.02)[0]:
+                                        break
+                                    if offset+step>=len(reply):
+                                        self.frame_complete.set()
+                                    node.sendall(reply[offset:offset+step])
+                                continue
                             self.dropped.set()
                             self.release.wait(10)
                             if not forward_reply:
@@ -681,12 +709,12 @@ class Network(MessagingCase):
         self.run_cli("hub","revoke","phone")
         self.join("phone")
 
-    def reply_loss_pair(self, method, *, forward_reply=False):
+    def reply_loss_pair(self, method, *, forward_reply=False, fragment=False):
         self.launch()
         desk=self.screen("desk")
         path=self.join("phone")/"node.json"
         node=json.loads(path.read_text())
-        node["address"]=self.drop_reply(method,forward_reply=forward_reply)
+        node["address"]=self.drop_reply(method,forward_reply=forward_reply,fragment=fragment)
         path.write_text(json.dumps(node))
         self.machine("phone")
         phone=self.screen("phone")

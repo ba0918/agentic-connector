@@ -540,7 +540,7 @@ fn session(
         json!({"epoch":hello["epoch"],"link":hello["link"],"id":c["id"],"name":c["name"]});
     socket
         .get_ref()
-        .set_read_timeout(Some(Duration::from_millis(100)))?;
+        .set_read_timeout(Some(wire::LEAVE_INTERVAL))?;
     loop {
         if settings()?.as_ref() != Some(c) {
             return wire::write(&mut socket, &json!({"leave":true}));

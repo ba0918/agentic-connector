@@ -11,6 +11,7 @@ use openssl::{
 use std::io::{Read, Write};
 
 pub type Channel = SslStream<TcpStream>;
+pub(super) const LEAVE_INTERVAL: Duration = Duration::from_millis(100);
 
 pub fn identity() -> Result<Value> {
     let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1)?;
@@ -99,6 +100,7 @@ fn read_frame(s: &mut impl Read, limit: usize) -> Result<Value> {
 struct SessionReader<'a, F> {
     socket: &'a mut Channel,
     left: F,
+    checked: std::time::Instant,
     cancelled: bool,
 }
 
@@ -106,18 +108,20 @@ impl<F: FnMut() -> Result<bool>> Read for SessionReader<'_, F> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let start = std::time::Instant::now();
         loop {
+            // Successful fragments must not restart the leave interval.
+            if self.checked.elapsed() >= LEAVE_INTERVAL {
+                if (self.left)().map_err(io::Error::other)? {
+                    self.cancelled = true;
+                    return Ok(0);
+                }
+                self.checked = std::time::Instant::now();
+            }
             match self.socket.read(buf) {
                 Err(e)
                     if matches!(
                         e.kind(),
                         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) && start.elapsed() < Duration::from_secs(5) =>
-                {
-                    if (self.left)().map_err(io::Error::other)? {
-                        self.cancelled = true;
-                        return Ok(0);
-                    }
-                }
+                    ) && start.elapsed() < Duration::from_secs(5) => {}
                 result => return result,
             }
         }
@@ -131,6 +135,7 @@ pub(super) fn read_session(
     let mut reader = SessionReader {
         socket,
         left,
+        checked: std::time::Instant::now(),
         cancelled: false,
     };
     let result = read_frame(&mut reader, crate::MAX_LINE * 4);

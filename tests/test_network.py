@@ -291,6 +291,12 @@ class Network(MessagingCase):
         self.assertEqual(phone.call("thread_status",thread=key)["state"],"closed")
 
     def test_settings_read_failure_preserves_resume(self):
+        self.recover_settings(False)
+
+    def test_damaged_registration_preserves_resume(self):
+        self.recover_settings(True)
+
+    def recover_settings(self,damaged):
         self.launch()
         desk=self.screen("desk")
         node=self.join("phone")/"node.json"
@@ -298,10 +304,20 @@ class Network(MessagingCase):
         dest=self.find(desk,"phone")
         key=desk.call("send_message",to=dest,subject="s",text="first")["thread"]
         self.accept(phone)
-        for path in (node,self.machine("desk")/"hub.json"):
+        hub=self.machine("desk")/"hub.json"
+        cases=[(node,None,None),(hub,None,None)]
+        if damaged:
+            cases=[(hub,"auth",""),(hub,"id","short"),(node,"auth","short"),(node,"id","")]
+        for path,field,value in cases:
             self.assertEqual(desk.call("thread_status",thread=key)["delivery"],"delivered")
             saved=path.read_bytes()
-            path.write_bytes(b"{")
+            if field:
+                config=json.loads(saved)
+                entry=config["members"]["phone"] if path==hub else config
+                entry[field]=value
+                path.write_text(json.dumps(config))
+            else:
+                path.write_bytes(b"{")
             try:
                 for screen in (phone,desk):
                     self.assertEqual(screen.read()["state"],"disconnected")

@@ -116,6 +116,29 @@ fn lock() -> Result<File> {
     Ok(lock)
 }
 
+fn valid_token(value: &Value) -> bool {
+    value.as_str().is_some_and(|s| {
+        s.len() == 32
+            && uuid::Uuid::parse_str(s).is_ok_and(|id| {
+                id.get_version_num() == 4
+                    && id.get_variant() == uuid::Variant::RFC4122
+                    && id.simple().to_string() == s
+            })
+    })
+}
+fn valid_registration(value: &Value) -> bool {
+    valid_token(&value["auth"]) && valid_token(&value["id"])
+}
+fn valid_member(value: &Value) -> bool {
+    if value.get("secret").is_some() || value.get("expires").is_some() {
+        valid_token(&value["secret"])
+            && value["expires"].is_u64()
+            && value.get("auth").is_none()
+            && value.get("id").is_none()
+    } else {
+        valid_registration(value)
+    }
+}
 fn load(role: &str) -> Result<Option<Value>> {
     let dir = path()?;
     let file = dir.join(role);
@@ -130,18 +153,14 @@ fn load(role: &str) -> Result<Option<Value>> {
     private(&file_meta)?;
     let config: Value = serde_json::from_slice(&fs::read(file)?)?;
     ensure!(
-        ["address", "name", "pin", "auth", "id"]
-            .iter()
-            .all(|k| !string(&config, k).is_empty())
+        valid_registration(&config)
+            && ["address", "name", "pin"]
+                .iter()
+                .all(|k| !string(&config, k).is_empty())
     );
     if role == HUB {
         let members = config["members"].as_object().context("Invalid registry")?;
-        ensure!(
-            members
-                .values()
-                .all(|v| (v["secret"].is_string() && v["expires"].is_u64())
-                    || (v["auth"].is_string() && v["id"].is_string()))
-        );
+        ensure!(members.values().all(valid_member));
     }
     Ok(Some(config))
 }
@@ -250,7 +269,7 @@ fn join() -> Result<()> {
             &json!({"op":"join","name":name,"secret":invite["secret"]}),
         )?;
         let registration = wire::read(&mut socket, 4096)?;
-        ensure!(registration["auth"].is_string() && registration["id"].is_string());
+        ensure!(valid_registration(&registration));
         let node = json!({"address":address.to_string(),"pin":invite["pin"],"name":name,
             "auth":registration["auth"],"id":registration["id"]});
         install_node(&path()?, &node, storage::replace_private)?;

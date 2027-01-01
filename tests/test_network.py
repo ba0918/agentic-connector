@@ -1,7 +1,13 @@
 import os
+import base64
+import json
+import pty
+import select
 import signal
 import socket
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from tests.messaging_support import MessagingCase
 
 
@@ -143,3 +149,194 @@ class Network(MessagingCase):
         for path in (self.root / "desk").rglob("*"):
             if path.is_file():
                 self.assertNotIn(b"private-body", path.read_bytes())
+
+    def test_terminal_pin_expiry_and_concurrent_exchange(self):
+        self.launch()
+        invitation = self.invite("phone")
+        data = json.loads(base64.b64decode(invitation))
+        secret = data["secret"]
+        data["pin"] = "invalid"
+        bad = base64.b64encode(json.dumps(data).encode()).decode()
+        self.machine("phone")
+        result = self.command("network", "join", data=bad+"\nyes\n", success=False)
+        self.assertIn("certificate mismatch", result)
+        self.assertNotIn(secret, result)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = []
+            for name in ["a", "b"]:
+                self.machine(name)
+                jobs.append(pool.submit(subprocess.run, self.sandbox+self.cli+["network", "join"],
+                                        cwd=self.work, env=self.env.copy(), text=True, capture_output=True,
+                                        input=invitation+"yes\n"))
+            self.assertEqual(sorted(j.result().returncode for j in jobs), [0, 1])
+            for job in jobs:
+                self.assertNotIn(secret, job.result().stderr+job.result().stdout)
+        invite = self.invite("expired")
+        path = self.machine("desk") / "hub.json"
+        c = json.loads(path.read_text())
+        c["members"]["expired"]["expires"] = 1
+        path.write_text(json.dumps(c))
+        self.machine("phone")
+        result = self.command("network", "join", data=invite+"yes\n", success=False)
+        self.assertIn("hub revoke expired", result)
+        invitation = self.invite("terminal")
+        self.machine("terminal")
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        with subprocess.Popen(self.sandbox+self.cli+["network","join"], env=self.env, cwd=self.work,
+                              stdin=slave, stdout=subprocess.PIPE, stderr=slave) as p:
+            self.assertIn("招待: ", os.read(master, 4096).decode())
+            os.write(master, invitation.encode())
+            output = b""
+            while b"yes/no" not in output:
+                output += os.read(master, 4096)
+            self.assertNotIn(invitation.strip().encode(), output)
+            self.assertIn("絶対パス", output.decode())
+            os.write(master,b"yes\n")
+            self.assertIn("登録完了",p.communicate()[0].decode())
+
+    def test_revoke_keeps_local_thread_and_replaces_published_id(self):
+        self.launch()
+        desk = self.screen("main")
+        self.join("phone")
+        a = self.screen("same")
+        b = self.screen("second")
+        key = a.call("send_message", to=b.id, subject="local", text="local")["thread"]
+        self.accept(b)
+        dest = self.find(a, "desk")
+        old = self.find(desk, "phone")
+        remote = a.call("send_message", to=dest, subject="remote", text="remote")
+        self.accept(desk)
+        self.machine("desk")
+        self.run_cli("hub", "revoke", "phone")
+        self.assertEqual(desk.read()["state"],"closed")
+        self.assertIn("error", desk.call("send_message", to=old, subject="s",text="t"))
+        self.machine("phone")
+        self.assertIn("revoked",self.run_cli("network","status"))
+        while a.read()["state"]!="closed":
+            pass
+        self.assertEqual(a.call("thread_status", thread=remote["thread"])["state"],"closed")
+        self.run_cli("network","leave")
+        self.join("phone")
+        self.assertNotEqual(old,self.find(desk,"phone"))
+        self.assertEqual(a.call("thread_status", thread=key)["next"], b.id)
+
+    def test_no_resume_after_hub_restart_and_offline_leave(self):
+        service = self.launch()
+        desk = self.screen("main")
+        self.join("phone")
+        phone = self.screen("same")
+        key = desk.call("send_message",to=self.find(desk,"phone"),subject="s",text="hello")["thread"]
+        self.accept(phone)
+        self.assertEqual(desk.call("thread_status",thread=key)["delivery"],"delivered")
+        self.stop(service)
+        self.assertEqual(phone.read()["state"],"disconnected")
+        self.assertEqual(desk.read()["state"],"disconnected")
+        self.assertEqual(phone.call("peers")["items"],[])
+        self.launch("")
+        self.assertEqual(phone.read()["state"],"closed")
+        self.assertIn("error",phone.call("thread_control",thread=key,action="resume"))
+        self.machine("phone")
+        self.assertEqual(phone.call("thread_status",thread=key)["state"],"closed")
+
+    def test_offline_leave(self):
+        service = self.launch()
+        path = self.join("phone")
+        self.stop(service)
+        self.assertIn("disconnected", self.run_cli("network","status"))
+        self.run_cli("network","leave")
+        self.assertFalse((path / "node.json").exists())
+
+    def relay_pair(self):
+        self.launch()
+        desk = self.screen("desk")
+        path = self.join("phone") / "node.json"
+        self.proxy = socket.socket()
+        self.addCleanup(self.proxy.close)
+        self.proxy.bind(("127.0.0.1",0))
+        self.proxy.listen()
+        config = json.loads(path.read_text())
+        config["address"] = f"127.0.0.1:{self.proxy.getsockname()[1]}"
+        path.write_text(json.dumps(config))
+        phone = self.screen("phone")
+        self.machine("desk")
+        self.link()
+        return desk, phone, self.find(desk,"phone")
+
+    def link(self):
+        source,_ = self.proxy.accept()
+        target = socket.create_connection(("127.0.0.1",int(self.address.split(":")[1])))
+
+        def forward():
+            with source, target:
+                try:
+                    while True:
+                        for s in select.select([source, target],[],[])[0]:
+                            data = s.recv(65536)
+                            if not data:
+                                return
+                            (target if s is source else source).sendall(data)
+                except OSError:
+                    return
+
+        worker = threading.Thread(target=forward,daemon=True)
+        worker.start()
+
+        def cut():
+            if worker.is_alive():
+                try:
+                    source.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                worker.join()
+
+        self.cut = cut
+        self.addCleanup(cut)
+
+    def test_disconnect_before_handoff(self):
+        desk, phone, dest = self.relay_pair()
+        desk.call("send_message",to=dest,subject="s",text="body")
+        self.assertEqual(phone.read()["event"],"offer")
+        self.cut()
+        self.assertEqual(desk.read()["delivery"],"undelivered")
+
+    def test_disconnect_during_handoff(self):
+        desk, phone, dest = self.relay_pair()
+        msg = desk.call("send_message",to=dest,subject="s",text="body")
+        offer = phone.read()
+        self.assertEqual(phone.call("ready",message=offer["message"])["event"],"deliver")
+        self.cut()
+        self.assertEqual(desk.read()["delivery"],"unknown")
+        self.assertEqual(phone.read()["delivery"],"unknown")
+        self.link()
+        self.assertEqual(dest,self.find(desk,"phone"))
+        self.assertEqual(phone.call("thread_status",thread=msg["thread"])["state"],"closed")
+        self.assertIn("error",desk.call("thread_control",thread=msg["thread"],action="resume"))
+
+    def test_waiting_resume_and_offline_close_before_republication(self):
+        desk, phone, dest = self.relay_pair()
+        msg = desk.call("send_message",to=dest,subject="s",text="body")
+        key = msg["thread"]
+        self.accept(phone)
+        phone.call("reply",thread=key,to_message=msg["message"],kind="waiting",text="decision")
+        self.accept(desk)
+        self.assertEqual(phone.call("thread_status",thread=key)["state"],"waiting")
+        self.cut()
+        for screen in (desk,phone):
+            self.assertEqual(screen.read()["state"],"disconnected")
+            self.assertEqual(screen.call("peers")["items"],[])
+        self.link()
+        self.assertEqual(dest,self.find(desk,"phone"))
+        self.assertIn("error",phone.call("reply",thread=key,to_message=msg["message"],kind="answer",text="too soon"))
+        self.assertEqual(desk.resume(key,phone)["state"],"waiting")
+        self.assertTrue(phone.notification["waiting"])
+        self.assertEqual(phone.notification["to_message"],msg["message"])
+        self.cut()
+        for screen in (desk,phone):
+            self.assertEqual(screen.read()["state"],"disconnected")
+        self.assertEqual(phone.call("thread_control",thread=key,action="close")["state"],"closed")
+        self.link()
+        self.assertEqual(desk.read()["state"],"closed")
+        self.assertEqual(dest,self.find(desk,"phone"))
+        self.assertIn("error",desk.call("thread_control",thread=key,action="resume"))

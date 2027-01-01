@@ -888,6 +888,10 @@ impl Hub {
             self.clients.contains_key(screen) && issued.elapsed() < super::expiry::VERIFY_TIMEOUT
         });
         let reconnect = reply["epoch"].is_string();
+        if reply["unreadable"] == true {
+            self.interrupt(reply["revoked"] == true);
+            return Value::Null;
+        }
         if reconnect || reply["offline"] == true {
             let changed = self.endpoint.registration != string(&reply, "id")
                 || (reconnect && self.endpoint.epoch != string(&reply, "epoch"));

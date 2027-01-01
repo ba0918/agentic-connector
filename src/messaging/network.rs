@@ -128,7 +128,22 @@ fn load(role: &str) -> Result<Option<Value>> {
     private(&m)?;
     ensure!(file_meta.is_file(), "Regular network settings required");
     private(&file_meta)?;
-    Ok(Some(serde_json::from_slice(&fs::read(file)?)?))
+    let config: Value = serde_json::from_slice(&fs::read(file)?)?;
+    ensure!(
+        ["address", "name", "pin", "auth", "id"]
+            .iter()
+            .all(|k| !string(&config, k).is_empty())
+    );
+    if role == HUB {
+        let members = config["members"].as_object().context("Invalid registry")?;
+        ensure!(
+            members
+                .values()
+                .all(|v| (v["secret"].is_string() && v["expires"].is_u64())
+                    || (v["auth"].is_string() && v["id"].is_string()))
+        );
+    }
+    Ok(Some(config))
 }
 
 fn save(role: &str, value: &Value) -> Result<()> {
@@ -284,7 +299,11 @@ pub fn node(action: NodeCommand) -> Result<()> {
             super::transport::admin("network_leave", string(&node, "id"))?;
         }
         NodeCommand::Status => {
-            if let Some(c) = load(NODE)?.or(load(HUB)?) {
+            let Ok(config) = settings() else {
+                println!("Hub: disconnected");
+                return Ok(());
+            };
+            if let Some(c) = config {
                 let reply = status(&c).unwrap_or_else(|_| json!({"state":"disconnected"}));
                 println!(
                     "Hub: {} {}\nMachine: {}",
@@ -493,7 +512,7 @@ fn register(request: &Value) -> Result<Value> {
     Ok(registration)
 }
 
-fn authenticate(request: &Value) -> Result<String> {
+fn authenticate(request: &Value) -> Result<Option<String>> {
     let c = registry()?;
     let name = string(request, "name");
     let entry = if c["name"] == name {
@@ -501,8 +520,7 @@ fn authenticate(request: &Value) -> Result<String> {
     } else {
         &c["members"][name]
     };
-    ensure!(matches_secret(entry, request, "auth"));
-    Ok(string(entry, "id").into())
+    Ok(matches_secret(entry, request, "auth").then(|| string(entry, "id").to_owned()))
 }
 
 fn serve(
@@ -515,7 +533,7 @@ fn serve(
     if request["op"] == "join" {
         return wire::write(socket, &register(&request)?);
     }
-    let Ok(id) = authenticate(&request) else {
+    let Some(id) = authenticate(&request)? else {
         return wire::write(socket, &json!({"state":"revoked"}));
     };
     socket.get_mut().authenticated()?;
@@ -541,7 +559,7 @@ fn serve(
         wire::write(socket, &hello)?;
         loop {
             let packet = wire::read(socket, crate::MAX_LINE * 4)?;
-            if packet["leave"] == true || authenticate(&request).is_err() {
+            if packet["leave"] == true || authenticate(&request)?.as_ref() != Some(&id) {
                 permanent = true;
                 return Ok(());
             }
@@ -574,11 +592,12 @@ pub(super) fn run(mut exchange: impl FnMut(Value) -> Option<Value>) {
         if let Some(c) = &config {
             let _ = session(c, &mut exchange, &mut revoked);
         }
-        let current = settings().ok().flatten();
-        if exchange(json!({"offline":true,"revoked":revoked,
-            "id":current.as_ref().map(|v|&v["id"]),"name":current.as_ref().map(|v|&v["name"])}))
-        .is_none()
-        {
+        let offline = match settings() {
+            Ok(current) => json!({"offline":true,"revoked":revoked,
+            "id":current.as_ref().map(|v|&v["id"]),"name":current.as_ref().map(|v|&v["name"])}),
+            Err(_) => json!({"offline":true,"revoked":revoked,"unreadable":true}),
+        };
+        if exchange(offline).is_none() {
             return;
         }
         thread::sleep(Duration::from_millis(250));

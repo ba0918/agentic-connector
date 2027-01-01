@@ -277,6 +277,29 @@ class Network(MessagingCase):
         self.machine("phone")
         self.assertEqual(phone.call("thread_status",thread=key)["state"],"closed")
 
+    def test_settings_read_failure_preserves_resume(self):
+        self.launch()
+        desk=self.screen("desk")
+        node=self.join("phone")/"node.json"
+        phone=self.screen("phone")
+        dest=self.find(desk,"phone")
+        key=desk.call("send_message",to=dest,subject="s",text="first")["thread"]
+        self.accept(phone)
+        for path in (node,self.machine("desk")/"hub.json"):
+            self.assertEqual(desk.call("thread_status",thread=key)["delivery"],"delivered")
+            saved=path.read_bytes()
+            path.write_bytes(b"{")
+            try:
+                for screen in (phone,desk):
+                    self.assertEqual(screen.read()["state"],"disconnected")
+                    self.assertEqual(screen.call("peers")["items"],[])
+                self.machine("phone")
+                self.assertIn(" disconnected",self.run_cli("network","status"))
+            finally:
+                path.write_bytes(saved)
+            self.assertEqual(dest,self.find(desk,"phone"))
+            self.assertEqual(desk.resume(key,phone)["state"],"open")
+
     def test_offline_leave(self):
         service = self.launch()
         path = self.join("phone")

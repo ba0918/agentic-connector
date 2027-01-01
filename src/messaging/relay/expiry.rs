@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) const VERIFY_TIMEOUT: Duration = Duration::from_secs(5);
+
 impl Hub {
     pub fn expire(&mut self) {
         self.expire_at(Instant::now());
@@ -9,7 +11,7 @@ impl Hub {
             .challenges
             .iter()
             .filter_map(|(k, c)| {
-                (now.duration_since(c.since) >= Duration::from_secs(5)).then_some(k.clone())
+                (now.duration_since(c.since) >= VERIFY_TIMEOUT).then_some(k.clone())
             })
             .collect();
         for key in expired {

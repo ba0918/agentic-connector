@@ -11,7 +11,7 @@ pub(super) struct Endpoint {
     commands: Vec<Value>,
     calls: HashMap<String, (usize, Value)>,
     threads: HashMap<String, Mirror>,
-    challenges: HashSet<String>,
+    challenges: HashMap<(String, usize), Instant>,
     incoming: HashMap<String, Incoming>,
     pub(super) interrupted: HashSet<String>,
 }
@@ -221,7 +221,11 @@ impl Hub {
                 net.incoming.remove(message);
             }
         } else if c.caller
-            || !(method == "verified" && net.challenges.remove(string(args, "challenge"))
+            || !(method == "verified"
+                && net
+                    .challenges
+                    .remove(&(string(args, "challenge").into(), id))
+                    .is_some()
                 || method == "continued" && net.threads.contains_key(key))
         {
             return false;
@@ -291,7 +295,7 @@ impl Hub {
             "verify" => {
                 self.endpoint
                     .challenges
-                    .insert(string(&data, "challenge").into());
+                    .insert((string(&data, "challenge").into(), id), Instant::now());
             }
             "deliver" => {
                 if let Some(incoming) = self.endpoint.incoming.get_mut(string(&data, "message")) {
@@ -372,6 +376,9 @@ impl Hub {
     }
 
     pub(in crate::messaging) fn network(&mut self, mut reply: Value) -> Value {
+        self.endpoint.challenges.retain(|(_, screen), issued| {
+            self.clients.contains_key(screen) && issued.elapsed() < super::expiry::VERIFY_TIMEOUT
+        });
         let reconnect = reply["epoch"].is_string();
         if reconnect || reply["offline"] == true {
             let changed = self.endpoint.registration != string(&reply, "id")

@@ -374,6 +374,30 @@ class Network(MessagingCase):
         self.assertEqual(notice["state"],"closed")
         self.assertIn("error",desk.call("thread_control",thread=key,action="resume"))
 
+    def test_resume_checks_each_open_view(self):
+        desk,phone,dest = self.relay_pair()
+        key = desk.call("send_message",to=dest,subject="s",text="body")["thread"]
+        self.accept(phone)
+        self.machine("phone")
+        other = self.screen("phone")
+        self.assertEqual(other.id, phone.id)
+        self.machine("desk")
+        self.cut()
+        self.assertEqual(desk.read()["state"], "disconnected")
+        for view in (phone,other):
+            self.assertEqual(view.read()["state"], "disconnected")
+        self.link()
+        self.assertEqual(dest, self.find(desk,"phone"))
+        desk.write(method="thread_control",params={"thread":key,"action":"resume"})
+        first, second = phone.read(), other.read()
+        phone.write(method="verified",params={"challenge":first["challenge"],"active":False})
+        self.assertIn("items",phone.call("peers"))
+        other.write(method="verified",params={"challenge":second["challenge"],"active":True})
+        control = other.read()
+        self.assertEqual(control["event"],"resume")
+        other.write(method="continued",params={"thread":key,"control":control["control"],"status":"delivered"})
+        self.assertEqual(desk.read()["state"],"open")
+
     def test_local_turn_and_limit_resume_with_identical_paths(self):
         self.launch()
         a = self.screen("same")

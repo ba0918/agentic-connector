@@ -488,23 +488,70 @@ class Network(MessagingCase):
         self.run_cli("hub","revoke","phone")
         self.join("phone")
 
+    def drop_reply(self, method=None):
+        """Use the isolated Hub's own TLS identity and forward real requests to it."""
+        c = json.loads((self.machine("desk")/"hub.json").read_text())
+        client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        client.load_verify_locations(cadata=c["cert"])
+        server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        identity = self.root / "test-hub.pem"
+        with open(os.open(identity, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as f:
+            f.write(c["key"]+c["cert"])
+        server.load_cert_chain(identity)
+        identity.unlink()
+        self.proxy = socket.socket()
+        self.addCleanup(self.proxy.close)
+        self.proxy.bind(("127.0.0.1",0))
+        self.proxy.listen()
+        self.dropped = threading.Event()
+        self.release = threading.Event()
+        self.addCleanup(self.release.set)
+
+        def frame(sock):
+            def read(size):
+                data = bytearray()
+                while len(data)<size:
+                    chunk = sock.recv(size-len(data))
+                    if not chunk:
+                        raise EOFError
+                    data.extend(chunk)
+                return data
+            header=read(4)
+            return header+read(int.from_bytes(header,"big"))
+
+        def forward():
+            raw,_=self.proxy.accept()
+            with server.wrap_socket(raw,server_side=True) as node:
+                upstream=socket.create_connection(("127.0.0.1",int(self.address.split(":")[1])))
+                with client.wrap_socket(upstream,server_hostname="agentic-connector") as hub:
+                    while True:
+                        request=frame(node)
+                        hub.sendall(request)
+                        reply=frame(hub)
+                        if method is None or any(cmd["request"]["method"]==method
+                                                 for cmd in json.loads(request[4:]).get("commands",[])):
+                            self.dropped.set()
+                            self.release.wait(10)
+                            return
+                        node.sendall(reply)
+        threading.Thread(target=forward,daemon=True).start()
+        return f"127.0.0.1:{self.proxy.getsockname()[1]}"
+
     def test_unread_registration_response_is_not_retried(self):
         self.launch()
         invitation = self.invite("phone")
-        c = json.loads((self.machine("desk")/"hub.json").read_text())
-        client = ssl.create_default_context(cadata=c["cert"])
         invite = json.loads(base64.b64decode(invitation))
-        message = json.dumps(dict(op="join", name="phone",secret=invite["secret"])).encode()
-        with socket.create_connection(("127.0.0.1",int(self.address.split(":")[1]))) as raw:
-            with client.wrap_socket(raw,server_hostname="agentic-connector") as channel:
-                channel.sendall(len(message).to_bytes(4,"big")+message)
-                channel.shutdown(socket.SHUT_WR)
-                while channel.recv(4096):
-                    pass
-        self.machine("phone")
-        result = self.command("network","join",data=invitation+"yes\n",success=False)
+        invite["address"]=self.drop_reply()
+        self.release.set()
+        redirected=base64.b64encode(json.dumps(invite).encode()).decode()
+        path=self.machine("phone")
+        result = self.command("network","join",data=redirected+"\nyes\n",success=False)
+        self.assertTrue(self.dropped.is_set())
         self.assertIn("hub revoke phone",result)
+        self.assertFalse((path/"node.json").exists())
         self.assertNotIn(" connected",self.run_cli("network","status"))
+        self.machine("other")
+        self.command("network","join",data=invitation+"yes\n",success=False)
         self.machine("desk")
         self.run_cli("hub","revoke","phone")
         self.join("phone")

@@ -31,6 +31,31 @@ struct Mirror {
     evidence: Option<&'static str>,
 }
 
+#[test]
+fn offline_close_only_goes_to_original_hub_and_registration() {
+    for (id, epoch, same) in [("a", "one", true), ("a", "two", false), ("b", "one", false)] {
+        let mut hub = Hub::default();
+        hub.network(json!({"epoch":"one","id":"a","name":"desk"}));
+        hub.endpoint.threads.insert(
+            "old".into(),
+            Mirror {
+                local: "p".into(),
+                status: json!({"state":"closed"}),
+                archive: None,
+                lost: None,
+                closed_here: true,
+                evidence: None,
+            },
+        );
+        let packet = hub.network(json!({"epoch":epoch,"id":id,"name":"desk"}));
+        assert_eq!(
+            packet["closed"],
+            if same { json!(["old"]) } else { json!([]) }
+        );
+        let next = hub.network(json!({"peers":[],"events":[]}));
+        assert_eq!(next["closed"], json!([]));
+    }
+}
 impl Mirror {
     fn annotate(&mut self, data: &mut Value) {
         if self.archive.as_ref().is_some_and(Archive::removed) {
@@ -352,6 +377,11 @@ impl Hub {
             if changed || !reconnect {
                 self.interrupt(changed || reply["revoked"] == true);
             }
+            if changed {
+                for t in self.endpoint.threads.values_mut() {
+                    t.closed_here = false;
+                }
+            }
             self.endpoint.registration = string(&reply, "id").into();
             self.endpoint.name = string(&reply, "name").into();
             if !reconnect {
@@ -374,7 +404,7 @@ impl Hub {
         let mut closed = vec![];
         let mut recover = vec![];
         for (key, t) in &mut self.endpoint.threads {
-            if t.closed_here {
+            if reconnect && t.closed_here {
                 closed.push(key);
             } else if reconnect && t.status["state"] != "closed" {
                 recover.push(key);

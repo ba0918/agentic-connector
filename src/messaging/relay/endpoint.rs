@@ -137,6 +137,58 @@ fn departing_early_replier_releases_body_while_another_screen_stays() -> anyhow:
 }
 
 #[test]
+fn lost_thread_notifies_each_remaining_view_once() -> anyhow::Result<()> {
+    use std::io::{BufRead, BufReader};
+    let mut hub = Hub::default();
+    let mut router = Router::default();
+    let epoch = router.open("phone")?.to_owned();
+    let hello = json!({"epoch":epoch,"id":"phone","name":"phone"});
+    hub.network(hello.clone());
+    let mut readers = vec![];
+    let mut peer = String::new();
+    for id in 1..=2 {
+        let (socket, reader) = UnixStream::pair()?;
+        readers.push(reader);
+        hub.add(id, socket);
+        hub.input(id, &json!({"product":"dsh"}));
+        let joined=hub.join(id,&json!({"service":"web","session":"s","cwd":"/work","proof":id.to_string(),"binding":"signed"}));
+        peer = string(&joined, "id").into();
+    }
+    hub.endpoint.threads.insert(
+        "old".into(),
+        Mirror {
+            local: peer,
+            remote: "desk:screen".into(),
+            archive: None,
+            lost: None,
+            closed_here: false,
+            evidence: None,
+            status: json!({"thread":"old","message":"m","delivery":"delivered","state":"open"}),
+        },
+    );
+    hub.network(json!({"offline":true,"id":"phone","name":"phone"}));
+    let recovery = hub.network(hello);
+    let response = router.exchange("phone", "phone", &recovery)?;
+    hub.network(response.clone());
+    hub.network(response);
+    drop(hub);
+    for reader in readers {
+        let mut notices = vec![];
+        for line in BufReader::new(reader).lines() {
+            let item: Value = serde_json::from_str(&line?)?;
+            if item["event"] == "notice" && item["state"] == "closed" {
+                notices.push(item);
+            }
+        }
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0]["reason"], "disconnected");
+        assert_eq!(notices[0]["delivery"], "delivered");
+        assert_eq!(notices[0]["thread"], "old");
+    }
+    Ok(())
+}
+
+#[test]
 fn lost_recovery_after_last_exit_releases_the_sender() -> anyhow::Result<()> {
     let mut hub = Hub::default();
     let (socket, _reader) = UnixStream::pair()?;
@@ -681,11 +733,23 @@ impl Hub {
         true
     }
 
+    fn notify_views(&mut self, local: &str, notice: Value) {
+        for id in self.views(local) {
+            self.send(id, notice.clone(), &Value::Null);
+        }
+    }
+
     fn network_event(&mut self, mut item: Value) {
         if let Some(key) = item["lost"].as_str() {
             self.endpoint.unconfirmed.remove(key);
             if let Some(t) = self.endpoint.threads.get_mut(key) {
-                t.stop("disconnected", true);
+                t.lost = None;
+                if t.status["state"] != "closed" {
+                    t.stop("disconnected", true);
+                    t.closed_here = false;
+                    let (local, notice) = t.notice();
+                    self.notify_views(&local, notice);
+                }
             }
             return;
         }
@@ -717,9 +781,7 @@ impl Hub {
                         notice["message"] = json!(message);
                         notice["delivery"] = json!("delivered");
                     }
-                    for id in self.views(&local) {
-                        self.send(id, notice.clone(), &Value::Null);
-                    }
+                    self.notify_views(&local, notice);
                 }
             }
             return;

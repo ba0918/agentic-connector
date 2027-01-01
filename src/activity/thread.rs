@@ -114,11 +114,21 @@ impl Archive {
         Ok(())
     }
     pub fn update(&mut self, state: &str, delivery: &str) -> Result<()> {
+        self.update_message(state, delivery, None)
+    }
+    pub fn update_message(
+        &mut self,
+        state: &str,
+        delivery: &str,
+        message: Option<&str>,
+    ) -> Result<()> {
         let mut store = Store::writing()?;
         let dir = store.find(&self.id).context("Archive removed")?.dir.clone();
         let mut meta = load(&dir)?;
         meta["state"] = json!(state);
-        if let Some(last) = meta["jobs"].as_array_mut().and_then(|j| j.last_mut()) {
+        if let Some(last) = meta["jobs"].as_array_mut().and_then(|j| j.last_mut())
+            && message.is_none_or(|id| last["message"] == id)
+        {
             if last["status"] == "missing" {
                 last["delivery"] = json!(delivery);
             } else {

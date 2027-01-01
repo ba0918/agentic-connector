@@ -267,6 +267,7 @@ class Network(MessagingCase):
     def link(self):
         source,_ = self.proxy.accept()
         target = socket.create_connection(("127.0.0.1",int(self.address.split(":")[1])))
+        self.hold = threading.Event()
 
         def forward():
             with source, target:
@@ -276,6 +277,8 @@ class Network(MessagingCase):
                             data = s.recv(65536)
                             if not data:
                                 return
+                            if s is source and self.hold.is_set():
+                                continue
                             (target if s is source else source).sendall(data)
                 except OSError:
                     return
@@ -389,3 +392,35 @@ class Network(MessagingCase):
         self.assertFalse(self.accept(b)["recorded"])
         self.assertFalse(b.call("thread_status",thread=key)["recorded"])
         self.assertTrue(a.call("thread_status",thread=key)["recorded"])
+
+    def test_rejected_offer_does_not_relabel_previous_message(self):
+        self.launch()
+        a = self.screen("desk")
+        self.join("phone")
+        b = self.screen("phone")
+        msg = a.call("send_message",to=self.find(a,"phone"),subject="topic",text="delivered-body")
+        self.accept(b)
+        key = msg["thread"]
+        b.call("reply",thread=key,to_message=msg["message"],kind="answer",text="rejected-body")
+        event = a.read()
+        self.assertEqual(event["event"],"offer")
+        a.write(method="reject",params={"message":event["message"]})
+        event = a.read()
+        self.assertEqual(event["delivery"],"undelivered")
+        self.machine("desk")
+        archive = a.call("thread_status",thread=key)["activity_id"]
+        output = self.run_cli("show",archive)
+        self.assertNotIn("rejected-body",output)
+        self.assertIn("[delivered]",output)
+
+    def test_lost_receipt_preserves_local_product_evidence(self):
+        desk,phone,dest = self.relay_pair()
+        msg = desk.call("send_message",to=dest,subject="s",text="body")
+        offer = phone.read()
+        self.assertEqual(phone.call("ready",message=offer["message"])["event"],"deliver")
+        self.hold.set()
+        phone.write(method="delivered",params={"message":msg["message"]})
+        self.assertIn("items",phone.call("peers"))
+        self.cut()
+        self.assertEqual(desk.read()["delivery"],"unknown")
+        self.assertEqual(phone.read()["delivery"],"delivered")

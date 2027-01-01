@@ -12,7 +12,14 @@ pub(super) struct Endpoint {
     calls: HashMap<String, (usize, Value)>,
     threads: HashMap<String, Mirror>,
     challenges: HashSet<String>,
-    incoming: HashMap<String, String>,
+    incoming: HashMap<String, Incoming>,
+}
+
+struct Incoming {
+    thread: String,
+    peer: String,
+    screen: usize,
+    handed: bool,
 }
 
 struct Mirror {
@@ -21,6 +28,7 @@ struct Mirror {
     archive: Option<Archive>,
     lost: Option<Instant>,
     closed_here: bool,
+    evidence: Option<&'static str>,
 }
 
 impl Mirror {
@@ -34,15 +42,28 @@ impl Mirror {
         }
     }
 
-    fn update(&mut self, status: Value) {
+    fn update(&mut self, mut status: Value) {
         if self.closed_here || self.status["state"] == "closed" {
+            return;
+        }
+        if self.status["message"] != status["message"] {
+            self.evidence = None;
+        } else if let Some(delivery) = self.evidence
+            && status["delivery"] == "unknown"
+        {
+            status["delivery"] = json!(delivery);
+        }
+        if self.status == status {
             return;
         }
         if let Some(archive) = &mut self.archive
             && status["delivery"] != "pending"
-            && self.status["message"] == status["message"]
             && archive
-                .update(string(&status, "state"), string(&status, "delivery"))
+                .update_message(
+                    string(&status, "state"),
+                    string(&status, "delivery"),
+                    Some(string(&status, "message")),
+                )
                 .is_err()
         {
             self.archive = None;
@@ -53,7 +74,7 @@ impl Mirror {
     fn stop(&mut self, reason: &str, closed: bool) {
         let mut status = self.status.clone();
         if status["delivery"] == "pending" {
-            status["delivery"] = json!("unknown");
+            status["delivery"] = json!(self.evidence.unwrap_or("unknown"));
         }
         status["state"] = json!(if closed { "closed" } else { "disconnected" });
         status["reason"] = json!(reason);
@@ -91,8 +112,10 @@ impl Endpoint {
                 archive: Archive::create(event, mains).ok(),
                 lost: None,
                 closed_here: false,
+                evidence: None,
             });
         } else if let Some(t) = self.threads.get_mut(key) {
+            t.evidence = None;
             t.status = status;
             if let Some(a) = &mut t.archive
                 && a.append(event).is_err()
@@ -111,6 +134,7 @@ impl Hub {
         let args = &r["params"];
         let key = string(args, "thread");
         let message = string(args, "message");
+        let codex = self.confirms_together(me);
         let tool = TOOLS
             .iter()
             .any(|t| t["name"] == method && crate::tools::valid(args, &t["inputSchema"]));
@@ -153,8 +177,20 @@ impl Hub {
                 method,
                 "prepare" | "ready" | "reject" | "unknown" | "delivered"
             )
-            && net.incoming.contains_key(message)
+            && let Some(incoming) = net.incoming.get(message)
+            && incoming.peer == *me
+            && (incoming.screen == id || (codex && method == "delivered" && incoming.handed))
         {
+            if let Some(t) = net.threads.get_mut(&incoming.thread)
+                && t.status["message"] == message
+            {
+                if method == "delivered" && incoming.handed {
+                    t.evidence = Some("delivered");
+                }
+                if method == "reject" {
+                    t.evidence = Some("undelivered");
+                }
+            }
             if matches!(method, "reject" | "unknown" | "delivered") {
                 net.incoming.remove(message);
             }
@@ -216,9 +252,15 @@ impl Hub {
                 return;
             }
             "offer" => {
-                self.endpoint
-                    .incoming
-                    .insert(string(&data, "message").into(), key.clone());
+                self.endpoint.incoming.insert(
+                    string(&data, "message").into(),
+                    Incoming {
+                        thread: key.clone(),
+                        peer: peer.into(),
+                        screen: id,
+                        handed: false,
+                    },
+                );
             }
             "verify" => {
                 self.endpoint
@@ -226,6 +268,9 @@ impl Hub {
                     .insert(string(&data, "challenge").into());
             }
             "deliver" => {
+                if let Some(incoming) = self.endpoint.incoming.get_mut(string(&data, "message")) {
+                    incoming.handed = true;
+                }
                 let Some(p) = self.peers.get(peer) else {
                     return;
                 };
@@ -244,6 +289,12 @@ impl Hub {
                 return;
             }
             if data.get("recorded").is_some() {
+                if data["delivery"] == "unknown"
+                    && data["message"] == t.status["message"]
+                    && let Some(known) = t.evidence
+                {
+                    data["delivery"] = json!(known);
+                }
                 t.annotate(&mut data);
             }
         }
@@ -254,7 +305,13 @@ impl Hub {
         self.endpoint.online = false;
         self.endpoint.commands.clear();
         self.endpoint.peers.clear();
-        self.endpoint.incoming.clear();
+        for (_, incoming) in self.endpoint.incoming.drain() {
+            if !incoming.handed
+                && let Some(t) = self.endpoint.threads.get_mut(&incoming.thread)
+            {
+                t.evidence = Some("undelivered");
+            }
+        }
         self.endpoint.challenges.clear();
         for (_, (id, r)) in std::mem::take(&mut self.endpoint.calls) {
             self.send(id, error("disconnected"), &r);

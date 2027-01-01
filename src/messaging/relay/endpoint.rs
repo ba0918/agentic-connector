@@ -49,6 +49,13 @@ struct Submission {
     recipient: Value,
 }
 
+impl Submission {
+    fn closed_status(&self, reason: &str) -> Value {
+        json!({"thread":self.event["thread"],"message":self.event["message"],"state":"closed",
+            "reason":reason,"delivery":"unknown","next":null,"recorded":false,"activity_id":null})
+    }
+}
+
 struct Incoming {
     thread: String,
     peer: String,
@@ -397,10 +404,7 @@ impl Endpoint {
         } else if method != "thread_status" || !self.pending_closes.contains(key) {
             return Some(error("unavailable"));
         }
-        Some(
-            json!({"thread":key,"message":proposal.event["message"],"state":"closed",
-            "reason":"closed_by_user","delivery":"unknown","next":null,"recorded":false,"activity_id":null}),
-        )
+        Some(proposal.closed_status("closed_by_user"))
     }
 
     pub(super) fn retire(&mut self, local: &str) {
@@ -744,7 +748,7 @@ impl Hub {
 
     fn network_event(&mut self, mut item: Value) {
         if let Some(key) = item["lost"].as_str() {
-            self.endpoint.unconfirmed.remove(key);
+            let group = self.endpoint.unconfirmed.remove(key);
             if let Some(t) = self.endpoint.threads.get_mut(key) {
                 t.lost = None;
                 if t.status["state"] != "closed" {
@@ -753,6 +757,16 @@ impl Hub {
                     let (local, notice) = t.notice();
                     self.notify_views(&local, &notice);
                 }
+            } else if let Some(proposal) =
+                group.and_then(|items| items.into_iter().find(|s| s.event["kind"] == "proposal"))
+            {
+                let reason = if self.endpoint.pending_closes.contains(key) {
+                    "closed_by_user"
+                } else {
+                    "unconfirmed"
+                };
+                let notice = super::lifecycle::notice(proposal.closed_status(reason));
+                self.notify_views(&proposal.local, &notice);
             }
             return;
         }

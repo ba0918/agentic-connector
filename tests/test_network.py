@@ -795,7 +795,7 @@ class Network(MessagingCase):
         self.run_cli("hub","revoke","phone")
         self.join("phone")
 
-    def drop_reply(self, method=None, *, pause_recovery=False, pause_close=False, forward_reply=False, fragment=False):
+    def drop_reply(self, method=None, *, pause_recovery=False, pause_close=False, forward_reply=False, fragment=False, drop_request=False):
         """Use the isolated Hub's own TLS identity and forward real requests to it."""
         c = json.loads((self.machine("desk")/"hub.json").read_text())
         client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -848,6 +848,8 @@ class Network(MessagingCase):
                         # the events from the previous response.
                         if sent_departure:
                             self.departure_processed.set()
+                        if drop_request and any(cmd["request"]["method"]==method for cmd in json.loads(request[4:]).get("commands",[])):
+                            return
                         hub.sendall(request)
                         reply=frame(hub)
                         if pause_recovery:
@@ -903,12 +905,12 @@ class Network(MessagingCase):
         self.run_cli("hub","revoke","phone")
         self.join("phone")
 
-    def reply_loss_pair(self, method, *, forward_reply=False, fragment=False):
+    def reply_loss_pair(self, method, *, forward_reply=False, fragment=False, drop_request=False):
         self.launch()
         desk=self.screen("desk")
         path=self.join("phone")/"node.json"
         node=json.loads(path.read_text())
-        node["address"]=self.drop_reply(method,forward_reply=forward_reply,fragment=fragment)
+        node["address"]=self.drop_reply(method,forward_reply=forward_reply,fragment=fragment,drop_request=drop_request)
         path.write_text(json.dumps(node))
         self.machine("phone")
         phone=self.screen("phone")
@@ -1135,6 +1137,30 @@ class Network(MessagingCase):
 
     def test_proposal_without_hub_ack_keeps_identity_and_archive(self):
         self.lost_acceptance("send_message")
+
+    def test_lost_initial_proposal_notifies_all_views_without_archive(self):
+        desk,phone,dest=self.reply_loss_pair("send_message",drop_request=True)
+        self.machine("phone")
+        other=self.screen("phone")
+        self.assertEqual(phone.id,other.id)
+        result=phone.call("send_message",to=self.find(phone,"desk"),subject="s",text="never reached Hub")
+        self.assertEqual(result["delivery"],"unknown")
+        self.machine("desk")
+        self.link()
+        self.assertEqual(dest,self.find(desk,"phone"))
+        for screen in (phone,other):
+            screen.write(method="peers",params={})
+            notice=screen.read()
+            self.assertEqual(notice.get("event"),"notice")
+            for field in ("thread","message"):
+                self.assertEqual(notice[field],result[field])
+            self.assertEqual(notice["state"],"closed")
+            self.assertEqual(notice["delivery"],"unknown")
+            self.assertFalse(notice["recorded"])
+            self.assertIsNone(notice["activity_id"])
+            self.assertIn("items",screen.read())
+        self.machine("phone")
+        self.assertEqual(self.connect()("activities",cwd=str(self.work))["items"],[])
 
     def test_lost_acceptance_after_recipient_already_replied(self):
         desk,phone,dest=self.reply_loss_pair("send_message")

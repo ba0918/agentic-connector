@@ -633,6 +633,34 @@ class Network(MessagingCase):
         activity=self.connect()("activity",cwd=str(self.work),id=state["activity_id"])
         self.assertEqual(activity["items"][0]["status"],"delivered")
 
+    def test_lost_refusal_preserves_the_original_turn_and_archive(self):
+        desk,phone,_=self.reply_loss_pair("reply")
+        msg=phone.call("send_message",to=self.find(phone,"desk"),subject="s",text="first")
+        self.accept(desk)
+        key=msg["thread"]
+        archive=phone.call("thread_status",thread=key)["activity_id"]
+        phone.write(method="reply",params={"thread":key,"kind":"answer",
+                                          "to_message":msg["message"],"text":"out of turn"})
+        self.assertTrue(self.dropped.wait(5))
+        self.release.set()
+        self.assertEqual(desk.read()["state"],"disconnected")
+        phone.read()
+        self.machine("phone")
+        activity=self.connect()
+        def check_archive():
+            items=activity("activity",cwd=str(self.work),id=archive)["items"]
+            self.assertEqual([(i["text"],i["status"]) for i in items],[("first","delivered")])
+        check_archive()
+        self.assertEqual(phone.read()["state"],"disconnected")
+        self.machine("desk")
+        self.link()
+        self.find(phone,"desk")
+        state=phone.call("thread_status",thread=key)
+        self.assertEqual(state["message"],msg["message"])
+        self.assertEqual(state["state"],"disconnected")
+        check_archive()
+        self.assertEqual(phone.resume(key,desk)["state"],"open")
+
     def lost_acceptance(self, method):
         desk,phone,dest=self.reply_loss_pair(method)
         if method=="reply":
@@ -653,15 +681,22 @@ class Network(MessagingCase):
         for field in ("thread","message"):
             self.assertEqual(result[field],data[field])
         self.assertEqual(desk.read()["delivery"],"unknown")
+        self.assertFalse(result["recorded"])
+        if method=="reply":
+            self.assertEqual(phone.read()["state"],"disconnected")
+        self.link()
+        self.assertEqual(dest,self.find(desk,"phone"))
+        self.find(phone,"desk")
+        status=phone.call("thread_status",thread=data["thread"])
+        self.assertEqual(status["message"],data["message"])
+        self.assertEqual(status["delivery"],"unknown")
         self.machine("phone")
-        items=self.connect()("activity",cwd=str(self.work),id=result["activity_id"])["items"]
+        items=self.connect()("activity",cwd=str(self.work),id=status["activity_id"])["items"]
         self.assertEqual(items[-1]["status"],"unknown")
         self.assertEqual(items[-1]["text"],"lost-response")
         if method=="reply":
             self.assertEqual(items[0]["status"],"delivered")
         self.machine("desk")
-        self.link()
-        self.assertEqual(dest,self.find(desk,"phone"))
         self.assertEqual(desk.call("thread_status",thread=data["thread"])["state"],"closed")
 
     def test_proposal_without_hub_ack_keeps_identity_and_archive(self):

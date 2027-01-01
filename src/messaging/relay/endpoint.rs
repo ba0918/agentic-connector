@@ -12,6 +12,7 @@ pub(super) struct Endpoint {
     commands: Vec<Value>,
     calls: HashMap<String, (usize, Value)>,
     submissions: HashMap<String, Submission>,
+    unconfirmed: HashMap<String, Vec<Submission>>,
     threads: HashMap<String, Mirror>,
     challenges: HashMap<(String, usize), Instant>,
     incoming: HashMap<String, Incoming>,
@@ -134,6 +135,8 @@ impl Mirror {
 
 impl Endpoint {
     pub(super) fn retire(&mut self, local: &str) {
+        self.unconfirmed
+            .retain(|_, group| !group.iter().any(|s| s.local == local));
         self.incoming.retain(|_, input| input.peer != local);
         self.threads.retain(|key, t| {
             if t.local != local || t.status["state"] != "closed" {
@@ -147,6 +150,7 @@ impl Endpoint {
     }
 
     pub(super) fn finish(&mut self) {
+        self.unconfirmed.clear();
         for (key, mut t) in self.threads.drain() {
             if t.status["state"] != "closed" {
                 t.stop("disconnected", true);
@@ -244,26 +248,28 @@ impl Endpoint {
         );
     }
 
-    fn record_submission(&mut self, tag: &str) -> Option<&mut Mirror> {
-        let submission = self.submissions.remove(tag)?;
+    fn record_submission(&mut self, submission: Submission) {
         let event = &submission.event;
         self.record(
             event,
             &submission.local,
             [&event["sender"], &submission.recipient],
         );
-        self.threads.get_mut(string(event, "thread"))
     }
 
     fn lost_call(&mut self, tag: &str) -> Value {
-        let Some(thread) = self.record_submission(tag) else {
+        let Some(submission) = self.submissions.remove(tag) else {
             return error("disconnected");
         };
-        thread.stop("unconfirmed", true);
-        thread.closed_here = false;
-        thread.lost = Some(Instant::now());
-        let mut result = thread.status.clone();
-        thread.annotate(&mut result);
+        // A missing response is also possible for an out-of-turn request.
+        // Keep the candidate only in memory until the Hub identifies it.
+        let event = &submission.event;
+        let result = json!({"thread":event["thread"],"message":event["message"],
+            "delivery":"unknown","reason":"unconfirmed","recorded":false});
+        self.unconfirmed
+            .entry(string(event, "thread").into())
+            .or_default()
+            .push(submission);
         result
     }
 }
@@ -366,6 +372,7 @@ impl Hub {
 
     fn network_event(&mut self, mut item: Value) {
         if let Some(key) = item["lost"].as_str() {
+            self.endpoint.unconfirmed.remove(key);
             if let Some(t) = self.endpoint.threads.get_mut(key) {
                 t.stop("disconnected", true);
             }
@@ -378,6 +385,13 @@ impl Hub {
                 self.endpoint.incoming.remove(string(&status, "message"));
             }
             let key = string(&status, "thread").to_owned();
+            if let Some(group) = self.endpoint.unconfirmed.remove(&key)
+                && let Some(accepted) = group
+                    .into_iter()
+                    .find(|s| s.event["message"] == status["message"])
+            {
+                self.endpoint.record_submission(accepted);
+            }
             if let Some(t) = self.endpoint.threads.get_mut(&key) {
                 t.update(status);
                 t.lost = None;
@@ -396,10 +410,10 @@ impl Hub {
             .map_or("", |(_, local)| local);
         if let Some((caller, request)) = self.endpoint.calls.remove(string(&data, "tag")) {
             let tag = string(&data, "tag");
-            if data["status"] == "accepted" {
-                self.endpoint.record_submission(tag);
-            } else {
-                self.endpoint.submissions.remove(tag);
+            if let Some(submission) = self.endpoint.submissions.remove(tag)
+                && data["status"] == "accepted"
+            {
+                self.endpoint.record_submission(submission);
             }
             screen = Some(caller);
             data["tag"] = request["tag"].clone();
@@ -482,6 +496,9 @@ impl Hub {
             let result = self.endpoint.lost_call(&tag);
             self.send(id, result, &r);
         }
+        self.endpoint.unconfirmed.retain(|_, group| {
+            !permanent && group.iter().all(|s| self.peers.contains_key(&s.local))
+        });
         let mut notices = vec![];
         for t in self.endpoint.threads.values_mut() {
             if t.status["state"] == "closed" {
@@ -568,10 +585,13 @@ impl Hub {
             self.endpoint.sent_closes = self.endpoint.retired_closes.iter().cloned().collect();
         }
         if reconnect {
+            recover.extend(self.endpoint.unconfirmed.keys());
             for (key, t) in &self.endpoint.threads {
                 if t.closed_here {
                     self.endpoint.sent_closes.push(key.clone());
-                } else if t.status["state"] != "closed" || t.lost.is_some() {
+                } else if !self.endpoint.unconfirmed.contains_key(key)
+                    && (t.status["state"] != "closed" || t.lost.is_some())
+                {
                     recover.push(key);
                 }
             }

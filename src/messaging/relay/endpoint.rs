@@ -12,6 +12,7 @@ pub(super) struct Endpoint {
     commands: Vec<Value>,
     calls: HashMap<String, Call>,
     retiring: Vec<String>,
+    draining: Option<Drain>,
     submissions: HashMap<String, Submission>,
     unconfirmed: HashMap<String, Vec<Submission>>,
     threads: HashMap<String, Mirror>,
@@ -20,6 +21,11 @@ pub(super) struct Endpoint {
     pub(super) interrupted: HashSet<String>,
     pending_closes: HashSet<String>,
     sent_closes: Vec<String>,
+}
+
+enum Drain {
+    AwaitingSnapshot,
+    AwaitingResponse,
 }
 
 struct Call {
@@ -280,6 +286,21 @@ impl Endpoint {
     }
 
     pub(super) fn finish(&mut self) {
+        if self.online
+            && (!self.submissions.is_empty()
+                || self
+                    .threads
+                    .values()
+                    .any(|t| t.status["delivery"] == "pending"))
+        {
+            // The current response carries acceptance. The response to the
+            // removal snapshot carries delivery and closes the old threads.
+            self.draining = Some(Drain::AwaitingSnapshot);
+            return;
+        }
+        if self.draining.is_some() {
+            return;
+        }
         self.submissions.clear();
         self.unconfirmed.clear();
         for (key, mut t) in self.threads.drain() {
@@ -300,6 +321,26 @@ impl Endpoint {
                 t.lost = None;
             }
         }
+    }
+
+    fn finish_departed(&mut self, peers: &HashMap<String, Peer>) {
+        if !matches!(self.draining, Some(Drain::AwaitingResponse)) {
+            return;
+        }
+        self.draining = None;
+        self.incoming
+            .retain(|_, input| peers.contains_key(&input.peer));
+        self.unconfirmed
+            .retain(|_, group| group.iter().all(|s| peers.contains_key(&s.local)));
+        self.threads.retain(|_, t| {
+            if peers.contains_key(&t.local) {
+                return true;
+            }
+            if t.status["state"] != "closed" {
+                t.stop("disconnected", true);
+            }
+            false
+        });
     }
 
     fn translate(&self, data: &mut Value) {
@@ -406,6 +447,9 @@ impl Endpoint {
 }
 
 impl Hub {
+    pub(super) fn draining(&self) -> bool {
+        self.endpoint.draining.is_some()
+    }
     pub(super) fn detach_calls(&mut self, id: usize) {
         let net = &mut self.endpoint;
         let mut failed = vec![];
@@ -665,6 +709,7 @@ impl Hub {
     }
 
     fn interrupt(&mut self, permanent: bool) {
+        self.endpoint.draining = None;
         self.endpoint.online = false;
         self.endpoint.link.clear();
         self.endpoint.interrupted.clear();
@@ -784,6 +829,7 @@ impl Hub {
                     self.send(caller, error("disconnected"), &request);
                 }
             }
+            self.endpoint.finish_departed(&self.peers);
         }
         let mut recover = vec![];
         if reconnect {
@@ -806,6 +852,9 @@ impl Hub {
             return json!({"recover":recover,"closed":self.endpoint.sent_closes});
         }
         self.endpoint.online = true;
+        if self.endpoint.draining.is_some() {
+            self.endpoint.draining = Some(Drain::AwaitingResponse);
+        }
         self.endpoint.retiring = self
             .endpoint
             .calls

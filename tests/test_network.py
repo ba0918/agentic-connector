@@ -652,6 +652,38 @@ class Network(MessagingCase):
     def test_caller_identifies_lost_response_after_screen_departure(self):
         self.surviving_caller(False)
 
+    def last_client_during_acceptance(self,method):
+        desk,phone,dest=self.reply_loss_pair(method,forward_reply=True)
+        expected=[]
+        if method=="reply":
+            msg=desk.call("send_message",to=dest,subject="s",text="first")
+            self.accept(phone)
+            expected.append(("first","delivered"))
+            phone.write(method="reply",params={"thread":msg["thread"],"kind":"answer",
+                                               "to_message":msg["message"],"text":"last"})
+        else:
+            phone.write(method="send_message",params={"to":self.find(phone,"desk"),
+                                                      "subject":"s","text":"last"})
+        self.assertTrue(self.dropped.wait(5))
+        data=self.accept(desk)
+        expected.append((data["text"],"delivered"))
+        phone.proc.stdin.close()
+        self.wait_for_exit(phone.proc)
+        self.release.set()
+        self.assertEqual(desk.read()["state"],"closed")
+        self.machine("phone")
+        rpc=self.connect()
+        archives=rpc("activities",cwd=str(self.work))["items"]
+        self.assertEqual(len(archives),1)
+        items=rpc("activity",cwd=str(self.work),id=archives[0]["id"])["items"]
+        self.assertEqual([(i["text"],i["status"]) for i in items],expected)
+
+    def test_last_client_exits_during_proposal_acceptance(self):
+        self.last_client_during_acceptance("send_message")
+
+    def test_last_client_exits_during_reply_acceptance(self):
+        self.last_client_during_acceptance("reply")
+
     def test_resume_when_only_the_receipt_response_was_lost(self):
         desk,phone,dest=self.reply_loss_pair("delivered")
         msg=desk.call("send_message",to=dest,subject="s",text="body")

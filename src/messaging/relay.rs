@@ -227,7 +227,7 @@ impl Hub {
                 && self.clients.get(&id).is_some_and(|c| c.peer == peer))
     }
     pub fn empty(&self) -> bool {
-        self.clients.is_empty()
+        self.clients.is_empty() && !self.draining()
     }
     fn send(&mut self, id: usize, mut data: Value, request: &Value) {
         if let Some(tag) = request.get("tag") {

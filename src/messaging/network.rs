@@ -29,7 +29,7 @@ use std::{
     io::{self, IsTerminal, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     os::unix::fs::MetadataExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -115,6 +115,31 @@ fn save(role: &str, value: &Value) -> Result<()> {
 const HUB: &str = "hub.json";
 const NODE: &str = "node.json";
 
+fn install_node(
+    dir: &Path,
+    node: &Value,
+    write: impl FnOnce(&Path, &str) -> io::Result<()>,
+) -> io::Result<()> {
+    // A failed directory sync can leave the new file visible. The relay only
+    // opens NODE, so publish that name after all fallible persistence steps.
+    let pending = dir.join("node.pending");
+    write(&pending, &node.to_string())?;
+    fs::rename(pending, dir.join(NODE))
+}
+
+#[test]
+fn failed_directory_sync_never_activates_a_registration_even_without_cleanup() -> Result<()> {
+    let dir = tempfile::tempdir_in(".")?;
+    let result = install_node(dir.path(), &json!({"name":"phone"}), |path, data| {
+        // EIO after placement (e.g. delayed writeback on a failing disk).
+        storage::replace_private(path, data)?;
+        Err(io::Error::from_raw_os_error(nix::libc::EIO))
+    });
+    assert!(result.is_err());
+    assert!(!dir.path().join(NODE).exists());
+    Ok(())
+}
+
 fn registry() -> Result<Value> {
     load(HUB)?.context("Hub not configured")
 }
@@ -187,12 +212,7 @@ fn join() -> Result<()> {
         ensure!(registration["auth"].is_string() && registration["id"].is_string());
         let node = json!({"address":address.to_string(),"pin":invite["pin"],"name":name,
             "auth":registration["auth"],"id":registration["id"]});
-        if let Err(err) = save(NODE, &node) {
-            if load(NODE)?.as_ref() == Some(&node) {
-                let _ = fs::remove_file(path()?.join(NODE));
-            }
-            return Err(err);
-        }
+        install_node(&path()?, &node, storage::replace_private)?;
         Ok(())
     };
     register().map_err(|_| {

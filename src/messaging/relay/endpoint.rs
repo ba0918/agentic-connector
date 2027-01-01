@@ -71,6 +71,26 @@ fn offline_close_only_goes_to_original_hub_and_registration() {
     }
 }
 impl Mirror {
+    fn notice(&mut self) -> (String, Value) {
+        let mut notice = super::lifecycle::notice(self.status.clone());
+        self.annotate(&mut notice);
+        (self.local.clone(), notice)
+    }
+
+    fn synchronize(&mut self, status: Value) -> bool {
+        let previous = self.lost.map(|_| {
+            (
+                self.status["delivery"].clone(),
+                self.status["state"].clone(),
+            )
+        });
+        self.update(status);
+        self.lost = None;
+        previous.is_some_and(|(delivery, state)| {
+            delivery != self.status["delivery"] || state != self.status["state"]
+        })
+    }
+
     fn annotate(&mut self, data: &mut Value) {
         if self.archive.as_ref().is_some_and(Archive::removed) {
             self.archive = None;
@@ -386,18 +406,24 @@ impl Hub {
                 self.endpoint.incoming.remove(string(&status, "message"));
             }
             let key = string(&status, "thread").to_owned();
+            let mut confirmed = false;
             if let Some(group) = self.endpoint.unconfirmed.remove(&key)
                 && let Some(accepted) = group
                     .into_iter()
                     .find(|s| s.event["message"] == status["message"])
             {
                 self.endpoint.record_submission(accepted);
+                confirmed = true;
             }
             if let Some(t) = self.endpoint.threads.get_mut(&key) {
-                t.update(status);
-                t.lost = None;
+                let corrected = t.synchronize(status);
                 if t.status["state"] == "closed" && !self.peers.contains_key(&t.local) {
                     self.endpoint.threads.remove(&key);
+                } else if !t.closed_here && (confirmed || corrected) {
+                    let (local, notice) = t.notice();
+                    for id in self.views(&local) {
+                        self.send(id, notice.clone(), &Value::Null);
+                    }
                 }
             }
             return;
@@ -519,10 +545,7 @@ impl Hub {
                 if pending && !permanent && t.status["delivery"] == "unknown" {
                     t.closed_here = false;
                 }
-                let mut notice = t.status.clone();
-                notice["event"] = json!("notice");
-                t.annotate(&mut notice);
-                notices.push((t.local.clone(), notice));
+                notices.push(t.notice());
             }
         }
         self.endpoint.threads.retain(|key, t| {

@@ -1,5 +1,13 @@
 use super::*;
 
+pub(super) fn notice(mut data: Value) -> Value {
+    data["event"] = json!("notice");
+    if matches!(string(&data, "state"), "paused" | "disconnected") {
+        data["instruction"] = json!("Wait for your user's thread_control resume before replying.");
+    }
+    data
+}
+
 impl Hub {
     pub(super) fn store_thread(&mut self, t: Thread) {
         if self.routes.is_some() {
@@ -20,12 +28,7 @@ impl Hub {
         }
     }
     pub(super) fn notify(&mut self, t: &Thread) {
-        let mut data = t.status();
-        data["event"] = json!("notice");
-        if matches!(t.turn.label(), "paused" | "disconnected") {
-            data["instruction"] =
-                json!("Wait for your user's thread_control resume before replying.");
-        }
+        let mut data = notice(t.status());
         if matches!(t.record.reason, "resume_unknown" | "resume_undelivered") {
             data["resume_delivery"] = json!(if t.record.reason == "resume_unknown" {
                 "unknown"

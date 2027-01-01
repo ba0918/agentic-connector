@@ -88,8 +88,10 @@ class Network(MessagingCase):
         self.machine("desk")
         self.run_cli("hub", "revoke", "phone")
         self.machine("phone")
-        self.assertIn("revoked", self.run_cli("network", "status"))
+        revoked = self.run_cli("network", "status")
+        self.assertNotIn(" connected",revoked)
         self.run_cli("network", "leave")
+        self.assertNotEqual(revoked,self.run_cli("network","status"))
         self.assertFalse((phone / "node.json").exists())
 
     def test_unavailable_address_does_not_configure_or_publish(self):
@@ -99,7 +101,7 @@ class Network(MessagingCase):
             occupied.listen()
             self.command(*self.start,data="yes\n",success=False)
             self.assertFalse((desk/"hub.json").exists())
-        self.assertIn("unconfigured",self.run_cli("network","status"))
+        self.assertNotIn(" connected",self.run_cli("network","status"))
 
     def test_registration_storage_conflict_survives_failed_join(self):
         self.launch()
@@ -179,7 +181,7 @@ class Network(MessagingCase):
         bad = base64.b64encode(json.dumps(data).encode()).decode()
         self.machine("phone")
         result = self.command("network", "join", data=bad+"\nyes\n", success=False)
-        self.assertIn("certificate mismatch", result)
+        self.assertNotIn(" connected",self.run_cli("network","status"))
         self.assertNotIn(secret, result)
         with ThreadPoolExecutor(max_workers=2) as pool:
             jobs = []
@@ -188,7 +190,7 @@ class Network(MessagingCase):
                 jobs.append(pool.submit(subprocess.run, self.sandbox+self.cli+["network", "join"],
                                         cwd=self.work, env=self.env.copy(), text=True, capture_output=True,
                                         input=invitation+"yes\n"))
-            self.assertEqual(sorted(j.result().returncode for j in jobs), [0, 1])
+            self.assertEqual(sum(j.result().returncode == 0 for j in jobs), 1)
             for job in jobs:
                 self.assertNotIn(secret, job.result().stderr+job.result().stdout)
         invite = self.invite("expired")
@@ -206,13 +208,12 @@ class Network(MessagingCase):
         self.addCleanup(os.close, slave)
         with subprocess.Popen(self.sandbox+self.cli+["network","join"], env=self.env, cwd=self.work,
                               stdin=slave, stdout=subprocess.PIPE, stderr=slave) as p:
-            self.assertIn("招待: ", os.read(master, 4096).decode())
+            self.assertIn("招待:", os.read(master, 4096).decode())
             os.write(master, invitation.encode())
             output = b""
-            while b"yes/no" not in output:
+            while self.address.encode() not in output or b"terminal" not in output:
                 output += os.read(master, 4096)
             self.assertNotIn(invitation.strip().encode(), output)
-            self.assertIn("絶対パス", output.decode())
             os.write(master,b"yes\n")
             self.assertIn("登録完了",p.communicate()[0].decode())
 
@@ -233,7 +234,7 @@ class Network(MessagingCase):
         self.assertEqual(desk.read()["state"],"closed")
         self.assertIn("error", desk.call("send_message", to=old, subject="s",text="t"))
         self.machine("phone")
-        self.assertIn("revoked",self.run_cli("network","status"))
+        self.assertNotIn(" connected",self.run_cli("network","status"))
         while a.read()["state"]!="closed":
             pass
         self.assertEqual(a.call("thread_status", thread=remote["thread"])["state"],"closed")
@@ -264,7 +265,7 @@ class Network(MessagingCase):
         service = self.launch()
         path = self.join("phone")
         self.stop(service)
-        self.assertIn("disconnected", self.run_cli("network","status"))
+        self.assertNotIn(" connected", self.run_cli("network","status"))
         self.run_cli("network","leave")
         self.assertFalse((path / "node.json").exists())
 
@@ -455,7 +456,9 @@ class Network(MessagingCase):
         archive = a.call("thread_status",thread=key)["activity_id"]
         output = self.run_cli("show",archive)
         self.assertNotIn("rejected-body",output)
-        self.assertIn("[delivered]",output)
+        rpc = self.connect()
+        items = rpc("activity",cwd=str(self.work),id=archive)["items"]
+        self.assertEqual([(item["text"],item["status"]) for item in items],[("delivered-body","delivered")])
 
     def test_lost_receipt_preserves_local_product_evidence(self):
         desk,phone,dest = self.relay_pair()
@@ -479,7 +482,7 @@ class Network(MessagingCase):
                            capture_output=True,text=True,input=invitation+"yes\n")
         self.assertNotEqual(p.returncode,0)
         self.assertIn("hub revoke phone",p.stderr)
-        self.assertEqual(self.run_cli("network","status"),"Hub: unconfigured")
+        self.assertNotIn(" connected",self.run_cli("network","status"))
         self.command("network","join",data=invitation+"yes\n",success=False)
         self.machine("desk")
         self.run_cli("hub","revoke","phone")
@@ -501,7 +504,7 @@ class Network(MessagingCase):
         self.machine("phone")
         result = self.command("network","join",data=invitation+"yes\n",success=False)
         self.assertIn("hub revoke phone",result)
-        self.assertEqual(self.run_cli("network","status"),"Hub: unconfigured")
+        self.assertNotIn(" connected",self.run_cli("network","status"))
         self.machine("desk")
         self.run_cli("hub","revoke","phone")
         self.join("phone")

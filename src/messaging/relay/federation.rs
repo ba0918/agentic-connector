@@ -376,7 +376,8 @@ mod tests {
             assert!(router.open("b").is_err());
             router.exchange("b", "second", &snapshot(&b, "screen"))?;
             let mut s = snapshot(&a, "first");
-            s["commands"] = json!([{"peer":a,"screen":1,"request":{"method":"send_message","params":{"to":format!("b:{b}"),"subject":"x","text":"example"}}}]);
+            let to = router.exchange("a", "first", &s)?["peers"][0]["id"].clone();
+            s["commands"] = json!([{"peer":a,"screen":1,"request":{"method":"send_message","params":{"to":to,"subject":"x","text":"example"}}}]);
             router.exchange("a", "first", &s)?;
             let t = router.hub.threads.values().next().unwrap();
             let key = t.record.id.clone();
@@ -386,7 +387,7 @@ mod tests {
                 {"peer":b,"screen":1,"request":{"method":"delivered","params":{"message":message}}}]);
             router.exchange("b", "second", &r)?;
             router.disconnect("b", false);
-            let View::Disconnected(since) = router.hub.peers[&format!("b:{b}")].views["screen"]
+            let View::Disconnected(since) = router.hub.peers[to.as_str().unwrap()].views["screen"]
             else {
                 panic!("screen still connected")
             };
@@ -415,7 +416,8 @@ mod tests {
         router.exchange("first", "desk", &packet)?;
         let peers = router.exchange("second", "phone", &snapshot(&local, "view"))?;
         assert_eq!(peers["peers"][0]["machine"], "desk");
-        assert_eq!(peers["peers"][0]["id"], format!("first:{local}"));
+        let reverse = router.exchange("first", "desk", &packet)?;
+        assert_ne!(peers["peers"][0]["id"], reverse["peers"][0]["id"]);
         for method in [
             "disable",
             "delegate",

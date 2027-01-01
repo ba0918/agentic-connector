@@ -7,12 +7,38 @@ use clap::Subcommand;
 
 #[test]
 fn incomplete_handshakes_have_a_shared_limit_and_release_capacity() {
-    let slots = Arc::new(tokio::sync::Semaphore::new(2));
-    let first = admit(&slots).unwrap();
-    let _second = admit(&slots).unwrap();
-    assert!(admit(&slots).is_none());
+    let slots = Arc::new(Admission::default());
+    let ip = |n| IpAddr::from([127, 0, 0, n]);
+    let first = slots.admit(ip(1)).unwrap();
+    let mut held = Vec::new();
+    for n in 1..=8 {
+        for _ in usize::from(n == 1)..4 {
+            held.push(slots.admit(ip(n)).unwrap());
+        }
+        assert!(slots.admit(ip(n)).is_none());
+    }
+    assert!(slots.admit(ip(9)).is_none());
     drop(first);
-    assert!(admit(&slots).is_some());
+    assert!(slots.admit(ip(1)).is_some());
+}
+
+#[test]
+fn partial_auth_reads_cannot_extend_accept_deadline() -> Result<()> {
+    use std::io::Read;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let mut client = TcpStream::connect(listener.local_addr()?)?;
+    let mut server = wire::Accepted::new(
+        listener.accept()?.0,
+        Instant::now() + Duration::from_millis(100),
+    );
+    client.write_all(b"ab")?;
+    server.read_exact(&mut [0])?;
+    thread::sleep(Duration::from_millis(110));
+    assert_eq!(
+        server.read(&mut [0]).unwrap_err().kind(),
+        io::ErrorKind::TimedOut
+    );
+    Ok(())
 }
 
 #[test]
@@ -27,12 +53,12 @@ fn temporary_accept_failures_do_not_stop_the_listener() {
 use std::{
     fs::{self, File},
     io::{self, IsTerminal, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
+    net::{IpAddr, SocketAddr, TcpListener, TcpStream},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Subcommand)]
@@ -304,8 +330,37 @@ fn unused(entry: &Value, time: u64) -> bool {
     entry.is_null() || entry["expires"].as_u64().is_some_and(|end| time >= end)
 }
 
-fn admit(slots: &Arc<tokio::sync::Semaphore>) -> Option<tokio::sync::OwnedSemaphorePermit> {
-    slots.clone().try_acquire_owned().ok()
+#[derive(Default)]
+struct Admission(Mutex<std::collections::HashMap<IpAddr, usize>>);
+struct Permit {
+    slots: Arc<Admission>,
+    ip: IpAddr,
+}
+impl Admission {
+    fn admit(self: &Arc<Self>, ip: IpAddr) -> Option<Permit> {
+        let mut counts = self.0.lock().ok()?;
+        if counts.values().sum::<usize>() >= 32 || counts.get(&ip).copied().unwrap_or_default() >= 4
+        {
+            return None;
+        }
+        *counts.entry(ip).or_default() += 1;
+        Some(Permit {
+            slots: self.clone(),
+            ip,
+        })
+    }
+}
+impl Drop for Permit {
+    fn drop(&mut self) {
+        if let Ok(mut counts) = self.slots.0.lock()
+            && let Some(count) = counts.get_mut(&self.ip)
+        {
+            *count -= 1;
+            if *count == 0 {
+                counts.remove(&self.ip);
+            }
+        }
+    }
 }
 
 fn retry_accept(error: &io::Error) -> bool {
@@ -358,7 +413,7 @@ pub fn hub(action: HubCommand) -> Result<()> {
             });
             println!("Hub: {listen} ({name})");
             io::stdout().flush()?;
-            let slots = Arc::new(tokio::sync::Semaphore::new(32));
+            let slots = Arc::new(Admission::default());
             for socket in listener.incoming() {
                 let socket = match socket {
                     Ok(socket) => socket,
@@ -368,14 +423,19 @@ pub fn hub(action: HubCommand) -> Result<()> {
                     }
                     Err(e) => return Err(e.into()),
                 };
-                let Some(permit) = admit(&slots) else {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let Some(permit) = socket
+                    .peer_addr()
+                    .ok()
+                    .and_then(|addr| slots.admit(addr.ip().to_canonical()))
+                else {
                     continue;
                 };
                 let tls = tls.clone();
                 let router = router.clone();
                 let _ = thread::Builder::new().spawn(move || {
                     if wire::configure(&socket).is_ok()
-                        && let Ok(mut channel) = tls.accept(socket)
+                        && let Ok(mut channel) = tls.accept(wire::Accepted::new(socket, deadline))
                     {
                         let _ = serve(&mut channel, &router, permit);
                     }
@@ -446,17 +506,19 @@ fn authenticate(request: &Value) -> Result<String> {
 }
 
 fn serve(
-    socket: &mut wire::Channel,
+    socket: &mut openssl::ssl::SslStream<wire::Accepted>,
     router: &Mutex<Router>,
-    permit: tokio::sync::OwnedSemaphorePermit,
+    permit: Permit,
 ) -> Result<()> {
     let request = wire::read(socket, 4096)?;
+    socket.get_ref().remaining()?;
     if request["op"] == "join" {
         return wire::write(socket, &register(&request)?);
     }
     let Ok(id) = authenticate(&request) else {
         return wire::write(socket, &json!({"state":"revoked"}));
     };
+    socket.get_mut().authenticated()?;
     let lock = || router.lock().map_err(|_| anyhow::anyhow!("Router stopped"));
     if request["op"] == "status" {
         let connected = lock()?

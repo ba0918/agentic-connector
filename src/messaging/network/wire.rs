@@ -11,6 +11,48 @@ use openssl::{
 use std::io::{Read, Write};
 
 pub type Channel = SslStream<TcpStream>;
+#[derive(Debug)]
+pub(super) struct Accepted(TcpStream, Option<Instant>);
+impl Accepted {
+    pub(super) fn new(stream: TcpStream, deadline: Instant) -> Self {
+        Self(stream, Some(deadline))
+    }
+    pub(super) fn remaining(&self) -> io::Result<Option<Duration>> {
+        self.1
+            .map(|until| {
+                until
+                    .checked_duration_since(Instant::now())
+                    .filter(|d| !d.is_zero())
+                    .ok_or(io::ErrorKind::TimedOut.into())
+            })
+            .transpose()
+    }
+    pub(super) fn authenticated(&mut self) -> io::Result<()> {
+        self.remaining()?;
+        self.1 = None;
+        self.0.set_read_timeout(Some(Duration::from_secs(5)))?;
+        self.0.set_write_timeout(Some(Duration::from_secs(5)))
+    }
+}
+impl Read for Accepted {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(left) = self.remaining()? {
+            self.0.set_read_timeout(Some(left))?;
+        }
+        self.0.read(buf)
+    }
+}
+impl Write for Accepted {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if let Some(left) = self.remaining()? {
+            self.0.set_write_timeout(Some(left))?;
+        }
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
 pub(super) const LEAVE_INTERVAL: Duration = Duration::from_millis(100);
 
 pub fn identity() -> Result<Value> {
@@ -74,14 +116,14 @@ pub fn connect(config: &Value) -> Result<Channel> {
     Ok(tls.build().connect("agentic-connector", socket)?)
 }
 
-pub fn write(s: &mut Channel, value: &Value) -> Result<()> {
+pub fn write(s: &mut impl Write, value: &Value) -> Result<()> {
     let bytes = serde_json::to_vec(value)?;
     s.write_all(&u32::try_from(bytes.len())?.to_be_bytes())?;
     s.write_all(&bytes)?;
     Ok(())
 }
 
-pub fn read(s: &mut Channel, limit: usize) -> Result<Value> {
+pub fn read(s: &mut impl Read, limit: usize) -> Result<Value> {
     read_frame(s, limit)
 }
 

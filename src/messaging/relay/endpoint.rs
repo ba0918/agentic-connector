@@ -153,7 +153,8 @@ impl Mirror {
         (self.local.clone(), notice)
     }
 
-    fn synchronize(&mut self, status: Value) -> bool {
+    fn synchronize(&mut self, status: Value, closing: bool) -> bool {
+        self.closed_here |= closing;
         let previous = self.lost.map(|_| {
             (
                 self.status["delivery"].clone(),
@@ -186,7 +187,16 @@ impl Mirror {
             && ((status["state"] == "closed" && status["delivery"] == "undelivered")
                 || (matches!(string(&status, "state"), "closed" | "disconnected")
                     && status["delivery"] == "delivered"));
-        if self.closed_here || (self.status["state"] == "closed" && !resolved) {
+        if self.closed_here {
+            // A close fixes the turn, but the Hub still owns the outcome of
+            // an accepted input whose acknowledgement was lost.
+            if self.status["message"] != status["message"] || status["delivery"] == "pending" {
+                return;
+            }
+            status["state"] = json!("closed");
+            status["next"] = Value::Null;
+            status["reason"] = json!("closed_by_user");
+        } else if self.status["state"] == "closed" && !resolved {
             return;
         }
         if self.status["message"] != status["message"] {
@@ -553,7 +563,7 @@ impl Hub {
                 confirmed = true;
             }
             if let Some(t) = self.endpoint.threads.get_mut(&key) {
-                let corrected = t.synchronize(status);
+                let corrected = t.synchronize(status, self.endpoint.pending_closes.contains(&key));
                 if t.status["state"] == "closed" && !self.peers.contains_key(&t.local) {
                     self.endpoint.threads.remove(&key);
                 } else if !t.closed_here && (confirmed || corrected) {

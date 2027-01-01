@@ -523,7 +523,7 @@ class Network(MessagingCase):
         self.run_cli("hub","revoke","phone")
         self.join("phone")
 
-    def drop_reply(self, method=None, *, pause_recovery=False):
+    def drop_reply(self, method=None, *, pause_recovery=False, pause_close=False):
         """Use the isolated Hub's own TLS identity and forward real requests to it."""
         c = json.loads((self.machine("desk")/"hub.json").read_text())
         client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -542,6 +542,10 @@ class Network(MessagingCase):
         self.dropped = threading.Event()
         self.release = threading.Event()
         self.addCleanup(self.release.set)
+        if pause_close:
+            self.closing=threading.Event()
+            self.finish_close=threading.Event()
+            self.addCleanup(self.finish_close.set)
 
         def frame(sock):
             def read(size):
@@ -568,6 +572,9 @@ class Network(MessagingCase):
                             if json.loads(request[4:]).get("recover"):
                                 self.dropped.set()
                                 self.release.wait(10)
+                            elif pause_close and json.loads(request[4:]).get("closed"):
+                                self.closing.set()
+                                self.finish_close.wait(10)
                         elif method is None or any(cmd["request"]["method"]==method
                                                  for cmd in json.loads(request[4:]).get("commands",[])):
                             self.dropped.set()
@@ -772,6 +779,52 @@ class Network(MessagingCase):
         self.machine("phone")
         items=self.connect()("activity",cwd=str(self.work),id=notice["activity_id"])["items"]
         self.assertEqual([(i["text"],i["status"]) for i in items],[("proposal","delivered")])
+
+    def close_during_reply_recovery(self,delivery):
+        desk,phone,dest=self.reply_loss_pair("reply")
+        msg=desk.call("send_message",to=dest,subject="s",text="first")
+        key=msg["thread"]
+        self.accept(phone)
+        phone.write(method="reply",params={"thread":key,"kind":"answer",
+                                          "to_message":msg["message"],"text":"second"})
+        self.assertTrue(self.dropped.wait(5))
+        offer=desk.read()
+        data=desk.call("ready",message=offer["message"])
+        if delivery=="delivered":
+            self.assertEqual(desk.call("delivered",message=data["message"])["delivery"],delivery)
+        self.release.set()
+        self.assertEqual(desk.read()["delivery"],delivery)
+        self.assertEqual(phone.read()["message"],data["message"])
+        self.assertEqual(phone.read()["state"],"disconnected")
+        self.drop_reply(pause_recovery=True,pause_close=True)
+        self.assertTrue(self.dropped.wait(5))
+        closed=phone.call("thread_control",thread=key,action="close")
+        self.assertEqual(closed["state"],"closed")
+        self.release.set()
+        self.assertTrue(self.closing.wait(5))
+        self.machine("phone")
+        archive=closed["activity_id"]
+        rpc=self.connect()
+        items=rpc("activity",cwd=str(self.work),id=archive)["items"]
+        self.assertEqual([(i["text"],i["status"]) for i in items],
+                         [("first","delivered"),("second",delivery)])
+        self.run_cli("prune","--id",archive,"--apply")
+        self.assertIn("error",rpc("activity",cwd=str(self.work),id=archive))
+        self.finish_close.set()
+        if delivery=="delivered":
+            self.assertEqual(desk.read()["state"],"closed")
+        self.machine("desk")
+        self.assertEqual(dest,self.find(desk,"phone"))
+        self.assertIn("error",desk.call("thread_control",thread=key,action="resume"))
+        status=phone.call("thread_status",thread=key)
+        self.assertEqual((status["state"],status["delivery"]),("closed",delivery))
+        self.assertFalse(status["recorded"])
+
+    def test_close_during_delivered_reply_recovery(self):
+        self.close_during_reply_recovery("delivered")
+
+    def test_close_during_unknown_reply_recovery(self):
+        self.close_during_reply_recovery("unknown")
 
     def test_already_open_conversation_and_later_screen_while_other_link_is_down(self):
         desk,phone,dest = self.relay_pair()

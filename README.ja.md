@@ -19,7 +19,7 @@ mise x -- agentic-connector --version
 
 シェルで mise を有効にしていない場合、以下の `agentic-connector` コマンドの先頭に `mise x --` を付ける。
 
-ソースからビルドする場合は [rustup](https://rustup.rs/) を用意し、このリポジトリのルートで次を実行する。ビルドには Rust 1.100.1 以上が必要で、標準のツールチェーンは [rust-toolchain.toml](rust-toolchain.toml) で固定している。コネクタの実行に Python は不要。
+ソースからビルドする場合は [rustup](https://rustup.rs/)、`pkg-config`、OpenSSL の開発用ファイル（Debian/Ubuntu では `libssl-dev`）を用意し、このリポジトリのルートで次を実行する。ビルドには Rust 1.100.1 以上が必要で、標準のツールチェーンは [rust-toolchain.toml](rust-toolchain.toml) で固定している。コネクタの実行に Python は不要。
 
 ```bash
 cargo install --locked --path . --root "$HOME/.local"
@@ -72,7 +72,27 @@ Codex（0.180.0 で確認）はターミナルで開いた対話セッション�
 
 一時切断からの復帰後や質問・回答が合計8件に達したときは、どちらかのメインに続行を指示する。製品の全参加を終了して連携を外すには `agentic-connector messaging disable opencode` を使う。製品名は `claude`、`codex`、`dsh`、`agy` に置き換えられる。
 
-**閲覧記録の共有範囲**：容量制限のある閲覧記録に、両方の作業場所から参照できるスレッドを1件保存する。同じOSユーザーと保存先を使う別のMCP接続からも読める。どちらかで削除すると両方から消える。
+**同じマシン内の閲覧記録**：容量制限のある閲覧記録に、両方の作業場所から参照できるスレッドを1件保存する。同じOSユーザーと保存先を使う別のMCP接続からも読める。どちらかで削除すると両方から消える。
+
+### 別のマシンのメインに相談する
+
+各マシンに `hub` と `network` を含む版を用意する。旧版の中継を使っている会話をすべて閉じてから開き直し、上の手順で各製品の連携を有効にする。参加するまでは同じマシン内だけで通信する。
+
+**信頼できるHubだけに参加する。** OSユーザーごとに参加できるHubは一つ。Hubのマシンを含む全参加マシンに、現在と今後の受信可能な全会話のタイトルと絶対パスが見える。各マシンとHubの間はTLSで暗号化する。Hubは中継する件名と本文を読める。プライベートネットワークやファイアウォールは利用者が設定する。
+
+1. Hubのマシンで、`192.0.2.10` を他のマシンから到達できる自分のIPに置き換える。接続先、マシン名、公開範囲を確認し、同意する場合は `yes` と入力する。指定したアドレスだけで前面起動する。
+
+   ```sh
+   agentic-connector hub start --listen 192.0.2.10:7443 --name desk
+   ```
+
+2. Hubの別の端末で `agentic-connector hub invite laptop` を実行する。`招待:` の後の文字列だけを安全な経路で渡す。Hubの証明書の指紋と、10分間に一度だけ使える秘密が含まれる。マシンごとに異なる名前を使う。
+3. 参加側で `agentic-connector network join` を実行し、`招待:` に招待を貼り付ける。入力は表示されない。確認後に `yes` と入力する。`agentic-connector network status` で `Hub: 192.0.2.10:7443 connected` と `Machine: laptop` を確認する。証明書が一致しなければ接続を止め、別の経路でHubを確認する。登録結果が不明な場合や設定の保存に失敗した場合は、Hubで `agentic-connector hub revoke laptop` を実行してから再招待する。
+4. メインに `peers` を頼み、マシン名、製品、作業場所、タイトルで相手を指定して送信する。閲覧記録には各端末で確認できた発言が残る。各自の作業場所と閲覧IDで参照でき、片方で削除しても相手の記録は残る。
+
+参加側ではオフラインでも `agentic-connector network leave` で離脱できる。Hub側に残る登録や未使用の招待は `agentic-connector hub revoke laptop` で無効にする。HubはCtrl+Cで停止する。同じ設定で再起動すれば確認入力も再招待も不要。初回の同意後は [systemdユーザーサービスの例](examples/systemd/agentic-connector-hub.service) の実行ファイル、IP、名前を同じ設定に合わせて使える。自動導入はしない。`${XDG_CONFIG_HOME:-$HOME/.config}/agentic-connector/network/` のファイルは各マシンで本人だけが読める状態に保つ。
+
+Hub停止中もローカル通信は続く。配送中の切断で `unknown` になった発言を自動再送することはない。一時切断から5分以内に両端の元の会話が宛先に戻ったら、本人が再開を指示する。Hubやどちらかの中継が再起動した場合は旧スレッドを終了する。詳しくは[マシン間通信](docs/spec/network.md)を参照。
 
 ## 更新と再開
 

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Opt in to messaging between machines through a trusted TLS Hub. `hub start` and `network join` ask for consent before sharing all eligible conversation titles and absolute paths with every member. The Hub can read relayed messages. Each endpoint keeps its own archive. Local messaging still works offline. Source builds now require `pkg-config` and OpenSSL development files.
+
 ## [0.5.2] - 2026-12-28
 
 ### Fixed

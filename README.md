@@ -19,7 +19,7 @@ This example pins a specific version. To track eligible releases, use `@latest` 
 
 With mise activated in your shell, run `agentic-connector` directly. Otherwise prefix the commands below with `mise x --`.
 
-To build from source instead, install [rustup](https://rustup.rs/) and run these commands from the repository root. The build requires Rust 1.100.1 or later and uses the toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml). The connector runs without Python.
+To build from source instead, install [rustup](https://rustup.rs/), `pkg-config` and the OpenSSL development files (`libssl-dev` on Debian/Ubuntu), then run these commands from the repository root. The build requires Rust 1.100.1 or later and uses the toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml). The connector runs without Python.
 
 ```bash
 cargo install --locked --path . --root "$HOME/.local"
@@ -79,7 +79,27 @@ For Codex (tested with 0.180.0), only interactive sessions opened in a terminal 
 
 After a disconnect or eight questions and answers, ask a participant to resume the thread. Use `agentic-connector messaging disable opencode` (or `claude`, `codex`, `dsh`, `agy`) to disconnect that product's conversations and remove its integration.
 
-**Shared archive:** Both working directories refer to one thread record in the bounded activity archive. Other MCP connections with the same account and archive location can also read it. Deleting the record from either directory removes it for both.
+**Same-machine archive:** Both working directories refer to one thread record in the bounded activity archive. Other MCP connections with the same account and archive location can also read it. Deleting the record from either directory removes it for both.
+
+### Message another machine
+
+Use a build with `hub` and `network` on each machine. Close all conversations using an older relay before reopening them. Enable each product as above. Until you opt in, messaging stays local.
+
+**Only join a Hub you trust.** One OS account joins one Hub. All members, including the Hub machine, see the titles and absolute paths of every eligible conversation now and in the future. The Hub can read relayed subjects and bodies. TLS protects each connection to the Hub. Arrange private network access and firewall rules yourself.
+
+1. On the Hub, replace `192.0.2.10` with its reachable local IP. Check the address, machine name and disclosure, then type `yes`. The foreground process listens only there.
+
+   ```sh
+   agentic-connector hub start --listen 192.0.2.10:7443 --name desk
+   ```
+
+2. In another terminal on the Hub, run `agentic-connector hub invite laptop`. Send only the string after `招待:` over a secure channel. It pins the Hub certificate and contains a one-use secret valid for ten minutes. Use a unique name for each machine.
+3. On the laptop, run `agentic-connector network join`, paste the invitation at the hidden `招待:` prompt and confirm with `yes`. Run `agentic-connector network status` to check `Hub: 192.0.2.10:7443 connected` and `Machine: laptop`. If the certificate differs, stop and verify the Hub independently. If registration is uncertain or saving fails, run `agentic-connector hub revoke laptop` on the Hub and issue a fresh invitation.
+4. Ask a main to list `peers` and send to the conversation identified by machine, product, directory and title. Each endpoint archives its own confirmed messages under its own directory and activity ID. Pruning one copy leaves the other intact.
+
+Use `agentic-connector network leave` on the laptop, even offline, and `agentic-connector hub revoke laptop` on the Hub to invalidate its registration or invitation. Ctrl+C stops the Hub. Restarting with the same settings keeps registrations and requires no prompt. For unattended restarts after initial consent, adapt the [systemd user service](examples/systemd/agentic-connector-hub.service) to the same executable, IP and name. It is not installed automatically. Keep the private files in `${XDG_CONFIG_HOME:-$HOME/.config}/agentic-connector/network/` on their respective machines.
+
+Local messaging works throughout a Hub outage. An interrupted handoff can end as `unknown`; there is no automatic resend. After a temporary link loss, ask to resume only after both original conversations reappear within five minutes. Restarting the Hub or either relay ends old network threads. See [network messaging](docs/spec/network.md).
 
 ## Upgrade and resume
 

@@ -1,0 +1,14 @@
+[Unit]
+Description=Agentic Connector messaging Hub
+
+[Service]
+Type=exec
+# Complete interactive setup first. Use the same account, configuration and address.
+ExecStart=%h/.local/bin/agentic-connector hub start --listen 192.0.2.10:7443 --name desk
+StandardInput=null
+Restart=on-failure
+RestartSec=10s
+UMask=0077
+
+[Install]
+WantedBy=default.target

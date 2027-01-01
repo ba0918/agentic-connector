@@ -435,7 +435,8 @@ pub fn hub(action: HubCommand) -> Result<()> {
             thread::spawn(move || {
                 loop {
                     thread::sleep(Duration::from_millis(100));
-                    if let Ok(c) = registry()
+                    if let Ok(mut router) = monitor.lock()
+                        && let Ok(c) = registry()
                         && let Some(members) = c["members"].as_object()
                     {
                         let ids = members
@@ -443,9 +444,7 @@ pub fn hub(action: HubCommand) -> Result<()> {
                             .chain([&c])
                             .filter_map(|v| v["id"].as_str().map(str::to_owned))
                             .collect();
-                        if let Ok(mut router) = monitor.lock() {
-                            router.maintain(&ids);
-                        }
+                        router.maintain(&ids);
                     }
                 }
             });
@@ -588,10 +587,11 @@ fn serve(
         );
     }
     ensure!(request["op"] == "connect");
-    let hello = {
+    let handle = socket.get_ref().shutdown_handle()?;
+    let (hello, link) = {
         let mut router = lock()?;
-        let epoch = router.open(&id)?.to_owned();
-        json!({"epoch":epoch,"link":router.link(&id)})
+        let (epoch, link) = router.open_link(&id, Some(handle))?;
+        (json!({"epoch":epoch,"link":link}), link)
     };
     drop(permit);
     let mut permanent = false;
@@ -603,11 +603,15 @@ fn serve(
                 permanent = true;
                 return Ok(());
             }
-            let reply = lock()?.exchange(&id, string(&request, "name"), &packet)?;
+            let reply = {
+                let mut router = lock()?;
+                ensure!(router.link(&id) == Some(link.as_str()));
+                router.exchange(&id, string(&request, "name"), &packet)?
+            };
             wire::write_batch(socket, &reply)?;
         }
     })();
-    lock()?.disconnect(&id, permanent);
+    lock()?.finish_link(&id, &link, permanent);
     result
 }
 

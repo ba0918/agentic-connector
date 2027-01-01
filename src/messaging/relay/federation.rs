@@ -7,7 +7,12 @@ pub(in crate::messaging) struct Router {
     hub: Hub,
     next: usize,
     epoch: String,
-    links: HashMap<String, String>,
+    links: HashMap<String, Link>,
+}
+
+struct Link {
+    id: String,
+    socket: Option<std::net::TcpStream>,
 }
 
 impl Default for Router {
@@ -37,20 +42,48 @@ struct Publication<'a> {
 }
 
 impl Router {
+    #[cfg(test)]
     pub(in crate::messaging) fn open(&mut self, reg: &str) -> Result<&str> {
-        let routes = self.hub.routes.as_mut().context("Missing router")?;
-        ensure!(!routes.contains_key(reg));
-        routes.insert(reg.to_owned(), Vec::new());
-        self.links.insert(reg.into(), new_id());
+        self.open_link(reg, None)?;
         Ok(&self.epoch)
     }
 
+    pub(in crate::messaging) fn open_link(
+        &mut self,
+        reg: &str,
+        socket: Option<std::net::TcpStream>,
+    ) -> Result<(&str, String)> {
+        let routes = self.hub.routes.as_mut().context("Missing router")?;
+        ensure!(!routes.contains_key(reg));
+        routes.insert(reg.to_owned(), Vec::new());
+        let id = new_id();
+        self.links.insert(
+            reg.into(),
+            Link {
+                id: id.clone(),
+                socket,
+            },
+        );
+        Ok((&self.epoch, id))
+    }
+
     pub(in crate::messaging) fn link(&self, reg: &str) -> Option<&str> {
-        self.links.get(reg).map(String::as_str)
+        self.links.get(reg).map(|link| link.id.as_str())
+    }
+
+    // A cancelled worker can return after this registration has reconnected.
+    pub(in crate::messaging) fn finish_link(&mut self, reg: &str, link: &str, permanent: bool) {
+        if self.link(reg) == Some(link) {
+            self.disconnect(reg, permanent);
+        }
     }
 
     pub(in crate::messaging) fn disconnect(&mut self, reg: &str, permanent: bool) {
-        self.links.remove(reg);
+        if let Some(link) = self.links.remove(reg)
+            && let Some(socket) = link.socket
+        {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
         if let Some(routes) = &mut self.hub.routes {
             routes.remove(reg);
         }
@@ -91,8 +124,10 @@ impl Router {
             .peers
             .keys()
             .filter_map(|k| k.split_once(':'))
-            .filter(|(id, _)| !registrations.contains(*id))
-            .map(|(id, _)| id.to_owned())
+            .map(|(id, _)| id)
+            .chain(self.links.keys().map(String::as_str))
+            .filter(|id| !registrations.contains(*id))
+            .map(str::to_owned)
             .collect();
         for reg in stale {
             self.disconnect(&reg, true);
@@ -413,6 +448,18 @@ mod tests {
 
     fn snapshot(id: &str, proof: &str) -> Value {
         json!({"peers":[{"id":id,"product":"dsh","title":"same","cwd":"/work","views":{(proof):1}}],"commands":[]})
+    }
+
+    #[test]
+    fn cancelled_worker_cannot_disconnect_replacement() -> Result<()> {
+        let mut router = Router::default();
+        let (_, old) = router.open_link("a", None)?;
+        router.maintain(&HashSet::new());
+        let (_, current) = router.open_link("a", None)?;
+        router.finish_link("a", &old, true);
+        assert_eq!(router.link("a"), Some(current.as_str()));
+        router.exchange("a", "desk", &snapshot(&new_id(), "view"))?;
+        Ok(())
     }
 
     #[test]

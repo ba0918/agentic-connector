@@ -9,6 +9,7 @@ import socket
 import ssl
 import subprocess
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from tests.messaging_support import MessagingCase
 
@@ -267,6 +268,83 @@ class Network(MessagingCase):
             self.assertNotIn(invitation.strip().encode(), output)
             os.write(master,b"yes\n")
             self.assertIn("登録完了",p.communicate()[0].decode())
+
+    def authenticated_channel(self,name):
+        node=json.loads((self.join(name)/"node.json").read_text())
+        client=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        client.load_verify_locations(cadata=json.loads((self.machine("desk")/"hub.json").read_text())["cert"])
+        raw=socket.socket()
+        self.addCleanup(raw.close)
+        raw.settimeout(3)
+        raw.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,16384)
+        raw.connect(("127.0.0.1",int(self.address.split(":")[1])))
+        channel=client.wrap_socket(raw,server_hostname="agentic-connector")
+        self.addCleanup(channel.close)
+        self.send_frame(channel,{"op":"connect","name":name,"auth":node["auth"]})
+        self.assertIn("epoch",self.receive_frame(channel))
+        return channel
+
+    @staticmethod
+    def send_frame(channel,packet):
+        data=json.dumps(packet).encode()
+        channel.sendall(len(data).to_bytes(4,"big")+data)
+
+    @staticmethod
+    def receive_frame(channel):
+        size=int.from_bytes(channel.recv(4),"big")
+        data=bytearray()
+        while len(data)<size:
+            chunk=channel.recv(size-len(data))
+            if not chunk:
+                raise EOFError
+            data.extend(chunk)
+        return json.loads(data)
+
+    def test_revoke_interrupts_incomplete_upload_before_first_snapshot(self):
+        self.launch()
+        phone=self.authenticated_channel("phone")
+        phone.sendall((1000).to_bytes(4,"big")+b'{"peers":[')
+        self.run_cli("hub","revoke","phone")
+        self.assertEqual(phone.recv(1),b"")
+        self.machine("phone")
+        self.run_cli("network","leave")
+        replacement=self.authenticated_channel("phone")
+        self.send_frame(replacement,{"peers":[],"commands":[]})
+        self.assertEqual(self.receive_frame(replacement)["peers"],[])
+
+    def test_revoke_interrupts_blocked_download_and_preserves_other_updates(self):
+        self.launch()
+        source=self.authenticated_channel("source")
+        phone=self.authenticated_channel("phone")
+        small={"id":"b"*32,"product":"dsh","cwd":"/phone","title":"phone","views":{"view":1}}
+        self.send_frame(phone,{"peers":[small],"commands":[]})
+        self.receive_frame(phone)
+        peer={"id":"a"*32,"product":"dsh","cwd":"/work","title":"x"*(5<<20),"views":{"view":1}}
+        self.send_frame(source,{"peers":[peer],"commands":[]})
+        self.assertEqual(self.receive_frame(source)["peers"][0]["machine"],"phone")
+        self.send_frame(phone,{"peers":[small],"commands":[]})
+        size=int.from_bytes(phone.recv(4),"big")
+        self.assertGreater(size,5<<20)
+        self.run_cli("hub","revoke","phone")
+        # Keep the receive window closed until the Hub has removed the phone.
+        peer["title"]="updated"
+        for _ in range(50):
+            self.send_frame(source,{"peers":[peer],"commands":[]})
+            if not self.receive_frame(source)["peers"]:
+                break
+            time.sleep(0.01)
+        else:
+            self.fail("Revoked phone remained published")
+        received=0
+        try:
+            while received<size and (chunk:=phone.recv(65536)):
+                received+=len(chunk)
+        except (ConnectionResetError,ssl.SSLEOFError):
+            pass
+        self.assertLess(received,size)
+        observer=self.authenticated_channel("observer")
+        self.send_frame(observer,{"peers":[],"commands":[]})
+        self.assertEqual([p["title"] for p in self.receive_frame(observer)["peers"]],["updated"])
 
     def test_revoke_keeps_local_thread_and_replaces_published_id(self):
         self.launch()

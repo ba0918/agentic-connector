@@ -17,6 +17,9 @@ impl Accepted {
     pub(super) fn new(stream: TcpStream, deadline: Instant) -> Self {
         Self(stream, Some(deadline))
     }
+    pub(super) fn shutdown_handle(&self) -> io::Result<TcpStream> {
+        self.0.try_clone()
+    }
     pub(super) fn remaining(&self) -> io::Result<Option<Duration>> {
         self.1
             .map(|until| {

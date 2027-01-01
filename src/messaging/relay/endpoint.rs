@@ -268,7 +268,7 @@ impl Endpoint {
         );
     }
 
-    fn record_submission(&mut self, submission: Submission) {
+    fn record_submission(&mut self, submission: &Submission) {
         let event = &submission.event;
         self.record(
             event,
@@ -412,7 +412,7 @@ impl Hub {
                     .into_iter()
                     .find(|s| s.event["message"] == status["message"])
             {
-                self.endpoint.record_submission(accepted);
+                self.endpoint.record_submission(&accepted);
                 confirmed = true;
             }
             if let Some(t) = self.endpoint.threads.get_mut(&key) {
@@ -440,7 +440,7 @@ impl Hub {
             if let Some(submission) = self.endpoint.submissions.remove(tag)
                 && data["status"] == "accepted"
             {
-                self.endpoint.record_submission(submission);
+                self.endpoint.record_submission(&submission);
             }
             screen = Some(caller);
             data["tag"] = request["tag"].clone();

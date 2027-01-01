@@ -4,6 +4,26 @@ use super::{Value, json, relay::Router};
 use crate::storage;
 use anyhow::{Context, Result, ensure};
 use clap::Subcommand;
+
+#[test]
+fn incomplete_handshakes_have_a_shared_limit_and_release_capacity() {
+    let slots = Arc::new(tokio::sync::Semaphore::new(2));
+    let first = admit(&slots).unwrap();
+    let _second = admit(&slots).unwrap();
+    assert!(admit(&slots).is_none());
+    drop(first);
+    assert!(admit(&slots).is_some());
+}
+
+#[test]
+fn temporary_accept_failures_do_not_stop_the_listener() {
+    for code in [nix::libc::EMFILE, nix::libc::ECONNABORTED, nix::libc::EINTR] {
+        assert!(retry_accept(&io::Error::from_raw_os_error(code)));
+    }
+    assert!(!retry_accept(&io::Error::from_raw_os_error(
+        nix::libc::EBADF
+    )));
+}
 use std::{
     fs::{self, File},
     io::{self, IsTerminal, Write},
@@ -248,6 +268,34 @@ fn unused(entry: &Value, time: u64) -> bool {
     entry.is_null() || entry["expires"].as_u64().is_some_and(|end| time >= end)
 }
 
+fn admit(slots: &Arc<tokio::sync::Semaphore>) -> Option<tokio::sync::OwnedSemaphorePermit> {
+    slots.clone().try_acquire_owned().ok()
+}
+
+fn retry_accept(error: &io::Error) -> bool {
+    use nix::errno::Errno::{self, *};
+    matches!(
+        error.raw_os_error().map(Errno::from_raw),
+        Some(
+            EINTR
+                | EAGAIN
+                | ECONNABORTED
+                | EMFILE
+                | ENFILE
+                | ENOBUFS
+                | ENOMEM
+                | ENETDOWN
+                | EPROTO
+                | ENOPROTOOPT
+                | EHOSTDOWN
+                | ENONET
+                | EHOSTUNREACH
+                | EOPNOTSUPP
+                | ENETUNREACH
+        )
+    )
+}
+
 pub fn hub(action: HubCommand) -> Result<()> {
     match action {
         HubCommand::Start { listen, name } => {
@@ -274,15 +322,26 @@ pub fn hub(action: HubCommand) -> Result<()> {
             });
             println!("Hub: {listen} ({name})");
             io::stdout().flush()?;
+            let slots = Arc::new(tokio::sync::Semaphore::new(32));
             for socket in listener.incoming() {
-                let socket = socket?;
+                let socket = match socket {
+                    Ok(socket) => socket,
+                    Err(e) if retry_accept(&e) => {
+                        thread::sleep(Duration::from_millis(50));
+                        continue;
+                    }
+                    Err(e) => return Err(e.into()),
+                };
+                let Some(permit) = admit(&slots) else {
+                    continue;
+                };
                 let tls = tls.clone();
                 let router = router.clone();
-                thread::spawn(move || {
+                let _ = thread::Builder::new().spawn(move || {
                     if wire::configure(&socket).is_ok()
                         && let Ok(mut channel) = tls.accept(socket)
                     {
-                        let _ = serve(&mut channel, &router);
+                        let _ = serve(&mut channel, &router, permit);
                     }
                 });
             }
@@ -350,7 +409,11 @@ fn authenticate(request: &Value) -> Result<String> {
     Ok(string(entry, "id").into())
 }
 
-fn serve(socket: &mut wire::Channel, router: &Mutex<Router>) -> Result<()> {
+fn serve(
+    socket: &mut wire::Channel,
+    router: &Mutex<Router>,
+    permit: tokio::sync::OwnedSemaphorePermit,
+) -> Result<()> {
     let request = wire::read(socket, 4096)?;
     if request["op"] == "join" {
         return wire::write(socket, &register(&request)?);
@@ -364,6 +427,7 @@ fn serve(socket: &mut wire::Channel, router: &Mutex<Router>) -> Result<()> {
     ensure!(request["op"] == "connect");
     let lock = || router.lock().map_err(|_| anyhow::anyhow!("Router stopped"));
     let epoch = lock()?.open(&id)?.to_owned();
+    drop(permit);
     let mut permanent = false;
     let result = (|| -> Result<()> {
         wire::write(socket, &json!({"epoch":epoch}))?;

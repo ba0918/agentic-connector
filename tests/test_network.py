@@ -340,3 +340,52 @@ class Network(MessagingCase):
         self.assertEqual(desk.read()["state"],"closed")
         self.assertEqual(dest,self.find(desk,"phone"))
         self.assertIn("error",desk.call("thread_control",thread=key,action="resume"))
+
+    def test_last_relay_exit_ends_thread_without_waiting_for_reconnect(self):
+        desk, phone, dest = self.relay_pair()
+        key = desk.call("send_message",to=dest,subject="s",text="body")["thread"]
+        self.accept(phone)
+        phone.proc.stdin.close()
+        self.wait_for_exit(phone.proc)
+        notice = desk.read()
+        self.assertEqual(notice["state"],"closed")
+        self.assertIn("error",desk.call("thread_control",thread=key,action="resume"))
+
+    def test_local_turn_and_limit_resume_with_identical_paths(self):
+        self.launch()
+        a = self.screen("same")
+        self.join("phone")
+        b = self.screen("same")
+        dest = self.find(a,"phone")
+        start = a.call("send_message",to=dest,subject="s",text="first")
+        key = start["thread"]
+        msg = self.accept(b)
+        self.assertEqual(b.call("thread_status",thread=key)["next"],b.id)
+        for _ in range(8):
+            result = b.call("reply",thread=key,to_message=msg["message"],kind="answer",text="next")
+            self.assertEqual(result["status"],"accepted")
+            msg = self.accept(a)
+            a,b = b,a
+        self.assertEqual(a.read()["state"],"paused")
+        self.assertEqual(b.read()["state"],"paused")
+        self.assertEqual(a.resume(key,b)["state"],"open")
+        self.assertEqual(b.call("reply",thread=key,to_message=msg["message"],kind="conclusion",
+                                text="done")["status"],"accepted")
+        self.accept(a)
+        for screen in (a,b):
+            self.assertEqual(screen.read()["state"],"closed")
+        self.run_cli("prune","--cwd",str(self.work),"--apply")
+        self.assertFalse(b.call("thread_status",thread=key)["recorded"])
+        self.assertTrue(a.call("thread_status",thread=key)["recorded"])
+
+    def test_archive_failure_is_local(self):
+        self.launch()
+        a = self.screen("desk")
+        self.join("phone")
+        self.env["XDG_DATA_HOME"] = str(self.root / "blocked")
+        (self.root / "blocked").write_text("unavailable")
+        b = self.screen("phone")
+        key = a.call("send_message",to=self.find(a,"phone"),subject="s",text="body")["thread"]
+        self.assertFalse(self.accept(b)["recorded"])
+        self.assertFalse(b.call("thread_status",thread=key)["recorded"])
+        self.assertTrue(a.call("thread_status",thread=key)["recorded"])

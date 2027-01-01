@@ -14,7 +14,7 @@ use std::{
     process::{Command, Stdio},
     sync::mpsc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 fn socket(dir: &File) -> PathBuf {
@@ -176,6 +176,7 @@ pub fn serve() -> Result<()> {
         }
     });
     let mut hub = Hub::default();
+    let mut idle = Instant::now();
     loop {
         match rx.recv_timeout(Duration::from_millis(250)) {
             Ok(Event::Network(data, reply)) => {
@@ -192,7 +193,9 @@ pub fn serve() -> Result<()> {
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
         }
         hub.expire();
-        if hub.empty() && dir.try_lock().is_ok() {
+        if !hub.empty() {
+            idle = Instant::now();
+        } else if idle.elapsed() >= Duration::from_millis(250) && dir.try_lock().is_ok() {
             fs::remove_file(path)?;
             return Ok(());
         }

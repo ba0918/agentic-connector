@@ -293,3 +293,82 @@ impl Hub {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot(id: &str, proof: &str) -> Value {
+        json!({"peers":[{"id":id,"product":"dsh","title":"same","cwd":"/work","views":{(proof):1}}],"commands":[]})
+    }
+
+    #[test]
+    fn reconnect_requires_original_view_and_unexpired_lease() -> Result<()> {
+        for (seconds, proof, closed) in [
+            (299, "screen", false),
+            (300, "screen", true),
+            (1, "other", true),
+        ] {
+            let mut router = Router::default();
+            let a = new_id();
+            let b = new_id();
+            router.open("a")?;
+            router.open("b")?;
+            assert!(router.open("b").is_err());
+            router.exchange("b", "second", &snapshot(&b, "screen"))?;
+            let mut s = snapshot(&a, "first");
+            s["commands"] = json!([{"peer":a,"screen":1,"request":{"method":"send_message","params":{"to":format!("b:{b}"),"subject":"x","text":"example"}}}]);
+            router.exchange("a", "first", &s)?;
+            let t = router.hub.threads.values().next().unwrap();
+            let key = t.record.id.clone();
+            let message = t.record.last.clone();
+            let mut r = snapshot(&b, "screen");
+            r["commands"] = json!([{"peer":b,"screen":1,"request":{"method":"ready","params":{"message":message}}},
+                {"peer":b,"screen":1,"request":{"method":"delivered","params":{"message":message}}}]);
+            router.exchange("b", "second", &r)?;
+            router.disconnect("b", false);
+            let View::Disconnected(since) = router.hub.peers[&format!("b:{b}")].views["screen"]
+            else {
+                panic!("screen still connected")
+            };
+            router.hub.expire_at(since + Duration::from_secs(seconds));
+            router.open("b")?;
+            let events = router.exchange("b", "second", &snapshot(&b, proof))?;
+            assert!(!events.to_string().contains("example"));
+            assert_eq!(router.hub.closed.contains_key(&key), closed);
+            if !closed {
+                let t = &router.hub.threads[&key];
+                assert_eq!(t.turn.label(), "disconnected");
+                assert!(router.hub.can_resume(t));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn authenticated_connection_cannot_claim_another_machine_or_manage_it() -> Result<()> {
+        let mut router = Router::default();
+        router.open("first")?;
+        router.open("second")?;
+        let local = new_id();
+        let mut packet = snapshot(&local, "view");
+        packet["peers"][0]["machine"] = json!("second");
+        router.exchange("first", "desk", &packet)?;
+        let peers = router.exchange("second", "phone", &snapshot(&local, "view"))?;
+        assert_eq!(peers["peers"][0]["machine"], "desk");
+        assert_eq!(peers["peers"][0]["id"], format!("first:{local}"));
+        for method in [
+            "disable",
+            "delegate",
+            "history",
+            "activities",
+            "activity",
+            "revoke",
+            "join",
+        ] {
+            packet["commands"] = json!([{"peer":local,"screen":1,"request":{"method":method}}]);
+            assert!(router.exchange("first", "desk", &packet).is_err());
+        }
+        Ok(())
+    }
+}

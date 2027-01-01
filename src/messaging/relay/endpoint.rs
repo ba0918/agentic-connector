@@ -66,6 +66,13 @@ impl Mirror {
 }
 
 impl Endpoint {
+    fn translate(&self, data: &mut Value) {
+        if let Some((reg, local)) = string(data, "next").split_once(':')
+            && reg == self.registration
+        {
+            data["next"] = json!(local);
+        }
+    }
     pub(super) fn local(&self, public: &Value) -> Value {
         let mut item = public.clone();
         if !self.name.is_empty() {
@@ -172,6 +179,9 @@ impl Hub {
     }
 
     fn network_event(&mut self, mut item: Value) {
+        if item["sync"].is_object() {
+            self.endpoint.translate(&mut item["sync"]);
+        }
         if let Some(key) = item["lost"].as_str() {
             if let Some(t) = self.endpoint.threads.get_mut(key) {
                 t.stop("disconnected", true);
@@ -185,6 +195,7 @@ impl Hub {
             return;
         }
         let mut data = item["data"].take();
+        self.endpoint.translate(&mut data);
         let key = string(&data, "thread").to_owned();
         let mut screen = item["screen"].as_u64().map(|s| s as usize);
         let peer = string(&item, "peer")

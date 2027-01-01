@@ -13,6 +13,15 @@ use std::{
 fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
+
+// Both relays can identify the same submission even if the acknowledgement
+// never arrives. Only the authenticated endpoint supplies the namespace.
+fn submission_id(registration: &str, request: &Value, kind: &str) -> String {
+    match uuid::Uuid::parse_str(string(request, "tag")) {
+        Ok(tag) => format!("{kind}:{registration}:{}", tag.simple()),
+        Err(_) => new_id(),
+    }
+}
 fn string<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or_default()
 }
@@ -179,6 +188,17 @@ pub(super) struct Hub {
     closed: HashMap<String, ThreadRecord>,
 }
 impl Hub {
+    fn input_id(&self, id: usize, request: &Value, kind: &str) -> String {
+        if let Some(Client {
+            out: Output::Network { registration, .. },
+            ..
+        }) = self.clients.get(&id)
+        {
+            submission_id(registration, request, kind)
+        } else {
+            new_id()
+        }
+    }
     pub fn add(&mut self, id: usize, out: UnixStream) {
         let _ = out.set_write_timeout(Some(Duration::from_secs(2)));
         self.clients.insert(

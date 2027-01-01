@@ -125,7 +125,10 @@ impl Hub {
             self.send(id, error("unavailable"), r);
             return;
         };
-        let key = new_id();
+        let key = self.input_id(id, r, "thread");
+        if self.threads.contains_key(&key) || self.closed.contains_key(&key) {
+            return self.send(id, error("duplicate_thread"), r);
+        }
         let subject = string(args, "subject");
         let t = Thread {
             continuation: None,

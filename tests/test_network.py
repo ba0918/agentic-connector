@@ -633,6 +633,43 @@ class Network(MessagingCase):
         activity=self.connect()("activity",cwd=str(self.work),id=state["activity_id"])
         self.assertEqual(activity["items"][0]["status"],"delivered")
 
+    def lost_acceptance(self, method):
+        desk,phone,dest=self.reply_loss_pair(method)
+        if method=="reply":
+            original=desk.call("send_message",to=dest,subject="discussion",text="initial")
+            self.accept(phone)
+            phone.write(method="reply",params={"thread":original["thread"],"kind":"answer",
+                                              "to_message":original["message"],"text":"lost-response"})
+        else:
+            phone.write(method="send_message",params={"to":self.find(phone,"desk"),
+                                                      "subject":"discussion","text":"lost-response"})
+        self.assertTrue(self.dropped.wait(5))
+        offer=desk.read()
+        data=desk.call("ready",message=offer["message"])
+        self.assertEqual(data["text"],"lost-response")
+        self.release.set()
+        result=phone.read()
+        self.assertEqual(result.get("delivery"),"unknown")
+        for field in ("thread","message"):
+            self.assertEqual(result[field],data[field])
+        self.assertEqual(desk.read()["delivery"],"unknown")
+        self.machine("phone")
+        items=self.connect()("activity",cwd=str(self.work),id=result["activity_id"])["items"]
+        self.assertEqual(items[-1]["status"],"unknown")
+        self.assertEqual(items[-1]["text"],"lost-response")
+        if method=="reply":
+            self.assertEqual(items[0]["status"],"delivered")
+        self.machine("desk")
+        self.link()
+        self.assertEqual(dest,self.find(desk,"phone"))
+        self.assertEqual(desk.call("thread_status",thread=data["thread"])["state"],"closed")
+
+    def test_proposal_without_hub_ack_keeps_identity_and_archive(self):
+        self.lost_acceptance("send_message")
+
+    def test_reply_without_hub_ack_keeps_identity_and_archive(self):
+        self.lost_acceptance("reply")
+
     def test_already_open_conversation_and_later_screen_while_other_link_is_down(self):
         desk,phone,dest = self.relay_pair()
         self.machine("tablet")

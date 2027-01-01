@@ -11,10 +11,17 @@ pub(super) struct Endpoint {
     pub(super) peers: Vec<Value>,
     commands: Vec<Value>,
     calls: HashMap<String, (usize, Value)>,
+    submissions: HashMap<String, Submission>,
     threads: HashMap<String, Mirror>,
     challenges: HashMap<(String, usize), Instant>,
     incoming: HashMap<String, Incoming>,
     pub(super) interrupted: HashSet<String>,
+}
+
+struct Submission {
+    local: String,
+    event: Value,
+    recipient: Value,
 }
 
 struct Incoming {
@@ -26,6 +33,7 @@ struct Incoming {
 
 struct Mirror {
     local: String,
+    remote: String,
     status: Value,
     archive: Option<Archive>,
     lost: Option<Instant>,
@@ -42,6 +50,7 @@ fn offline_close_only_goes_to_original_hub_and_registration() {
             "old".into(),
             Mirror {
                 local: "p".into(),
+                remote: "other".into(),
                 status: json!({"state":"closed"}),
                 archive: None,
                 lost: None,
@@ -143,6 +152,7 @@ impl Endpoint {
         if event["kind"] == "proposal" {
             self.threads.entry(key.into()).or_insert_with(|| Mirror {
                 local: local.into(),
+                remote: string(mains[1], "id").into(),
                 status,
                 archive: Archive::create(event, mains).ok(),
                 lost: None,
@@ -158,6 +168,67 @@ impl Endpoint {
                 t.archive = None;
             }
         }
+    }
+
+    fn remember(&mut self, command: &Value, public: &Value) {
+        let request = &command["request"];
+        let params = &request["params"];
+        let (thread, recipient, kind) = match string(request, "method") {
+            "send_message" => {
+                let Some(peer) = self.peers.iter().find(|p| p["id"] == params["to"]) else {
+                    return;
+                };
+                (
+                    submission_id(&self.registration, request, "thread"),
+                    peer.clone(),
+                    "proposal",
+                )
+            }
+            "reply" => {
+                let key = string(params, "thread");
+                let Some(t) = self.threads.get(key) else {
+                    return;
+                };
+                (key.into(), json!({"id":t.remote}), string(params, "kind"))
+            }
+            _ => return,
+        };
+        let local = string(command, "peer");
+        let mut sender = self.local(public);
+        sender["id"] = json!(format!("{}:{local}", self.registration));
+        let event = json!({"thread":thread,"message":submission_id(&self.registration,request,"message"),
+            "sender":sender,"from":sender["id"],"to":recipient["id"],"kind":kind,"subject":params["subject"],"text":params["text"]});
+        self.submissions.insert(
+            string(request, "tag").into(),
+            Submission {
+                local: local.into(),
+                event,
+                recipient,
+            },
+        );
+    }
+
+    fn record_submission(&mut self, tag: &str) -> Option<&mut Mirror> {
+        let submission = self.submissions.remove(tag)?;
+        let event = &submission.event;
+        self.record(
+            event,
+            &submission.local,
+            [&event["sender"], &submission.recipient],
+        );
+        self.threads.get_mut(string(event, "thread"))
+    }
+
+    fn lost_call(&mut self, tag: &str) -> Value {
+        let Some(thread) = self.record_submission(tag) else {
+            return error("disconnected");
+        };
+        thread.stop("unconfirmed", true);
+        thread.closed_here = false;
+        thread.lost = Some(Instant::now());
+        let mut result = thread.status.clone();
+        thread.annotate(&mut result);
+        result
     }
 }
 
@@ -251,8 +322,9 @@ impl Hub {
             net.calls.insert(tag.clone(), (id, json!({"tag":r["tag"]})));
             request["tag"] = json!(tag);
         }
-        net.commands
-            .push(json!({"peer":me,"screen":screen,"request":request}));
+        let command = json!({"peer":me,"screen":screen,"request":request});
+        net.remember(&command, &self.peers[me].public);
+        net.commands.push(command);
         true
     }
 
@@ -281,6 +353,12 @@ impl Hub {
             .split_once(':')
             .map_or("", |(_, local)| local);
         if let Some((caller, request)) = self.endpoint.calls.remove(string(&data, "tag")) {
+            let tag = string(&data, "tag");
+            if data["status"] == "accepted" {
+                self.endpoint.record_submission(tag);
+            } else {
+                self.endpoint.submissions.remove(tag);
+            }
             screen = Some(caller);
             data["tag"] = request["tag"].clone();
         } else if screen.is_none_or(|s| self.clients.get(&s).is_none_or(|c| c.peer != peer)) {
@@ -288,12 +366,6 @@ impl Hub {
         }
         let Some(id) = screen else { return };
         match string(&data, "event") {
-            "record" => {
-                let payload = &data["payload"];
-                self.endpoint
-                    .record(payload, peer, [&payload["sender"], &data["recipient"]]);
-                return;
-            }
             "offer" => {
                 self.endpoint.incoming.insert(
                     string(&data, "message").into(),
@@ -348,7 +420,11 @@ impl Hub {
         self.endpoint.online = false;
         self.endpoint.link.clear();
         self.endpoint.interrupted.clear();
-        self.endpoint.commands.clear();
+        for unsent in self.endpoint.commands.drain(..) {
+            self.endpoint
+                .submissions
+                .remove(string(&unsent["request"], "tag"));
+        }
         self.endpoint.peers.clear();
         for (message, incoming) in self.endpoint.incoming.drain() {
             if !incoming.handed
@@ -360,8 +436,9 @@ impl Hub {
             }
         }
         self.endpoint.challenges.clear();
-        for (_, (id, r)) in std::mem::take(&mut self.endpoint.calls) {
-            self.send(id, error("disconnected"), &r);
+        for (tag, (id, r)) in std::mem::take(&mut self.endpoint.calls) {
+            let result = self.endpoint.lost_call(&tag);
+            self.send(id, result, &r);
         }
         let mut notices = vec![];
         for t in self.endpoint.threads.values_mut() {
@@ -468,7 +545,8 @@ impl Hub {
             .drain()
             .filter(|key| self.peers.get(key).and_then(Peer::screen).is_some())
             .collect();
-        json!({"peers":peers,"commands":std::mem::take(&mut self.endpoint.commands),"closed":closed,"recover":recover,
+        let commands = std::mem::take(&mut self.endpoint.commands);
+        json!({"peers":peers,"commands":commands,"closed":closed,"recover":recover,
             "interrupted":interrupted})
     }
 }

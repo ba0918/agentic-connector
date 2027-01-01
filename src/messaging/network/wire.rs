@@ -117,24 +117,76 @@ pub fn connect(config: &Value) -> Result<Channel> {
 }
 
 pub fn write(s: &mut impl Write, value: &Value) -> Result<()> {
+    write_frames(s, value, 4096, 1)
+}
+
+// Ordinary length prefixes stay unchanged. Only authenticated batches may
+// set the high bit; no partial snapshot reaches the router.
+const MORE: u32 = 1 << 31;
+const FRAME: usize = crate::MAX_LINE * 4;
+const PARTS: usize = 16;
+
+pub(super) fn write_batch(s: &mut impl Write, value: &Value) -> Result<()> {
+    write_frames(s, value, FRAME, PARTS)
+}
+
+fn write_frames(s: &mut impl Write, value: &Value, limit: usize, parts: usize) -> Result<()> {
     let bytes = serde_json::to_vec(value)?;
-    s.write_all(&u32::try_from(bytes.len())?.to_be_bytes())?;
-    s.write_all(&bytes)?;
+    let mut chunks = bytes.chunks(limit);
+    ensure!(chunks.len() <= parts);
+    while let Some(chunk) = chunks.next() {
+        let size = u32::try_from(chunk.len())? | if chunks.len() > 0 { MORE } else { 0 };
+        s.write_all(&size.to_be_bytes())?;
+        s.write_all(chunk)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn large_batches_keep_snapshots_and_event_order_across_frames() -> Result<()> {
+    let rows: Vec<_> = (0..6)
+        .map(|n| json!({"id":n,"title":"あ".repeat(10)}))
+        .collect();
+    for batch in [
+        json!({"peers":rows,"commands":rows}),
+        json!({"peers":rows,"events":rows}),
+    ] {
+        let mut bytes = Vec::new();
+        write_frames(&mut bytes, &batch, 64, PARTS)?;
+        assert!(read_frames(&mut bytes.as_slice(), 64, 1).is_err());
+        assert!(read_frames(&mut &bytes[..bytes.len() - 1], 64, PARTS).is_err());
+        assert!(read_frames(&mut bytes.as_slice(), 64, 2).is_err());
+        write(&mut bytes, &json!({"peers":[]}))?;
+        let mut input = bytes.as_slice();
+        assert_eq!(read_frames(&mut input, 64, PARTS)?, batch);
+        assert_eq!(read_frames(&mut input, 64, PARTS)?, json!({"peers":[]}));
+        assert!(input.is_empty());
+    }
     Ok(())
 }
 
 pub fn read(s: &mut impl Read, limit: usize) -> Result<Value> {
-    read_frame(s, limit)
+    read_frames(s, limit, 1)
 }
 
-fn read_frame(s: &mut impl Read, limit: usize) -> Result<Value> {
-    let mut size = [0; 4];
-    s.read_exact(&mut size)?;
-    let size = u32::from_be_bytes(size) as usize;
-    ensure!(size <= limit);
-    let mut bytes = vec![0; size];
-    s.read_exact(&mut bytes)?;
-    Ok(serde_json::from_slice(&bytes)?)
+pub(super) fn read_batch(s: &mut impl Read) -> Result<Value> {
+    read_frames(s, FRAME, PARTS)
+}
+fn read_frames(s: &mut impl Read, limit: usize, parts: usize) -> Result<Value> {
+    let mut bytes = Vec::new();
+    for part in 1..=parts {
+        let mut size = [0; 4];
+        s.read_exact(&mut size)?;
+        let header = u32::from_be_bytes(size);
+        let size = (header & !MORE) as usize;
+        let more = header & MORE != 0;
+        ensure!(size > 0 && size <= limit && (!more || (part < parts && size == limit)));
+        ensure!(s.take(size as u64).read_to_end(&mut bytes)? == size);
+        if !more {
+            return Ok(serde_json::from_slice(&bytes)?);
+        }
+    }
+    anyhow::bail!("Incomplete batch")
 }
 
 // Retry only the unfinished read. Restarting a frame after a timeout would
@@ -180,7 +232,7 @@ pub(super) fn read_session(
         checked: std::time::Instant::now(),
         cancelled: false,
     };
-    let result = read_frame(&mut reader, crate::MAX_LINE * 4);
+    let result = read_batch(&mut reader);
     if reader.cancelled {
         Ok(None)
     } else {

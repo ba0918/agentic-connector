@@ -558,13 +558,13 @@ fn serve(
     let result = (|| -> Result<()> {
         wire::write(socket, &hello)?;
         loop {
-            let packet = wire::read(socket, crate::MAX_LINE * 4)?;
+            let packet = wire::read_batch(socket)?;
             if packet["leave"] == true || authenticate(&request)?.as_ref() != Some(&id) {
                 permanent = true;
                 return Ok(());
             }
             let reply = lock()?.exchange(&id, string(&request, "name"), &packet)?;
-            wire::write(socket, &reply)?;
+            wire::write_batch(socket, &reply)?;
         }
     })();
     lock()?.disconnect(&id, permanent);
@@ -630,7 +630,7 @@ fn session(
         if settings()?.as_ref() != Some(c) {
             return wire::write(&mut socket, &json!({"leave":true}));
         }
-        wire::write(&mut socket, &batch)?;
+        wire::write_batch(&mut socket, &batch)?;
         let Some(response) =
             wire::read_session(&mut socket, || Ok(settings()?.as_ref() != Some(c)))?
         else {

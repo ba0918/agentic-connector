@@ -6,13 +6,14 @@ pub(super) struct Endpoint {
     registration: String,
     name: String,
     epoch: String,
-    online: bool,
+    pub(super) online: bool,
     pub(super) peers: Vec<Value>,
     commands: Vec<Value>,
     calls: HashMap<String, (usize, Value)>,
     threads: HashMap<String, Mirror>,
     challenges: HashSet<String>,
     incoming: HashMap<String, Incoming>,
+    pub(super) interrupted: HashSet<String>,
 }
 
 struct Incoming {
@@ -328,6 +329,7 @@ impl Hub {
 
     fn interrupt(&mut self, permanent: bool) {
         self.endpoint.online = false;
+        self.endpoint.interrupted.clear();
         self.endpoint.commands.clear();
         self.endpoint.peers.clear();
         for (_, incoming) in self.endpoint.incoming.drain() {
@@ -432,6 +434,13 @@ impl Hub {
                 public
             })
             .collect();
-        json!({"peers":peers,"commands":std::mem::take(&mut self.endpoint.commands),"closed":closed,"recover":recover})
+        let interrupted: Vec<_> = self
+            .endpoint
+            .interrupted
+            .drain()
+            .filter(|key| self.peers.get(key).and_then(Peer::screen).is_some())
+            .collect();
+        json!({"peers":peers,"commands":std::mem::take(&mut self.endpoint.commands),"closed":closed,"recover":recover,
+            "interrupted":interrupted})
     }
 }

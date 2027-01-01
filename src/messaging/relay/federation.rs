@@ -249,6 +249,18 @@ impl Router {
                 self.hub.store_thread(t);
             }
         }
+        for local in packet["interrupted"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            let key = format!("{reg}:{local}");
+            if self.hub.peers.contains_key(&key) {
+                self.hub
+                    .depart(&key, usize::MAX, true, Departure::Disconnect);
+            }
+        }
         self.sync(reg, name, &packet["peers"])?;
         for cmd in packet["commands"].as_array().context("Missing commands")? {
             self.command(reg, cmd)?;
@@ -307,6 +319,46 @@ mod tests {
 
     fn snapshot(id: &str, proof: &str) -> Value {
         json!({"peers":[{"id":id,"product":"dsh","title":"same","cwd":"/work","views":{(proof):1}}],"commands":[]})
+    }
+
+    #[test]
+    fn last_view_reconnected_between_updates_waits_for_resume() -> Result<()> {
+        let mut local = Hub::default();
+        let mut router = Router::default();
+        router.open("desk")?;
+        let epoch = router.open("phone")?.to_owned();
+        let (socket, _read) = UnixStream::pair()?;
+        let view =
+            json!({"service":"web","session":"s","cwd":"/work","proof":"view","binding":"signed"});
+        local.add(1, socket.try_clone()?);
+        local.input(1, &json!({"product":"dsh"}));
+        let id = local.join(1, &view);
+        let initial = local.network(json!({"epoch":epoch,"id":"phone","name":"phone"}));
+        router.exchange("phone", "phone", &initial)?;
+        let sender = new_id();
+        let mut packet = snapshot(&sender, "view");
+        let to = router.exchange("desk", "desk", &packet)?["peers"][0]["id"].clone();
+        packet["commands"] = json!([{"peer":sender,"screen":1,"request":{"method":"send_message","params":{"to":to,"subject":"topic","text":"original"}}}]);
+        router.exchange("desk", "desk", &packet)?;
+        let t = router.hub.threads.values().next().unwrap();
+        let key = t.record.id.clone();
+        let message = t.record.last.clone();
+        let mut receipt = initial;
+        receipt["commands"] = json!([{"peer":id["id"],"screen":1,"request":{"method":"ready","params":{"message":message}}},
+            {"peer":id["id"],"screen":1,"request":{"method":"delivered","params":{"message":message}}}]);
+        router.exchange("phone", "phone", &receipt)?;
+        local.leave(1, false);
+        local.add(2, socket);
+        local.input(2, &json!({"product":"dsh"}));
+        assert_eq!(local.join(2, &view)["id"], id["id"]);
+        let mut batch = local.network(json!({}));
+        batch["commands"] = json!([{"peer":id["id"],"screen":2,"request":{"method":"reply","params":{"thread":key,"to_message":message,"kind":"answer","text":"too soon"}}}]);
+        router.exchange("phone", "phone", &batch)?;
+        let thread = &router.hub.threads[&key];
+        assert_eq!(thread.turn.label(), "disconnected");
+        assert_eq!(thread.record.last, message);
+        assert!(router.hub.can_resume(thread));
+        Ok(())
     }
 
     #[test]

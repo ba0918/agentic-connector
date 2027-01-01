@@ -218,7 +218,10 @@ fn consent(address: SocketAddr, name: &str) -> Result<()> {
         "Invalid machine name or address"
     );
     eprintln!(
-        "Hub: {address}\nMachine: {name}\n現在と今後の受信可能な会話のタイトルと絶対パスが全参加マシンに公開されます。Hubは中継する件名と本文を読めます。\n同意しますか？ [yes/no]"
+        "Hub: {address}\nMachine: {name}\n\
+         All registered machines can see the titles and absolute paths of all current and future conversations that can receive messages.\n\
+         The Hub can read the subjects and contents of messages it relays.\n\
+         Do you agree? [yes/no]"
     );
     let mut answer = String::new();
     io::stdin().read_line(&mut answer)?;
@@ -235,7 +238,7 @@ fn invitation() -> Result<Value> {
             .remove(LocalFlags::ECHO | LocalFlags::ECHONL);
         tcsetattr(&input, SetArg::TCSANOW, &mode)?;
     }
-    eprint!("招待: ");
+    eprint!("Invitation: ");
     let mut line = String::new();
     let result = input.read_line(&mut line);
     if let Some(mode) = original {
@@ -277,10 +280,10 @@ fn join() -> Result<()> {
     };
     register().map_err(|_| {
         anyhow::anyhow!(
-            "登録を確認できません。Hubで hub revoke {name} を実行し、再招待してください"
+            "Could not confirm registration. Run `agentic-connector hub revoke {name}` on the Hub, then issue a new invitation."
         )
     })?;
-    println!("登録完了: {name}");
+    println!("Registered: {name}");
     Ok(())
 }
 
@@ -494,7 +497,7 @@ pub fn hub(action: HubCommand) -> Result<()> {
             save(HUB, &c)?;
             let invite = json!({"address":c["address"],"pin":c["pin"],"name":name,"secret":secret});
             println!(
-                "招待: {}",
+                "Invitation: {}",
                 openssl::base64::encode_block(invite.to_string().as_bytes())
             );
         }

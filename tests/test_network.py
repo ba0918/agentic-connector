@@ -57,19 +57,25 @@ class Network(MessagingCase):
 
     def invite(self, name):
         self.machine("desk")
-        return self.run_cli("hub", "invite", name).removeprefix("招待: ") + "\n"
+        output = self.run_cli("hub", "invite", name)
+        self.assertTrue(output.startswith("Invitation: "))
+        return output.removeprefix("Invitation: ") + "\n"
 
     def join(self, name):
         invitation = self.invite(name)
         path = self.machine(name)
         result = self.command("network", "join", data=invitation + "yes\n")
-        self.assertIn(f"登録完了: {name}", result)
+        self.assertIn(f"Registered: {name}", result)
         self.assertNotIn(invitation.strip(), result)
         return path
 
     def test_consent_registration_restart_and_revocation(self):
         desk = self.machine("desk")
-        self.command(*self.start, data="no\n", success=False)
+        prompt = self.command(*self.start, data="no\n", success=False)
+        self.assertIn("All registered machines", prompt)
+        self.assertIn("titles and absolute paths", prompt)
+        self.assertIn("The Hub can read", prompt)
+        self.assertIn("Do you agree? [yes/no]", prompt)
         self.assertFalse((desk / "hub.json").exists())
         hub = self.launch()
         self.command(*self.start, success=False)
@@ -260,14 +266,14 @@ class Network(MessagingCase):
         self.addCleanup(os.close, slave)
         with subprocess.Popen(self.sandbox+self.cli+["network","join"], env=self.env, cwd=self.work,
                               stdin=slave, stdout=subprocess.PIPE, stderr=slave) as p:
-            self.assertIn("招待:", os.read(master, 4096).decode())
+            self.assertIn("Invitation:", os.read(master, 4096).decode())
             os.write(master, invitation.encode())
             output = b""
             while self.address.encode() not in output or b"terminal" not in output:
                 output += os.read(master, 4096)
             self.assertNotIn(invitation.strip().encode(), output)
             os.write(master,b"yes\n")
-            self.assertIn("登録完了",p.communicate()[0].decode())
+            self.assertIn("Registered: terminal", p.communicate()[0].decode())
 
     def authenticated_channel(self,name):
         node=json.loads((self.join(name)/"node.json").read_text())

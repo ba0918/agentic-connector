@@ -86,8 +86,8 @@ Codex（0.180.0 で確認）はターミナルで開いた対話セッション�
    agentic-connector hub start --listen 192.0.2.10:7443 --name desk
    ```
 
-2. Hubの別の端末で `agentic-connector hub invite laptop` を実行する。`招待:` の後の文字列だけを安全な経路で渡す。Hubの証明書の指紋と、10分間に一度だけ使える秘密が含まれる。マシンごとに異なる名前を使う。
-3. 参加側で `agentic-connector network join` を実行し、`招待:` に招待を貼り付ける。入力は表示されない。確認後に `yes` と入力する。`agentic-connector network status` で `Hub: 192.0.2.10:7443 connected` と `Machine: laptop` を確認する。証明書が一致しなければ接続を止め、別の経路でHubを確認する。登録結果が不明な場合や設定の保存に失敗した場合は、Hubで `agentic-connector hub revoke laptop` を実行してから再招待する。
+2. Hubの別の端末で `agentic-connector hub invite laptop` を実行する。`Invitation:` の後の文字列だけを安全な経路で渡す。Hubの証明書の指紋と、10分間に一度だけ使える秘密が含まれる。マシンごとに異なる名前を使う。
+3. 参加側で `agentic-connector network join` を実行し、`Invitation:` に招待を貼り付ける。入力は表示されない。確認後に `yes` と入力する。`agentic-connector network status` で `Hub: 192.0.2.10:7443 connected` と `Machine: laptop` を確認する。証明書が一致しなければ接続を止め、別の経路でHubを確認する。登録結果が不明な場合や設定の保存に失敗した場合は、Hubで `agentic-connector hub revoke laptop` を実行してから再招待する。
 4. メインに `peers` を頼み、マシン名、製品、作業場所、タイトルで相手を指定して送信する。閲覧記録には各端末で確認できた発言が残る。各自の作業場所と閲覧IDで参照でき、片方で削除しても相手の記録は残る。
 
 参加側ではオフラインでも `agentic-connector network leave` で離脱できる。Hub側に残る登録や未使用の招待は `agentic-connector hub revoke laptop` で無効にする。HubはCtrl+Cで停止する。同じ設定で再起動すれば確認入力も再招待も不要。初回の同意後は [systemdユーザーサービスの例](examples/systemd/agentic-connector-hub.service) の実行ファイル、IP、名前を同じ設定に合わせて使える。自動導入はしない。`${XDG_CONFIG_HOME:-$HOME/.config}/agentic-connector/network/` のファイルは各マシンで本人だけが読める状態に保つ。

@@ -78,6 +78,7 @@ impl Hub {
             self.store_thread(t);
         }
         if !self.peers.contains_key(me) {
+            self.endpoint.retire(me);
             self.closed
                 .retain(|_, t| t.parties.iter().any(|peer| self.peers.contains_key(peer)));
         }

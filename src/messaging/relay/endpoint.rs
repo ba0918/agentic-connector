@@ -16,6 +16,8 @@ pub(super) struct Endpoint {
     challenges: HashMap<(String, usize), Instant>,
     incoming: HashMap<String, Incoming>,
     pub(super) interrupted: HashSet<String>,
+    retired_closes: HashSet<String>,
+    sent_closes: Vec<String>,
 }
 
 struct Submission {
@@ -131,6 +133,40 @@ impl Mirror {
 }
 
 impl Endpoint {
+    pub(super) fn retire(&mut self, local: &str) {
+        self.incoming.retain(|_, input| input.peer != local);
+        self.threads.retain(|key, t| {
+            if t.local != local || t.status["state"] != "closed" {
+                return true;
+            }
+            if t.closed_here {
+                self.retired_closes.insert(key.clone());
+            }
+            false
+        });
+    }
+
+    pub(super) fn finish(&mut self) {
+        for (key, mut t) in self.threads.drain() {
+            if t.status["state"] != "closed" {
+                t.stop("disconnected", true);
+            } else if t.closed_here {
+                self.retired_closes.insert(key);
+            }
+        }
+        self.incoming.clear();
+    }
+
+    fn acknowledge_closes(&mut self) {
+        for key in self.sent_closes.drain(..) {
+            self.retired_closes.remove(&key);
+            if let Some(t) = self.threads.get_mut(&key) {
+                t.closed_here = false;
+                t.lost = None;
+            }
+        }
+    }
+
     fn translate(&self, data: &mut Value) {
         if let Some((reg, local)) = string(data, "next").split_once(':')
             && reg == self.registration
@@ -329,20 +365,26 @@ impl Hub {
     }
 
     fn network_event(&mut self, mut item: Value) {
-        if item["sync"].is_object() {
-            self.endpoint.translate(&mut item["sync"]);
-        }
         if let Some(key) = item["lost"].as_str() {
             if let Some(t) = self.endpoint.threads.get_mut(key) {
                 t.stop("disconnected", true);
             }
             return;
         }
-        if let Some(key) = item["sync"]["thread"].as_str()
-            && let Some(t) = self.endpoint.threads.get_mut(key)
-        {
-            t.update(item["sync"].take());
-            t.lost = None;
+        if item["sync"].is_object() {
+            self.endpoint.translate(&mut item["sync"]);
+            let status = item["sync"].take();
+            if status["delivery"] != "pending" {
+                self.endpoint.incoming.remove(string(&status, "message"));
+            }
+            let key = string(&status, "thread").to_owned();
+            if let Some(t) = self.endpoint.threads.get_mut(&key) {
+                t.update(status);
+                t.lost = None;
+                if t.status["state"] == "closed" && !self.peers.contains_key(&t.local) {
+                    self.endpoint.threads.remove(&key);
+                }
+            }
             return;
         }
         let mut data = item["data"].take();
@@ -465,6 +507,15 @@ impl Hub {
                 notices.push((t.local.clone(), notice));
             }
         }
+        self.endpoint.threads.retain(|key, t| {
+            if self.peers.contains_key(&t.local) {
+                return true;
+            }
+            if t.closed_here {
+                self.endpoint.retired_closes.insert(key.clone());
+            }
+            false
+        });
         for (peer, notice) in notices {
             for id in self.views(&peer) {
                 self.send(id, notice.clone(), &Value::Null);
@@ -484,6 +535,8 @@ impl Hub {
                 self.interrupt(changed || reply["revoked"] == true);
             }
             if changed {
+                self.endpoint.retired_closes.clear();
+                self.endpoint.sent_closes.clear();
                 for t in self.endpoint.threads.values_mut() {
                     t.closed_here = false;
                     t.lost = None;
@@ -498,6 +551,7 @@ impl Hub {
             self.endpoint.link = string(&reply, "link").into();
             self.endpoint.online = true;
         } else {
+            self.endpoint.acknowledge_closes();
             self.endpoint.peers = reply["peers"]
                 .take()
                 .as_array()
@@ -509,13 +563,17 @@ impl Hub {
                 }
             }
         }
-        let mut closed = vec![];
         let mut recover = vec![];
-        for (key, t) in &mut self.endpoint.threads {
-            if reconnect && t.closed_here {
-                closed.push(key);
-            } else if reconnect && (t.status["state"] != "closed" || t.lost.is_some()) {
-                recover.push(key);
+        if reconnect || !self.endpoint.retired_closes.is_empty() {
+            self.endpoint.sent_closes = self.endpoint.retired_closes.iter().cloned().collect();
+        }
+        if reconnect {
+            for (key, t) in &self.endpoint.threads {
+                if t.closed_here {
+                    self.endpoint.sent_closes.push(key.clone());
+                } else if t.status["state"] != "closed" || t.lost.is_some() {
+                    recover.push(key);
+                }
             }
         }
         let peers: Vec<_> = self
@@ -546,7 +604,7 @@ impl Hub {
             .filter(|key| self.peers.get(key).and_then(Peer::screen).is_some())
             .collect();
         let commands = std::mem::take(&mut self.endpoint.commands);
-        json!({"peers":peers,"commands":commands,"closed":closed,"recover":recover,
+        json!({"peers":peers,"commands":commands,"closed":self.endpoint.sent_closes,"recover":recover,
             "interrupted":interrupted})
     }
 }

@@ -388,6 +388,7 @@ impl Hub {
         // Keep the socket alive until the final state has been persisted.
         let departing = self.clients.remove(&id);
         if self.clients.is_empty() {
+            self.endpoint.finish();
             for t in self.threads.values_mut() {
                 t.turn.state = State::Closed;
                 t.persist();

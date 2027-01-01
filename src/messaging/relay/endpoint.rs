@@ -230,6 +230,29 @@ impl Mirror {
 }
 
 impl Endpoint {
+    fn unconfirmed_control(
+        &mut self,
+        local: &str,
+        key: &str,
+        method: &str,
+        args: &Value,
+    ) -> Option<Value> {
+        let proposal = self
+            .unconfirmed
+            .get(key)?
+            .iter()
+            .find(|s| s.local == local && s.event["kind"] == "proposal")?;
+        if method == "thread_control" && args["action"] == "close" {
+            self.pending_closes.insert(key.into());
+        } else if method != "thread_status" || !self.pending_closes.contains(key) {
+            return Some(error("unavailable"));
+        }
+        Some(
+            json!({"thread":key,"message":proposal.event["message"],"state":"closed",
+            "reason":"closed_by_user","delivery":"unknown","next":null,"recorded":false,"activity_id":null}),
+        )
+    }
+
     pub(super) fn retire(&mut self, local: &str) {
         self.unconfirmed
             .retain(|_, group| !group.iter().any(|s| s.local == local));
@@ -423,7 +446,11 @@ impl Hub {
             }
         } else if tool && matches!(method, "thread_control" | "thread_status" | "reply") {
             let Some(t) = net.threads.get_mut(key).filter(|t| t.local == *me) else {
-                return false;
+                let Some(result) = net.unconfirmed_control(me, key, method, args) else {
+                    return false;
+                };
+                self.send(id, result, r);
+                return true;
             };
             if !net.online
                 || (t.status["state"] == "closed"

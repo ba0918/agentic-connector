@@ -747,6 +747,32 @@ class Network(MessagingCase):
     def test_reply_without_hub_ack_keeps_identity_and_archive(self):
         self.lost_acceptance("reply")
 
+    def test_close_unconfirmed_proposal_offline(self):
+        desk,phone,dest=self.reply_loss_pair("send_message")
+        phone.write(method="send_message",params={"to":self.find(phone,"desk"),
+                                                  "subject":"discussion","text":"proposal"})
+        self.assertTrue(self.dropped.wait(5))
+        accepted=self.accept(desk)
+        self.release.set()
+        self.assertEqual(desk.read()["state"],"disconnected")
+        result=phone.read()
+        key=result["thread"]
+        self.assertEqual(key,accepted["thread"])
+        self.assertEqual(result["delivery"],"unknown")
+        closed=phone.call("thread_control",thread=key,action="close")
+        self.assertEqual(closed.get("state"),"closed")
+        self.assertEqual(closed["message"],accepted["message"])
+        self.assertEqual(phone.call("thread_status",thread=key)["state"],"closed")
+        self.link()
+        self.assertEqual(desk.read()["state"],"closed")
+        self.assertEqual(dest,self.find(desk,"phone"))
+        self.assertIn("error",desk.call("thread_control",thread=key,action="resume"))
+        notice=phone.read()
+        self.assertEqual((notice["state"],notice["delivery"]),("closed","delivered"))
+        self.machine("phone")
+        items=self.connect()("activity",cwd=str(self.work),id=notice["activity_id"])["items"]
+        self.assertEqual([(i["text"],i["status"]) for i in items],[("proposal","delivered")])
+
     def test_already_open_conversation_and_later_screen_while_other_link_is_down(self):
         desk,phone,dest = self.relay_pair()
         self.machine("tablet")

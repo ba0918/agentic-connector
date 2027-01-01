@@ -44,6 +44,16 @@ enum Scope {
     disable_help_subcommand = true
 )]
 enum Cli {
+    /// Start a trusted messaging hub or manage registrations
+    Hub {
+        #[command(subcommand)]
+        action: messaging::network::HubCommand,
+    },
+    /// Manage participation in cross-machine messaging
+    Network {
+        #[command(subcommand)]
+        action: messaging::network::NodeCommand,
+    },
     /// Register destinations from a JSON array of MCP register arguments
     Register {
         /// Path to the array, or - for stdin
@@ -126,6 +136,8 @@ async fn main() -> Result<ExitCode> {
         let _ = activity::Store::open();
     }
     match cli {
+        Cli::Hub { action } => messaging::network::hub(action)?,
+        Cli::Network { action } => messaging::network::node(action)?,
         Cli::Register {
             file,
             project,

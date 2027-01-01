@@ -1,0 +1,343 @@
+mod wire;
+
+use super::{Value, json};
+use crate::storage;
+use anyhow::{Context, Result, bail, ensure};
+use clap::Subcommand;
+use std::{
+    fs::{self, File},
+    io::{self, IsTerminal, Write},
+    net::{SocketAddr, TcpListener, TcpStream},
+    os::unix::fs::MetadataExt,
+    path::PathBuf,
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Subcommand)]
+pub enum HubCommand {
+    Start {
+        #[arg(long)]
+        listen: SocketAddr,
+        #[arg(long)]
+        name: String,
+    },
+    Invite {
+        name: String,
+    },
+    Revoke {
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum NodeCommand {
+    Join,
+    Status,
+    Leave,
+}
+
+fn string<'a>(v: &'a Value, key: &str) -> &'a str {
+    v[key].as_str().unwrap_or_default()
+}
+
+fn token() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+fn now() -> Result<u64> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
+}
+
+fn path() -> Result<PathBuf> {
+    Ok(storage::config()?.join(crate::NAME).join("network"))
+}
+
+fn private(m: &fs::Metadata) -> Result<()> {
+    ensure!(
+        m.uid() == nix::unistd::Uid::effective().as_raw() && m.mode() & 0o077 == 0,
+        "Private network settings required"
+    );
+    Ok(())
+}
+
+fn lock() -> Result<File> {
+    let dir = path()?;
+    let lock = storage::lock_settings_dir(&dir)?;
+    ensure!(dir.symlink_metadata()?.is_dir());
+    private(&lock.metadata()?)?;
+    Ok(lock)
+}
+
+fn load(role: &str) -> Result<Option<Value>> {
+    let dir = path()?;
+    let file = dir.join(role);
+    if !file.try_exists()? {
+        return Ok(None);
+    }
+    let m = dir.symlink_metadata()?;
+    ensure!(m.is_dir());
+    private(&m)?;
+    let m = file.symlink_metadata()?;
+    ensure!(m.is_file());
+    private(&m)?;
+    Ok(Some(serde_json::from_slice(&fs::read(file)?)?))
+}
+
+fn save(role: &str, value: &Value) -> Result<()> {
+    Ok(storage::replace_private(
+        &path()?.join(role),
+        &value.to_string(),
+    )?)
+}
+
+const HUB: &str = "hub.json";
+const NODE: &str = "node.json";
+
+fn registry() -> Result<Value> {
+    load(HUB)?.context("Hub not configured")
+}
+
+fn valid(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || "-_.".contains(c))
+}
+
+fn consent(address: SocketAddr, name: &str) -> Result<()> {
+    ensure!(
+        valid(name) && !address.ip().is_unspecified() && address.port() != 0,
+        "Invalid machine name or address"
+    );
+    eprintln!(
+        "Hub: {address}\nMachine: {name}\n現在と今後の受信可能な会話のタイトルと絶対パスが全参加マシンに公開されます。Hubは中継する件名と本文を読めます。\n同意しますか？ [yes/no]"
+    );
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    ensure!(answer.trim() == "yes", "Consent required");
+    Ok(())
+}
+
+fn invitation() -> Result<Value> {
+    use nix::sys::termios::{LocalFlags, SetArg, tcgetattr, tcsetattr};
+    let input = io::stdin();
+    let original = input.is_terminal().then(|| tcgetattr(&input)).transpose()?;
+    if let Some(mut mode) = original.clone() {
+        mode.local_flags
+            .remove(LocalFlags::ECHO | LocalFlags::ECHONL);
+        tcsetattr(&input, SetArg::TCSANOW, &mode)?;
+    }
+    eprint!("招待: ");
+    let mut line = String::new();
+    let result = input.read_line(&mut line);
+    if let Some(mode) = original {
+        tcsetattr(&input, SetArg::TCSANOW, &mode)?;
+    }
+    eprintln!();
+    result?;
+    let bytes = openssl::base64::decode_block(line.trim())?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn join() -> Result<()> {
+    ensure!(
+        load(HUB)?.is_none() && load(NODE)?.is_none(),
+        "Already configured"
+    );
+    let invite = invitation().map_err(|_| anyhow::anyhow!("Invalid invitation"))?;
+    let name = string(&invite, "name");
+    let address = string(&invite, "address").parse()?;
+    consent(address, name)?;
+    let _guard = lock()?;
+    ensure!(
+        load(HUB)?.is_none() && load(NODE)?.is_none(),
+        "Already configured"
+    );
+    let mut socket = wire::connect(&invite)
+        .map_err(|_| anyhow::anyhow!("Hub unavailable or certificate mismatch"))?;
+    let mut register = || -> Result<()> {
+        wire::write(
+            &mut socket,
+            &json!({"op":"join","name":name,"secret":invite["secret"]}),
+        )?;
+        let registration = wire::read(&mut socket, 4096)?;
+        ensure!(registration["auth"].is_string() && registration["id"].is_string());
+        let node = json!({"address":address.to_string(),"pin":invite["pin"],"name":name,
+            "auth":registration["auth"],"id":registration["id"]});
+        if let Err(err) = save(NODE, &node) {
+            let _ = fs::remove_file(path()?.join(NODE));
+            return Err(err);
+        }
+        Ok(())
+    };
+    register().map_err(|_| {
+        anyhow::anyhow!(
+            "登録を確認できません。Hubで hub revoke {name} を実行し、再招待してください"
+        )
+    })?;
+    println!("登録完了: {name}");
+    Ok(())
+}
+
+fn status(config: &Value) -> Result<Value> {
+    let mut socket = wire::connect(config)?;
+    wire::write(
+        &mut socket,
+        &json!({"op":"status","name":config["name"],"auth":config["auth"]}),
+    )?;
+    wire::read(&mut socket, 4096)
+}
+
+pub fn node(action: NodeCommand) -> Result<()> {
+    match action {
+        NodeCommand::Join => join()?,
+        NodeCommand::Leave => {
+            let _guard = lock()?;
+            ensure!(load(NODE)?.is_some(), "No node registration");
+            fs::remove_file(path()?.join(NODE))?;
+        }
+        NodeCommand::Status => {
+            if let Some(c) = load(NODE)?.or(load(HUB)?) {
+                let reply = status(&c).unwrap_or_else(|_| json!({"state":"disconnected"}));
+                println!(
+                    "Hub: {} {}\nMachine: {}",
+                    string(&c, "address"),
+                    string(&reply, "state"),
+                    string(&c, "name")
+                );
+            } else {
+                println!("Hub: unconfigured");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn setup(address: SocketAddr, name: &str) -> Result<Value> {
+    ensure!(load(NODE)?.is_none(), "Already a node");
+    if let Some(c) = load(HUB)? {
+        ensure!(
+            c["address"] == address.to_string() && c["name"] == name,
+            "Different Hub configuration"
+        );
+        return Ok(c);
+    }
+    drop(lock()?);
+    consent(address, name)?;
+    let _guard = lock()?;
+    ensure!(
+        load(NODE)?.is_none() && load(HUB)?.is_none(),
+        "Already configured"
+    );
+    let mut c = wire::identity()?;
+    c["address"] = json!(address.to_string());
+    c["name"] = json!(name);
+    c["auth"] = json!(token());
+    c["id"] = json!(token());
+    c["members"] = json!({});
+    save(HUB, &c)?;
+    Ok(c)
+}
+
+fn unused(entry: &Value, time: u64) -> bool {
+    entry.is_null() || entry["expires"].as_u64().is_some_and(|end| time >= end)
+}
+
+pub fn hub(action: HubCommand) -> Result<()> {
+    match action {
+        HubCommand::Start { listen, name } => {
+            let config = setup(listen, &name)?;
+            let listener = TcpListener::bind(listen)?;
+            let tls = wire::acceptor(&config)?;
+            println!("Hub: {listen} ({name})");
+            io::stdout().flush()?;
+            for socket in listener.incoming() {
+                let socket = socket?;
+                let tls = tls.clone();
+                thread::spawn(move || {
+                    if wire::configure(&socket).is_ok()
+                        && let Ok(mut channel) = tls.accept(socket)
+                    {
+                        let _ = serve(&mut channel);
+                    }
+                });
+            }
+        }
+        HubCommand::Invite { name } => {
+            let _guard = lock()?;
+            let mut c = registry()?;
+            let time = now()?;
+            ensure!(
+                valid(&name) && c["name"] != name && unused(&c["members"][&name], time),
+                "Invalid or occupied name"
+            );
+            let secret = token();
+            c["members"][&name] = json!({"secret":secret,"expires":time+600});
+            save(HUB, &c)?;
+            let invite = json!({"address":c["address"],"pin":c["pin"],"name":name,"secret":secret});
+            println!(
+                "招待: {}",
+                openssl::base64::encode_block(invite.to_string().as_bytes())
+            );
+        }
+        HubCommand::Revoke { name } => {
+            let _guard = lock()?;
+            let mut c = registry()?;
+            ensure!(
+                c["members"]
+                    .as_object_mut()
+                    .and_then(|v| v.remove(&name))
+                    .is_some(),
+                "Unknown registration"
+            );
+            save(HUB, &c)?;
+        }
+    }
+    Ok(())
+}
+
+fn matches_secret(entry: &Value, request: &Value, field: &str) -> bool {
+    let expected = string(entry, field).as_bytes();
+    let actual = string(request, field).as_bytes();
+    expected.len() == 32 && actual.len() == 32 && openssl::memcmp::eq(expected, actual)
+}
+
+fn register(request: &Value) -> Result<Value> {
+    let _guard = lock()?;
+    let mut c = registry()?;
+    let name = string(request, "name");
+    let entry = &mut c["members"][name];
+    ensure!(!unused(entry, now()?) && matches_secret(entry, request, "secret"));
+    let registration = json!({"auth":token(),"id":token()});
+    *entry = registration.clone();
+    save(HUB, &c)?;
+    Ok(registration)
+}
+
+fn authenticate(request: &Value) -> Result<String> {
+    let c = registry()?;
+    let name = string(request, "name");
+    let entry = if c["name"] == name {
+        &c
+    } else {
+        &c["members"][name]
+    };
+    ensure!(matches_secret(entry, request, "auth"));
+    Ok(string(entry, "id").into())
+}
+
+fn serve(socket: &mut wire::Channel) -> Result<()> {
+    let request = wire::read(socket, 4096)?;
+    if request["op"] == "join" {
+        return wire::write(socket, &register(&request)?);
+    }
+    let Ok(_id) = authenticate(&request) else {
+        return wire::write(socket, &json!({"state":"revoked"}));
+    };
+    if request["op"] == "status" {
+        return wire::write(socket, &json!({"state":"connected"}));
+    }
+    bail!("Unknown request")
+}

@@ -399,21 +399,62 @@ class Network(MessagingCase):
         self.join("phone")
         phone=self.screen("phone")
         dest=self.find(desk,"phone")
-        key=desk.call("send_message",to=dest,subject="s",text="first")["thread"]
+        source=self.find(phone,"desk")
+        proposal=desk.call("send_message",to=dest,subject="s",text="first")
+        key=proposal["thread"]
         self.accept(phone)
         self.assertEqual(desk.call("thread_status",thread=key)["delivery"],"delivered")
         hub=self.machine("desk")/"hub.json"
         backup=hub.rename(hub.with_suffix(".saved"))
         try:
-            for screen in (desk,phone):
-                self.assertEqual(screen.read()["state"],"disconnected")
-                self.assertEqual(screen.call("peers")["items"],[])
+            self.expect_settings_disconnect(key,desk,phone)
             self.assertIn(" disconnected",self.run_cli("network","status"))
         finally:
             backup.rename(hub)
-        self.assertEqual(dest,self.find(desk,"phone"))
-        self.assertEqual(desk.resume(key,phone)["state"],"open")
+        self.resume_after_settings_recovery(desk,phone,source,dest,proposal)
         self.finish_recovered_thread(desk,phone,key)
+
+    def expect_settings_disconnect(self,key,*screens):
+        for screen in screens:
+            notice=screen.read()
+            self.assertEqual(notice.get("event"),"notice",notice)
+            self.assertEqual(notice.get("thread"),key,notice)
+            self.assertEqual(notice.get("state"),"disconnected",notice)
+            self.assertEqual(screen.call("peers")["items"],[])
+
+    def expect_recovery_state(self,desk,phone,proposal,state):
+        for screen in (desk,phone):
+            status=screen.call("thread_status",thread=proposal["thread"])
+            self.assertNotIn("event",status)
+            self.assertEqual(status.get("thread"),proposal["thread"],status)
+            self.assertEqual(status.get("state"),state,status)
+            self.assertEqual(status.get("message"),proposal["message"],status)
+
+    def resume_after_settings_recovery(self,desk,phone,source,dest,proposal):
+        key=proposal["thread"]
+        self.assertEqual(self.find(desk,"phone"),dest)
+        self.assertEqual(self.find(phone,"desk"),source)
+        self.expect_recovery_state(desk,phone,proposal,"disconnected")
+
+        desk.write(method="thread_control",params={"thread":key,"action":"resume"})
+        check=phone.read()
+        self.assertEqual(check.get("event"),"verify",check)
+        self.assertIs(check.get("resume"),True,check)
+        self.assertEqual(check.get("to"),phone.id,check)
+        self.assertTrue(check.get("challenge"),check)
+        phone.write(method="verified",params={"challenge":check["challenge"],"active":True})
+        control=phone.read()
+        self.assertEqual(control.get("event"),"resume",control)
+        self.assertEqual(control.get("thread"),key,control)
+        self.assertEqual(control.get("to"),phone.id,control)
+        self.assertEqual(control.get("to_message"),proposal["message"],control)
+        self.assertTrue(control.get("control"),control)
+        phone.write(method="continued",params={"thread":key,"control":control["control"],"status":"delivered"})
+        result=desk.read()
+        self.assertNotIn("event",result)
+        self.assertEqual(result.get("thread"),key,result)
+        self.assertEqual(result.get("state"),"open",result)
+        self.expect_recovery_state(desk,phone,proposal,"open")
 
     def finish_recovered_thread(self,desk,phone,key):
         # Finish both archives before teardown removes the isolated accounts.
@@ -429,7 +470,9 @@ class Network(MessagingCase):
         node=self.join("phone")/"node.json"
         phone=self.screen("phone")
         dest=self.find(desk,"phone")
-        key=desk.call("send_message",to=dest,subject="s",text="first")["thread"]
+        source=self.find(phone,"desk")
+        proposal=desk.call("send_message",to=dest,subject="s",text="first")
+        key=proposal["thread"]
         self.accept(phone)
         hub=self.machine("desk")/"hub.json"
         cases=[(node,None,None),(hub,None,None)]
@@ -446,15 +489,12 @@ class Network(MessagingCase):
             else:
                 path.write_bytes(b"{")
             try:
-                for screen in (phone,desk):
-                    self.assertEqual(screen.read()["state"],"disconnected")
-                    self.assertEqual(screen.call("peers")["items"],[])
+                self.expect_settings_disconnect(key,phone,desk)
                 self.machine("phone")
                 self.assertIn(" disconnected",self.run_cli("network","status"))
             finally:
                 path.write_bytes(saved)
-            self.assertEqual(dest,self.find(desk,"phone"))
-            self.assertEqual(desk.resume(key,phone)["state"],"open")
+            self.resume_after_settings_recovery(desk,phone,source,dest,proposal)
         self.finish_recovered_thread(desk,phone,key)
 
     def test_offline_leave(self):

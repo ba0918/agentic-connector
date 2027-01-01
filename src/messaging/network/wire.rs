@@ -117,34 +117,68 @@ pub fn connect(config: &Value) -> Result<Channel> {
 }
 
 pub fn write(s: &mut impl Write, value: &Value) -> Result<()> {
-    write_frames(s, value, 4096, 1)
+    write_frames(s, value, 4096, false)
 }
 
 // Ordinary length prefixes stay unchanged. Only authenticated batches may
 // set the high bit; no partial snapshot reaches the router.
 const MORE: u32 = 1 << 31;
 const FRAME: usize = crate::MAX_LINE * 4;
-const PARTS: usize = 16;
 
 pub(super) fn write_batch(s: &mut impl Write, value: &Value) -> Result<()> {
-    write_frames(s, value, FRAME, PARTS)
+    write_frames(s, value, FRAME, true)
 }
 
-fn write_frames(s: &mut impl Write, value: &Value, limit: usize, parts: usize) -> Result<()> {
-    let bytes = serde_json::to_vec(value)?;
-    let mut chunks = bytes.chunks(limit);
-    ensure!(chunks.len() <= parts);
-    while let Some(chunk) = chunks.next() {
-        let size = u32::try_from(chunk.len())? | if chunks.len() > 0 { MORE } else { 0 };
-        s.write_all(&size.to_be_bytes())?;
-        s.write_all(chunk)?;
+struct Frames<W> {
+    out: W,
+    bytes: Vec<u8>,
+    limit: usize,
+    batch: bool,
+}
+impl<W: Write> Frames<W> {
+    fn send(&mut self, flag: u32) -> io::Result<()> {
+        let header = u32::try_from(self.bytes.len()).map_err(io::Error::other)? | flag;
+        self.out.write_all(&header.to_be_bytes())?;
+        self.out.write_all(&self.bytes)?;
+        self.bytes.clear();
+        Ok(())
     }
+}
+impl<W: Write> Write for Frames<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        // Only a subsequent byte proves that a full frame is not the last one.
+        if self.bytes.len() == self.limit {
+            if !self.batch {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            self.send(MORE)?;
+        }
+        let n = buf.len().min(self.limit - self.bytes.len());
+        self.bytes.extend_from_slice(&buf[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+fn write_frames(s: &mut impl Write, value: &Value, limit: usize, batch: bool) -> Result<()> {
+    let mut output = Frames {
+        out: s,
+        bytes: Vec::new(),
+        limit,
+        batch,
+    };
+    serde_json::to_writer(&mut output, value)?;
+    output.send(0)?;
     Ok(())
 }
 
 #[test]
 fn large_batches_keep_snapshots_and_event_order_across_frames() -> Result<()> {
-    let rows: Vec<_> = (0..6)
+    let rows: Vec<_> = (0..24)
         .map(|n| json!({"id":n,"title":"あ".repeat(10)}))
         .collect();
     for batch in [
@@ -152,41 +186,71 @@ fn large_batches_keep_snapshots_and_event_order_across_frames() -> Result<()> {
         json!({"peers":rows,"events":rows}),
     ] {
         let mut bytes = Vec::new();
-        write_frames(&mut bytes, &batch, 64, PARTS)?;
-        assert!(read_frames(&mut bytes.as_slice(), 64, 1).is_err());
-        assert!(read_frames(&mut &bytes[..bytes.len() - 1], 64, PARTS).is_err());
-        assert!(read_frames(&mut bytes.as_slice(), 64, 2).is_err());
+        write_frames(&mut bytes, &batch, 64, true)?;
+        assert!(read(&mut bytes.as_slice(), 64).is_err());
+        assert!(read_frames(&mut &bytes[..bytes.len() - 1], 64, true).is_err());
         write(&mut bytes, &json!({"peers":[]}))?;
         let mut input = bytes.as_slice();
-        assert_eq!(read_frames(&mut input, 64, PARTS)?, batch);
-        assert_eq!(read_frames(&mut input, 64, PARTS)?, json!({"peers":[]}));
+        assert_eq!(read_frames(&mut input, 64, true)?, batch);
+        assert_eq!(read_frames(&mut input, 64, true)?, json!({"peers":[]}));
         assert!(input.is_empty());
     }
     Ok(())
 }
 
 pub fn read(s: &mut impl Read, limit: usize) -> Result<Value> {
-    read_frames(s, limit, 1)
+    read_frames(s, limit, false)
 }
 
 pub(super) fn read_batch(s: &mut impl Read) -> Result<Value> {
-    read_frames(s, FRAME, PARTS)
+    read_frames(s, FRAME, true)
 }
-fn read_frames(s: &mut impl Read, limit: usize, parts: usize) -> Result<Value> {
-    let mut bytes = Vec::new();
-    for part in 1..=parts {
-        let mut size = [0; 4];
-        s.read_exact(&mut size)?;
-        let header = u32::from_be_bytes(size);
-        let size = (header & !MORE) as usize;
-        let more = header & MORE != 0;
-        ensure!(size > 0 && size <= limit && (!more || (part < parts && size == limit)));
-        ensure!(s.take(size as u64).read_to_end(&mut bytes)? == size);
-        if !more {
-            return Ok(serde_json::from_slice(&bytes)?);
+struct FrameReader<R> {
+    input: R,
+    remaining: usize,
+    more: bool,
+    limit: usize,
+    batch: bool,
+}
+impl<R: Read> Read for FrameReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
         }
+        if self.remaining == 0 {
+            if !self.more {
+                return Ok(0);
+            }
+            let mut size = [0; 4];
+            self.input.read_exact(&mut size)?;
+            let header = u32::from_be_bytes(size);
+            let size = (header & !MORE) as usize;
+            let more = header & MORE != 0;
+            if size == 0 || size > self.limit || (more && (!self.batch || size != self.limit)) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            self.more = more;
+            self.remaining = size;
+        }
+        // The advertised size only limits reads into the caller's buffer.
+        let n = buf.len().min(self.remaining);
+        let count = self.input.read(&mut buf[..n])?;
+        if count == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        self.remaining -= count;
+        Ok(count)
     }
-    anyhow::bail!("Incomplete batch")
+}
+fn read_frames(s: &mut impl Read, limit: usize, batch: bool) -> Result<Value> {
+    let reader = FrameReader {
+        input: s,
+        remaining: 0,
+        more: true,
+        limit,
+        batch,
+    };
+    Ok(serde_json::from_reader(io::BufReader::new(reader))?)
 }
 
 // Retry only the unfinished read. Restarting a frame after a timeout would

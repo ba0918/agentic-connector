@@ -75,6 +75,9 @@ impl Hub {
         let Some(c) = self.clients.get_mut(&id) else {
             return error("disconnected");
         };
+        let returning = existing
+            .as_ref()
+            .is_some_and(|key| self.peers[key].screen().is_none());
         let peer = existing.unwrap_or_else(new_id);
         let p = self.peers.entry(peer.clone()).or_insert_with(|| Peer {
             key,
@@ -100,6 +103,12 @@ impl Hub {
             threads.push(&t.record.id);
             if t.turn.disconnected {
                 disconnected.push(&t.record.id);
+            }
+        }
+        for (key, was_disconnected) in self.endpoint.tracked(&peer) {
+            threads.push(key);
+            if returning || was_disconnected {
+                disconnected.push(key);
             }
         }
         json!({"id":peer,"threads":threads,"disconnected":disconnected})

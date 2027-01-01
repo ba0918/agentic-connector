@@ -453,6 +453,33 @@ class Network(MessagingCase):
         other.write(method="continued",params={"thread":key,"control":control["control"],"status":"delivered"})
         self.assertEqual(desk.read()["state"],"open")
 
+    def test_dsh_rejoin_tracks_remote_discussion_and_requires_manual_resume(self):
+        self.launch()
+        desk=self.screen("desk")
+        self.join("phone")
+        self.channel("dsh")
+        view=self.channel("dsh")
+        params=self.signed("web",proof="tab",product="dsh")
+        first=view.call("join",**params)
+        msg=desk.call("send_message",to=self.find(desk,"phone"),subject="s",text="first")
+        self.accept(view)
+        view.proc.stdin.close()
+        self.wait_for_exit(view.proc)
+        self.assertEqual(desk.read()["state"],"disconnected")
+        again=self.channel("dsh")
+        joined=again.call("join",**params)
+        self.assertEqual(joined["id"],first["id"])
+        key=msg["thread"]
+        self.assertIn(key,joined["threads"])
+        self.assertIn(key,joined["disconnected"])
+        self.find(desk,"phone")
+        self.assertIn("error",again.call("reply",thread=key,to_message=msg["message"],kind="answer",text="early"))
+        desk.write(method="thread_control",params={"thread":key,"action":"resume"})
+        control=again.read()
+        self.assertEqual(control["event"],"resume")
+        again.write(method="continued",params={"thread":key,"control":control["control"],"status":"delivered"})
+        self.assertEqual(desk.read()["state"],"open")
+
     def test_local_turn_and_limit_resume_with_identical_paths(self):
         self.launch()
         a = self.screen("same")

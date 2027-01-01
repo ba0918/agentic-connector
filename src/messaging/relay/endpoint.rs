@@ -293,6 +293,13 @@ impl Mirror {
 }
 
 impl Endpoint {
+    pub(super) fn tracked<'a>(&'a self, peer: &'a str) -> impl Iterator<Item = (&'a String, bool)> {
+        self.threads
+            .iter()
+            .filter(move |(_, t)| t.local == peer && t.status["state"] != "closed")
+            .map(|(key, t)| (key, t.status["state"] == "disconnected"))
+    }
+
     pub(super) fn online(&self) -> bool {
         self.connection == Connection::Online
     }

@@ -270,7 +270,11 @@ impl Hub {
                 return self.wait_for_leave(id, product);
             }
             if r["admin"] == "network" {
-                return self.send(id, json!({"link":self.endpoint.link}), r);
+                return self.send(
+                    id,
+                    json!({"link":self.endpoint.link,"configured":self.endpoint.configured()}),
+                    r,
+                );
             }
             if r["admin"] == "disable" {
                 self.disable(product);

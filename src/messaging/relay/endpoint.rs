@@ -366,6 +366,9 @@ impl Mirror {
 }
 
 impl Endpoint {
+    pub(super) fn configured(&self) -> bool {
+        !self.registration.is_empty()
+    }
     pub(super) fn tracked<'a>(&'a self, peer: &'a str) -> impl Iterator<Item = (&'a String, bool)> {
         self.threads
             .iter()

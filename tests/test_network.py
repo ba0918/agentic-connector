@@ -393,6 +393,33 @@ class Network(MessagingCase):
     def test_settings_read_failure_preserves_resume(self):
         self.recover_settings(False)
 
+    def test_missing_active_hub_settings_preserves_resume(self):
+        self.launch()
+        desk=self.screen("desk")
+        self.join("phone")
+        phone=self.screen("phone")
+        dest=self.find(desk,"phone")
+        key=desk.call("send_message",to=dest,subject="s",text="first")["thread"]
+        self.accept(phone)
+        self.assertEqual(desk.call("thread_status",thread=key)["delivery"],"delivered")
+        hub=self.machine("desk")/"hub.json"
+        backup=hub.rename(hub.with_suffix(".saved"))
+        try:
+            for screen in (desk,phone):
+                self.assertEqual(screen.read()["state"],"disconnected")
+                self.assertEqual(screen.call("peers")["items"],[])
+            self.assertIn(" disconnected",self.run_cli("network","status"))
+        finally:
+            backup.rename(hub)
+        self.assertEqual(dest,self.find(desk,"phone"))
+        self.assertEqual(desk.resume(key,phone)["state"],"open")
+        self.finish_recovered_thread(desk,phone,key)
+
+    def finish_recovered_thread(self,desk,phone,key):
+        # Finish both archives before teardown removes the isolated accounts.
+        self.assertEqual(desk.call("thread_control",thread=key,action="close")["state"],"closed")
+        self.assertEqual(phone.read()["state"],"closed")
+
     def test_damaged_registration_preserves_resume(self):
         self.recover_settings(True)
 
@@ -428,6 +455,7 @@ class Network(MessagingCase):
                 path.write_bytes(saved)
             self.assertEqual(dest,self.find(desk,"phone"))
             self.assertEqual(desk.resume(key,phone)["state"],"open")
+        self.finish_recovered_thread(desk,phone,key)
 
     def test_offline_leave(self):
         service = self.launch()

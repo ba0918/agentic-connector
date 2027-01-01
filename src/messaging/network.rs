@@ -330,6 +330,8 @@ pub fn node(action: NodeCommand) -> Result<()> {
                     string(&reply, "state"),
                     string(&c, "name")
                 );
+            } else if super::transport::admin("network", "")?["configured"] == true {
+                println!("Hub: disconnected");
             } else {
                 println!("Hub: unconfigured");
             }
@@ -621,24 +623,38 @@ fn settings() -> Result<Option<Value>> {
         dir => dir?,
     };
     dir.lock_shared()?;
-    if let Some(c) = load(NODE)? {
+    if let Some(mut c) = load(NODE)? {
+        c["hub"] = json!(false);
         return Ok(Some(c));
     }
-    Ok(load(HUB)?.map(|c|json!({"address":c["address"],"name":c["name"],"pin":c["pin"],"auth":c["auth"],"id":c["id"]})))
+    Ok(load(HUB)?.map(|c|json!({"hub":true,"address":c["address"],"name":c["name"],"pin":c["pin"],"auth":c["auth"],"id":c["id"]})))
+}
+
+fn active_settings(hub: bool) -> Result<Option<Value>> {
+    // Only nodes can leave by deleting their registration. Keep the Hub role
+    // across failed reconnects until settings can be read again.
+    let config = settings()?;
+    ensure!(!hub || config.is_some(), "Hub settings unavailable");
+    Ok(config)
 }
 
 // The relay remains the sole owner of local state. Only this worker waits on
 // TLS; each batch is consumed once, even when its response is lost.
 pub(super) fn run(mut exchange: impl FnMut(Value) -> Option<Value>) {
+    let mut hub = false;
     loop {
         let config = settings().ok().flatten();
         let mut revoked = false;
         if let Some(c) = &config {
+            hub = c["hub"] == true;
             let _ = session(c, &mut exchange, &mut revoked);
         }
-        let offline = match settings() {
-            Ok(current) => json!({"offline":true,"revoked":revoked,
-            "id":current.as_ref().map(|v|&v["id"]),"name":current.as_ref().map(|v|&v["name"])}),
+        let offline = match active_settings(hub) {
+            Ok(current) => {
+                hub = current.as_ref().is_some_and(|v| v["hub"] == true);
+                json!({"offline":true,"revoked":revoked,
+            "id":current.as_ref().map(|v|&v["id"]),"name":current.as_ref().map(|v|&v["name"])})
+            }
             Err(_) => json!({"offline":true,"revoked":revoked,"unreadable":true}),
         };
         if exchange(offline).is_none() {
@@ -666,18 +682,17 @@ fn session(
     socket
         .get_ref()
         .set_read_timeout(Some(wire::LEAVE_INTERVAL))?;
+    let left = || Ok(active_settings(c["hub"] == true)?.as_ref() != Some(c));
     loop {
-        if settings()?.as_ref() != Some(c) {
+        if left()? {
             return wire::write(&mut socket, &json!({"leave":true}));
         }
         let batch = exchange(reply).context("Relay stopped")?;
-        if settings()?.as_ref() != Some(c) {
+        if left()? {
             return wire::write(&mut socket, &json!({"leave":true}));
         }
         wire::write_batch(&mut socket, &batch)?;
-        let Some(response) =
-            wire::read_session(&mut socket, || Ok(settings()?.as_ref() != Some(c)))?
-        else {
+        let Some(response) = wire::read_session(&mut socket, left)? else {
             return wire::write(&mut socket, &json!({"leave":true}));
         };
         reply = response;

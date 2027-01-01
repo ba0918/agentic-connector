@@ -11,6 +11,7 @@ pub(super) struct Endpoint {
     pub(super) peers: Vec<Value>,
     commands: Vec<Value>,
     calls: HashMap<String, Call>,
+    retiring: Vec<String>,
     submissions: HashMap<String, Submission>,
     unconfirmed: HashMap<String, Vec<Submission>>,
     threads: HashMap<String, Mirror>,
@@ -22,8 +23,8 @@ pub(super) struct Endpoint {
 }
 
 struct Call {
-    caller: usize,
-    screen: usize,
+    caller: Option<usize>,
+    screen: Option<usize>,
     request: Value,
 }
 
@@ -408,19 +409,29 @@ impl Hub {
     pub(super) fn detach_calls(&mut self, id: usize) {
         let net = &mut self.endpoint;
         let mut failed = vec![];
-        net.calls.retain(|_, call| {
-            if call.caller == id {
-                return false;
+        for call in net.calls.values_mut() {
+            if call.caller == Some(id) {
+                call.caller = None;
             }
-            if call.screen == id {
-                failed.push((call.caller, call.request.clone()));
-                return false;
+            if call.screen == Some(id) {
+                call.screen = None;
             }
-            true
-        });
+        }
         net.commands.retain(|cmd| {
             let tag = string(&cmd["request"], "tag");
-            if !tag.is_empty() && !net.calls.contains_key(tag) {
+            if net
+                .calls
+                .get(tag)
+                .is_some_and(|c| c.caller.is_none() || c.screen.is_none())
+            {
+                if let Some(Call {
+                    caller: Some(caller),
+                    request,
+                    ..
+                }) = net.calls.remove(tag)
+                {
+                    failed.push((caller, request));
+                }
                 net.submissions.remove(tag);
                 return false;
             }
@@ -525,8 +536,8 @@ impl Hub {
             net.calls.insert(
                 tag.clone(),
                 Call {
-                    caller: id,
-                    screen,
+                    caller: Some(id),
+                    screen: Some(screen),
                     request: json!({"tag":r["tag"]}),
                 },
             );
@@ -589,7 +600,9 @@ impl Hub {
             self.endpoint.record_submission(&submission);
         }
         if let Some(Call {
-            caller, request, ..
+            caller: Some(caller),
+            request,
+            ..
         }) = self.endpoint.calls.remove(tag)
         {
             screen = Some(caller);
@@ -671,18 +684,13 @@ impl Hub {
             }
         }
         self.endpoint.challenges.clear();
-        for (
-            tag,
-            Call {
-                caller: id,
-                request: r,
-                ..
-            },
-        ) in std::mem::take(&mut self.endpoint.calls)
-        {
+        for (tag, call) in std::mem::take(&mut self.endpoint.calls) {
             let result = self.endpoint.lost_call(&tag);
-            self.send(id, result, &r);
+            if let Some(id) = call.caller {
+                self.send(id, result, &call.request);
+            }
         }
+        self.endpoint.retiring.clear();
         self.endpoint.submissions.clear();
         self.endpoint.unconfirmed.retain(|_, group| {
             !permanent && group.iter().all(|s| self.peers.contains_key(&s.local))
@@ -763,11 +771,19 @@ impl Hub {
                     self.network_event(event);
                 }
             }
-            // The response already in flight may still confirm acceptance.
-            // After it, a departed screen cannot receive a queued reply.
-            self.endpoint
-                .submissions
-                .retain(|tag, _| self.endpoint.calls.contains_key(tag));
+            // Until the Hub has processed the removal, even a queued reply
+            // may still be accepted through the old screen.
+            for tag in std::mem::take(&mut self.endpoint.retiring) {
+                self.endpoint.submissions.remove(&tag);
+                if let Some(Call {
+                    caller: Some(caller),
+                    request,
+                    ..
+                }) = self.endpoint.calls.remove(&tag)
+                {
+                    self.send(caller, error("disconnected"), &request);
+                }
+            }
         }
         let mut recover = vec![];
         if reconnect {
@@ -790,6 +806,13 @@ impl Hub {
             return json!({"recover":recover,"closed":self.endpoint.sent_closes});
         }
         self.endpoint.online = true;
+        self.endpoint.retiring = self
+            .endpoint
+            .calls
+            .iter()
+            .filter(|(_, call)| call.screen.is_none())
+            .map(|(tag, _)| tag.clone())
+            .collect();
         let peers: Vec<_> = self
             .peers
             .values()

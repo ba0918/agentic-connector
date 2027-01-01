@@ -523,7 +523,7 @@ class Network(MessagingCase):
         self.run_cli("hub","revoke","phone")
         self.join("phone")
 
-    def drop_reply(self, method=None, *, pause_recovery=False, pause_close=False):
+    def drop_reply(self, method=None, *, pause_recovery=False, pause_close=False, forward_reply=False):
         """Use the isolated Hub's own TLS identity and forward real requests to it."""
         c = json.loads((self.machine("desk")/"hub.json").read_text())
         client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -579,7 +579,8 @@ class Network(MessagingCase):
                                                  for cmd in json.loads(request[4:]).get("commands",[])):
                             self.dropped.set()
                             self.release.wait(10)
-                            return
+                            if not forward_reply:
+                                return
                         node.sendall(reply)
         def forward():
             try:
@@ -608,17 +609,48 @@ class Network(MessagingCase):
         self.run_cli("hub","revoke","phone")
         self.join("phone")
 
-    def reply_loss_pair(self, method):
+    def reply_loss_pair(self, method, *, forward_reply=False):
         self.launch()
         desk=self.screen("desk")
         path=self.join("phone")/"node.json"
         node=json.loads(path.read_text())
-        node["address"]=self.drop_reply(method)
+        node["address"]=self.drop_reply(method,forward_reply=forward_reply)
         path.write_text(json.dumps(node))
         self.machine("phone")
         phone=self.screen("phone")
         self.machine("desk")
         return desk,phone,self.find(desk,"phone")
+
+    def surviving_caller(self,forward_reply):
+        desk,phone,_=self.reply_loss_pair("send_message",forward_reply=forward_reply)
+        self.machine("phone")
+        caller=self.channel()
+        caller.write(method="join",params=self.signed("phone"))
+        challenge=phone.read()
+        phone.write(method="verified",params={"challenge":challenge["challenge"],"active":True})
+        self.assertEqual(caller.read()["id"],phone.id)
+        caller.write(method="send_message",params={"to":self.find(caller,"desk"),
+                                                  "subject":"s","text":"sent"})
+        self.assertTrue(self.dropped.wait(5))
+        accepted=self.accept(desk)
+        other=self.screen("phone")
+        self.assertEqual(other.id,phone.id)
+        phone.proc.stdin.close()
+        self.wait_for_exit(phone.proc)
+        self.release.set()
+        result=caller.read()
+        for field in ("thread","message"):
+            self.assertEqual(result.get(field),accepted[field])
+        if forward_reply:
+            self.assertEqual(result["status"],"accepted")
+        else:
+            self.assertEqual(result["delivery"],"unknown")
+
+    def test_caller_survives_selected_screen_departure(self):
+        self.surviving_caller(True)
+
+    def test_caller_identifies_lost_response_after_screen_departure(self):
+        self.surviving_caller(False)
 
     def test_resume_when_only_the_receipt_response_was_lost(self):
         desk,phone,dest=self.reply_loss_pair("delivered")

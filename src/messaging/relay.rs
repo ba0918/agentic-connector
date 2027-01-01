@@ -237,6 +237,9 @@ impl Hub {
     pub fn empty(&self) -> bool {
         self.clients.is_empty() && !self.draining()
     }
+    pub fn idle(&self) -> bool {
+        self.clients.is_empty()
+    }
     fn send(&mut self, id: usize, mut data: Value, request: &Value) {
         if let Some(tag) = request.get("tag") {
             data["tag"] = tag.clone();

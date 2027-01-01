@@ -474,6 +474,20 @@ class Network(MessagingCase):
         self.assertEqual(dest,self.find(desk,"phone"))
         self.assertIn("error",desk.call("thread_control",thread=key,action="resume"))
 
+    def test_last_idle_exit_waits_for_delayed_snapshot(self):
+        desk,phone,dest=self.reply_loss_pair("thread_status",forward_reply=True)
+        key=desk.call("send_message",to=dest,subject="s",text="first")["thread"]
+        self.accept(phone)
+        self.assertEqual(desk.call("thread_status",thread=key)["delivery"],"delivered")
+        phone.write(method="thread_status",params={"thread":key})
+        self.assertTrue(self.dropped.wait(5))
+        phone.proc.stdin.close()
+        self.wait_for_exit(phone.proc)
+        self.assertFalse(self.departure_processed.wait(0.7))
+        self.release.set()
+        self.assertEqual(desk.read()["state"],"closed")
+        self.assertTrue(self.departure_processed.wait(5))
+
     def test_last_relay_exit_ends_thread_without_waiting_for_reconnect(self):
         desk, phone, dest = self.relay_pair()
         key = desk.call("send_message",to=dest,subject="s",text="body")["thread"]

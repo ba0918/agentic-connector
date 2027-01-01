@@ -369,18 +369,7 @@ impl Endpoint {
     }
 
     pub(super) fn finish(&mut self) {
-        let awaiting_result = match self.connection {
-            Connection::Offline => false,
-            Connection::Recovering => true,
-            Connection::Online => {
-                !self.submissions.is_empty()
-                    || self
-                        .threads
-                        .values()
-                        .any(|t| t.status["delivery"] == "pending")
-            }
-        };
-        if awaiting_result {
+        if self.connection != Connection::Offline {
             // Both a normal response and a recovery response can confirm an
             // input before the next snapshot removes the departed views.
             self.draining = Some(Drain::AwaitingSnapshot);
@@ -813,7 +802,7 @@ impl Hub {
         self.send(id, data, &Value::Null);
     }
 
-    fn interrupt(&mut self, permanent: bool) {
+    pub(in crate::messaging) fn interrupt(&mut self, permanent: bool) {
         self.endpoint.draining = None;
         self.endpoint.connection = Connection::Offline;
         self.endpoint.link.clear();

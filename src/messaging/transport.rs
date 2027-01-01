@@ -177,6 +177,7 @@ pub fn serve() -> Result<()> {
     });
     let mut hub = Hub::default();
     let mut idle = Instant::now();
+    let mut draining_since = None;
     loop {
         match rx.recv_timeout(Duration::from_millis(250)) {
             Ok(Event::Network(data, reply)) => {
@@ -193,9 +194,22 @@ pub fn serve() -> Result<()> {
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
         }
         hub.expire();
-        if !hub.empty() {
+        // Allow one outstanding response and the withdrawal acknowledgement.
+        // Progress on a slow stream must not keep an unused relay alive forever.
+        let timed_out = if hub.idle() && !hub.empty() {
+            draining_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(10)
+        } else {
+            draining_since = None;
+            false
+        };
+        if !hub.empty() && !timed_out {
             idle = Instant::now();
-        } else if idle.elapsed() >= Duration::from_millis(250) && dir.try_lock().is_ok() {
+        } else if (timed_out || idle.elapsed() >= Duration::from_millis(250))
+            && dir.try_lock().is_ok()
+        {
+            if timed_out {
+                hub.interrupt(false);
+            }
             fs::remove_file(path)?;
             return Ok(());
         }

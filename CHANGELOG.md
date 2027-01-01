@@ -6,6 +6,13 @@
 
 - Opt in to messaging between machines through a trusted TLS Hub. `hub start` and `network join` ask for consent before sharing all eligible conversation titles and absolute paths with every member. The Hub can read relayed messages. Each endpoint keeps its own archive. Local messaging still works offline. Source builds now require `pkg-config` and OpenSSL development files.
 
+### Fixed
+
+- The Hub limits pending connections per IP address and applies one deadline across TLS negotiation and authentication.
+- Temporary settings or registry read failures disconnect messaging and preserve eligible discussions for manual resume.
+- Large batches of messages and conversation listings travel in bounded frames. The relay applies each complete update in order.
+- When the last screen exits, the relay waits up to ten seconds for the Hub to confirm departure. If the Hub no longer has a discussion on reconnect, each remaining screen receives its final delivery status and closure reason.
+
 ## [0.5.2] - 2026-12-28
 
 ### Fixed

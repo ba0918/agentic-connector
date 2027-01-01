@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn unavailable_views_keep_titles_and_paths_off_the_wire() -> anyhow::Result<()> {
+    let mut hub = Hub::default();
+    let (out, _reader) = UnixStream::pair()?;
+    hub.add(1, out);
+    hub.input(1, &json!({"product":"opencode"}));
+    let args = json!({"service":"tui","session":"s","cwd":"/private-project","title":"private-topic","proof":"view","binding":"signed","undo":true});
+    let joined = hub.join(1, &args);
+    let mut router = Router::default();
+    router.open("other")?;
+    let epoch = router.open("here")?.to_owned();
+    let mut batch = hub.network(json!({"epoch":epoch,"id":"here","name":"desk"}));
+    for available in [false, true, false] {
+        let wire = batch.to_string();
+        for text in ["private-topic", "/private-project"] {
+            assert_eq!(wire.contains(text), available);
+        }
+        let reply = router.exchange("here", "desk", &batch)?;
+        let peers = router.exchange("other", "phone", &json!({"peers":[],"commands":[]}))?;
+        assert_eq!(
+            peers["peers"].as_array().unwrap().len(),
+            usize::from(available)
+        );
+        if available {
+            hub.leave(1, false);
+        } else {
+            hub.peers.get_mut(string(&joined, "id")).unwrap().undo = false;
+        }
+        batch = hub.network(reply);
+    }
+    Ok(())
+}
+
+#[test]
 fn expired_resume_reports_an_unavailable_destination() -> std::io::Result<()> {
     use std::io::{BufRead, BufReader};
     let mut hub = Hub::default();

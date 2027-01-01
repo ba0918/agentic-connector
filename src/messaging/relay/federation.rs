@@ -115,16 +115,23 @@ impl Router {
             ensure!(uuid::Uuid::parse_str(local).is_ok());
             let key = format!("{reg}:{local}");
             removed.remove(&key);
+            let public = if item["hidden"] == true {
+                let Some(previous) = self.hub.peers.get(&key) else {
+                    continue;
+                };
+                previous.public.clone()
+            } else {
+                ensure!(item["cwd"].as_str().is_some_and(|s| s.starts_with('/')));
+                json!({"id":key,"machine":name,"product":item["product"],"title":item["title"],"cwd":item["cwd"]})
+            };
             let product =
-                Product::from_str(string(item, "product"), false).map_err(anyhow::Error::msg)?;
-            ensure!(item["cwd"].as_str().is_some_and(|s| s.starts_with('/')));
-            let public = json!({"id":key,"machine":name,"product":product.name(),"title":item["title"],"cwd":item["cwd"]});
-            let mut old = self.hub.peers.remove(&key);
-            if let Some(p) = &old {
+                Product::from_str(string(&public, "product"), false).map_err(anyhow::Error::msg)?;
+            if let Some(p) = self.hub.peers.get(&key) {
                 ensure!(
                     p.public["product"] == public["product"] && p.public["cwd"] == public["cwd"]
                 );
             }
+            let mut old = self.hub.peers.remove(&key);
             let mut views = HashMap::new();
             for (proof, screen) in item["views"].as_object().context("Missing views")? {
                 let before = old.as_ref().and_then(|p| p.views.get(proof));
@@ -147,7 +154,7 @@ impl Router {
                 key: Value::Null,
                 public,
                 views,
-                undo: item["undo"] == true,
+                undo: item["undo"] == true || item["hidden"] == true,
             };
             let last = peer.screen().is_none();
             let lost: Vec<_> = old

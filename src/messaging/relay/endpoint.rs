@@ -415,7 +415,11 @@ impl Hub {
             .peers
             .values()
             .map(|p| {
-                let mut public = p.public.clone();
+                let mut public = if p.undo || p.screen().is_none() {
+                    json!({"id":p.public["id"],"hidden":true})
+                } else {
+                    p.public.clone()
+                };
                 let mut views = json!({});
                 for (proof, view) in &p.views {
                     let hash = openssl::base64::encode_block(&Sha256::digest(proof.as_bytes()));
@@ -425,7 +429,6 @@ impl Hub {
                     };
                 }
                 public["views"] = views;
-                public["undo"] = json!(p.undo);
                 public
             })
             .collect();

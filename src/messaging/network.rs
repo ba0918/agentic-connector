@@ -682,6 +682,9 @@ fn session(
     socket
         .get_ref()
         .set_read_timeout(Some(wire::LEAVE_INTERVAL))?;
+    socket
+        .get_ref()
+        .set_write_timeout(Some(wire::LEAVE_INTERVAL))?;
     let left = || Ok(active_settings(c["hub"] == true)?.as_ref() != Some(c));
     loop {
         if left()? {
@@ -691,7 +694,7 @@ fn session(
         if left()? {
             return wire::write(&mut socket, &json!({"leave":true}));
         }
-        wire::write_batch(&mut socket, &batch)?;
+        wire::write_session(&mut socket, &batch, left)?;
         let Some(response) = wire::read_session(&mut socket, left)? else {
             return wire::write(&mut socket, &json!({"leave":true}));
         };

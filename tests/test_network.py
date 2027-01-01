@@ -497,6 +497,38 @@ class Network(MessagingCase):
         self.assertIn("error",phone.read())
         self.assertEqual(phone.read()["state"],"closed")
 
+    def test_leave_interrupts_slow_upload(self):
+        self.slow_upload(True)
+
+    def test_slow_upload_without_leave_finishes(self):
+        self.slow_upload(False)
+
+    def slow_upload(self,leave):
+        desk,phone,_=self.reply_loss_pair("upload",slow_upload=True)
+        self.machine("phone")
+        large=self.channel()
+        params=self.signed("large",proof="large")
+        params["title"]="x"*(5<<20)
+        key=large.call("join",**params)["id"]
+        self.assertTrue(self.dropped.wait(5))
+        if leave:
+            self.assertTrue(self.upload_progress.wait(5))
+            self.run_cli("network","leave")
+            self.release.set()
+        self.assertTrue(self.upload_finished.wait(5))
+        self.assertEqual(self.frame_complete.is_set(),not leave)
+        if leave:
+            self.assertEqual([p["id"] for p in large.call("peers")["items"]],[phone.id])
+            self.assertFalse(any(p["id"].endswith(key) for p in desk.call("peers")["items"]))
+        else:
+            for _ in range(100):
+                items=desk.call("peers")["items"]
+                if any(p["id"].endswith(key) for p in items):
+                    break
+                time.sleep(0.02)
+            self.assertEqual(len(items),2)
+            self.assertTrue(any(p["title"]==params["title"] for p in items))
+
     def relay_pair(self):
         self.launch()
         desk = self.screen("desk")
@@ -795,7 +827,7 @@ class Network(MessagingCase):
         self.run_cli("hub","revoke","phone")
         self.join("phone")
 
-    def drop_reply(self, method=None, *, pause_recovery=False, pause_close=False, forward_reply=False, fragment=False, drop_request=False):
+    def drop_reply(self, method=None, *, pause_recovery=False, pause_close=False, forward_reply=False, fragment=False, drop_request=False, slow_upload=False):
         """Use the isolated Hub's own TLS identity and forward real requests to it."""
         c = json.loads((self.machine("desk")/"hub.json").read_text())
         client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -813,6 +845,8 @@ class Network(MessagingCase):
             self.proxy.listen()
         self.dropped = threading.Event()
         self.frame_complete=threading.Event()
+        self.upload_finished=threading.Event()
+        self.upload_progress=threading.Event()
         self.leave_received=threading.Event()
         self.release = threading.Event()
         self.departure_processed = threading.Event()
@@ -836,11 +870,41 @@ class Network(MessagingCase):
 
         def relay():
             raw,_=self.proxy.accept()
+            if slow_upload:
+                raw.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,65536)
             with server.wrap_socket(raw,server_side=True) as node:
                 upstream=socket.create_connection(("127.0.0.1",int(self.address.split(":")[1])))
                 with client.wrap_socket(upstream,server_hostname="agentic-connector") as hub:
                     sent_departure=False
                     while True:
+                        if slow_upload and not self.upload_finished.is_set():
+                            header=node.recv(4)
+                            if not header:
+                                return
+                            size=int.from_bytes(header,"big")
+                            hub.sendall(header)
+                            large=size>1<<20
+                            if large:
+                                self.dropped.set()
+                                self.release.wait(0.35)
+                            try:
+                                while size:
+                                    if large:
+                                        self.release.wait(0.005)
+                                    chunk=node.recv(min(16384,size))
+                                    if not chunk:
+                                        return
+                                    hub.sendall(chunk)
+                                    size-=len(chunk)
+                                    if large:
+                                        self.upload_progress.set()
+                                if large:
+                                    self.frame_complete.set()
+                            finally:
+                                if large:
+                                    self.upload_finished.set()
+                            node.sendall(frame(hub))
+                            continue
                         request=frame(node)
                         if fragment and json.loads(request[4:]).get("leave"):
                             self.leave_received.set()
@@ -905,12 +969,12 @@ class Network(MessagingCase):
         self.run_cli("hub","revoke","phone")
         self.join("phone")
 
-    def reply_loss_pair(self, method, *, forward_reply=False, fragment=False, drop_request=False):
+    def reply_loss_pair(self, method, *, forward_reply=False, fragment=False, drop_request=False, slow_upload=False):
         self.launch()
         desk=self.screen("desk")
         path=self.join("phone")/"node.json"
         node=json.loads(path.read_text())
-        node["address"]=self.drop_reply(method,forward_reply=forward_reply,fragment=fragment,drop_request=drop_request)
+        node["address"]=self.drop_reply(method,forward_reply=forward_reply,fragment=fragment,drop_request=drop_request,slow_upload=slow_upload)
         path.write_text(json.dumps(node))
         self.machine("phone")
         phone=self.screen("phone")

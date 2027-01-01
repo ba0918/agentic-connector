@@ -256,28 +256,40 @@ fn read_frames(s: &mut impl Read, limit: usize, batch: bool) -> Result<Value> {
     Ok(serde_json::from_reader(io::BufReader::new(reader))?)
 }
 
-// Retry only the unfinished read. Restarting a frame after a timeout would
-// treat a partial payload as the next length prefix.
-struct SessionReader<'a, F> {
+// Retry only the unfinished TLS operation, with the same buffer. Restarting
+// the frame after a timeout would corrupt the byte stream.
+struct SessionIo<'a, F> {
     socket: &'a mut Channel,
     left: F,
     checked: std::time::Instant,
     cancelled: bool,
 }
 
-impl<F: FnMut() -> Result<bool>> Read for SessionReader<'_, F> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+impl<'a, F: FnMut() -> Result<bool>> SessionIo<'a, F> {
+    fn new(socket: &'a mut Channel, left: F) -> Self {
+        Self {
+            socket,
+            left,
+            checked: Instant::now(),
+            cancelled: false,
+        }
+    }
+
+    fn transfer(
+        &mut self,
+        mut operation: impl FnMut(&mut Channel) -> io::Result<usize>,
+    ) -> io::Result<usize> {
         let start = std::time::Instant::now();
         loop {
             // Successful fragments must not restart the leave interval.
             if self.checked.elapsed() >= LEAVE_INTERVAL {
                 if (self.left)().map_err(io::Error::other)? {
                     self.cancelled = true;
-                    return Ok(0);
+                    return Err(io::ErrorKind::ConnectionAborted.into());
                 }
                 self.checked = std::time::Instant::now();
             }
-            match self.socket.read(buf) {
+            match operation(self.socket) {
                 Err(e)
                     if matches!(
                         e.kind(),
@@ -289,20 +301,42 @@ impl<F: FnMut() -> Result<bool>> Read for SessionReader<'_, F> {
     }
 }
 
+impl<F: FnMut() -> Result<bool>> Read for SessionIo<'_, F> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.transfer(|s| s.read(buf))
+    }
+}
+
 pub(super) fn read_session(
     socket: &mut Channel,
     left: impl FnMut() -> Result<bool>,
 ) -> Result<Option<Value>> {
-    let mut reader = SessionReader {
-        socket,
-        left,
-        checked: std::time::Instant::now(),
-        cancelled: false,
-    };
+    let mut reader = SessionIo::new(socket, left);
     let result = read_batch(&mut reader);
     if reader.cancelled {
         Ok(None)
     } else {
         result.map(Some)
     }
+}
+
+impl<F: FnMut() -> Result<bool>> Write for SessionIo<'_, F> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        // Limit each SSL_write to one TLS record even on a progressing stream.
+        let chunk = &buf[..buf.len().min(16384)];
+        self.transfer(|s| s.write(chunk))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.socket.flush()
+    }
+}
+
+pub(super) fn write_session(
+    socket: &mut Channel,
+    batch: &Value,
+    left: impl FnMut() -> Result<bool>,
+) -> Result<()> {
+    // Abort a partial upload by dropping the session. Appending a leave
+    // packet here would put its bytes inside the unfinished batch.
+    write_batch(&mut SessionIo::new(socket, left), batch)
 }

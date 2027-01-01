@@ -522,6 +522,9 @@ impl Hub {
             }
         }
         net.commands.retain(|cmd| {
+            if product_decision(&cmd["request"]) {
+                return true;
+            }
             let tag = string(&cmd["request"], "tag");
             if net
                 .calls

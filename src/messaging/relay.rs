@@ -14,6 +14,13 @@ fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
+fn product_decision(request: &Value) -> bool {
+    matches!(
+        string(request, "method"),
+        "delivered" | "reject" | "unknown"
+    )
+}
+
 // Both relays can identify the same submission even if the acknowledgement
 // never arrives. Only the authenticated endpoint supplies the namespace.
 fn submission_id(registration: &str, request: &Value, kind: &str) -> String {

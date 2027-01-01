@@ -282,7 +282,7 @@ impl Router {
         packet: &Value,
     ) -> Result<Value> {
         ensure!(self.link(reg).is_some());
-        let batch = if let Some(peers) = packet.get("peers") {
+        let mut batch = if let Some(peers) = packet.get("peers") {
             let commands = packet["commands"]
                 .as_array()
                 .context("Missing commands")?
@@ -295,6 +295,34 @@ impl Router {
             None
         };
         self.hub.expire();
+        if let Some((peers, commands)) = &mut batch
+            && commands
+                .iter()
+                .any(|(cmd, _)| product_decision(&cmd["request"]))
+        {
+            // A departing screen can still settle the input it received
+            // through its previous authenticated view.
+            let interrupted: HashSet<_> = packet["interrupted"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let continuing: HashSet<_> = peers
+                .iter()
+                .flat_map(|p| p.views.values().filter_map(Value::as_u64))
+                .collect();
+            commands.retain(|&(cmd, screen)| {
+                if !product_decision(&cmd["request"]) {
+                    return true;
+                }
+                if continuing.contains(&screen) && !interrupted.contains(string(cmd, "peer")) {
+                    return true;
+                }
+                self.command(reg, cmd, screen);
+                false
+            });
+        }
         // Apply offline closes before any original screen can become resumable.
         for key in packet["closed"]
             .as_array()
@@ -429,6 +457,44 @@ mod tests {
                 .iter()
                 .any(|e| e["data"]["event"] == "offer")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn product_decision_precedes_departure_in_same_update() -> Result<()> {
+        for (method, delivery) in [("delivered", "delivered"), ("reject", "undelivered")] {
+            let mut router = Router::default();
+            router.open("a")?;
+            router.open("b")?;
+            let (a, b) = (new_id(), new_id());
+            let mut recipient = snapshot(&b, "view");
+            router.exchange("b", "b", &recipient)?;
+            let mut sender = snapshot(&a, "view");
+            let to = router.exchange("a", "a", &sender)?["peers"][0]["id"].clone();
+            sender["commands"] = json!([{"peer":a,"screen":1,"request":{"method":"send_message","params":{"to":to,"subject":"topic","text":"original"}}}]);
+            router.exchange("a", "a", &sender)?;
+            let offer = router.exchange("b", "b", &recipient)?;
+            let event = &offer["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["data"]["event"] == "offer")
+                .unwrap()["data"];
+            let command = |method: &str| json!([{"peer":b,"screen":1,"request":{"method":method,"params":{"message":event["message"]}}}]);
+            recipient["commands"] = command("ready");
+            router.exchange("b", "b", &recipient)?;
+            router.exchange("b", "b", &json!({"peers":[],"commands":command(method)}))?;
+            sender["commands"] = json!([]);
+            let result = router.exchange("a", "a", &sender)?;
+            let notice = &result["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["data"]["event"] == "notice")
+                .unwrap()["data"];
+            assert_eq!(notice["delivery"], delivery);
+            assert_eq!(notice["state"], "closed");
+        }
         Ok(())
     }
 

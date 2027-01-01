@@ -518,7 +518,7 @@ class Network(MessagingCase):
         self.run_cli("hub","revoke","phone")
         self.join("phone")
 
-    def drop_reply(self, method=None):
+    def drop_reply(self, method=None, *, pause_recovery=False):
         """Use the isolated Hub's own TLS identity and forward real requests to it."""
         c = json.loads((self.machine("desk")/"hub.json").read_text())
         client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -529,10 +529,11 @@ class Network(MessagingCase):
             f.write(c["key"]+c["cert"])
         server.load_cert_chain(identity)
         identity.unlink()
-        self.proxy = socket.socket()
-        self.addCleanup(self.proxy.close)
-        self.proxy.bind(("127.0.0.1",0))
-        self.proxy.listen()
+        if not pause_recovery:
+            self.proxy = socket.socket()
+            self.addCleanup(self.proxy.close)
+            self.proxy.bind(("127.0.0.1",0))
+            self.proxy.listen()
         self.dropped = threading.Event()
         self.release = threading.Event()
         self.addCleanup(self.release.set)
@@ -549,7 +550,7 @@ class Network(MessagingCase):
             header=read(4)
             return header+read(int.from_bytes(header,"big"))
 
-        def forward():
+        def relay():
             raw,_=self.proxy.accept()
             with server.wrap_socket(raw,server_side=True) as node:
                 upstream=socket.create_connection(("127.0.0.1",int(self.address.split(":")[1])))
@@ -558,12 +559,21 @@ class Network(MessagingCase):
                         request=frame(node)
                         hub.sendall(request)
                         reply=frame(hub)
-                        if method is None or any(cmd["request"]["method"]==method
+                        if pause_recovery:
+                            if json.loads(request[4:]).get("recover"):
+                                self.dropped.set()
+                                self.release.wait(10)
+                        elif method is None or any(cmd["request"]["method"]==method
                                                  for cmd in json.loads(request[4:]).get("commands",[])):
                             self.dropped.set()
                             self.release.wait(10)
                             return
                         node.sendall(reply)
+        def forward():
+            try:
+                relay()
+            except (EOFError,OSError):
+                return
         threading.Thread(target=forward,daemon=True).start()
         return f"127.0.0.1:{self.proxy.getsockname()[1]}"
 
@@ -613,7 +623,7 @@ class Network(MessagingCase):
         self.assertEqual(dest,self.find(desk,"phone"))
         self.assertEqual(desk.resume(msg["thread"],phone)["state"],"open")
 
-    def test_sender_recovers_delivery_confirmed_after_its_last_update(self):
+    def sender_missing_confirmation(self):
         desk,phone,_=self.reply_loss_pair("thread_status")
         msg=phone.call("send_message",to=self.find(phone,"desk"),subject="s",text="body")
         phone.write(method="thread_status",params={"thread":msg["thread"]})
@@ -623,6 +633,22 @@ class Network(MessagingCase):
         self.assertEqual(desk.read()["state"],"disconnected")
         self.assertIn("error",phone.read())
         self.assertEqual(phone.read()["delivery"],"unknown")
+        return desk,phone,msg
+
+    def test_local_close_during_recovery_precedes_remote_resume(self):
+        desk,phone,msg=self.sender_missing_confirmation()
+        key=msg["thread"]
+        self.drop_reply(pause_recovery=True)
+        self.assertTrue(self.dropped.wait(5))
+        self.assertEqual(phone.call("thread_control",thread=key,action="close")["state"],"closed")
+        self.assertIn("error",desk.call("thread_control",thread=key,action="resume"))
+        self.release.set()
+        self.assertEqual(desk.read()["state"],"closed")
+        self.find(desk,"phone")
+        self.assertIn("error",desk.call("thread_control",thread=key,action="resume"))
+
+    def test_sender_recovers_delivery_confirmed_after_its_last_update(self):
+        desk,phone,msg=self.sender_missing_confirmation()
         self.link()
         self.find(desk,"phone")
         self.find(phone,"desk")

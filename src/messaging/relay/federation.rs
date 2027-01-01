@@ -269,9 +269,13 @@ impl Router {
                     .depart(&key, usize::MAX, true, Departure::Disconnect);
             }
         }
-        self.sync(reg, name, &packet["peers"])?;
-        for cmd in packet["commands"].as_array().context("Missing commands")? {
-            self.command(reg, cmd)?;
+        if packet.get("peers").is_some() {
+            self.sync(reg, name, &packet["peers"])?;
+            for cmd in packet["commands"].as_array().context("Missing commands")? {
+                self.command(reg, cmd)?;
+            }
+        } else {
+            ensure!(packet["recover"].is_array());
         }
         let peers: Vec<_> = self
             .hub

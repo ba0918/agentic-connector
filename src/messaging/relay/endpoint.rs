@@ -17,7 +17,7 @@ pub(super) struct Endpoint {
     challenges: HashMap<(String, usize), Instant>,
     incoming: HashMap<String, Incoming>,
     pub(super) interrupted: HashSet<String>,
-    retired_closes: HashSet<String>,
+    pending_closes: HashSet<String>,
     sent_closes: Vec<String>,
 }
 
@@ -143,7 +143,7 @@ impl Endpoint {
                 return true;
             }
             if t.closed_here {
-                self.retired_closes.insert(key.clone());
+                self.pending_closes.insert(key.clone());
             }
             false
         });
@@ -155,7 +155,7 @@ impl Endpoint {
             if t.status["state"] != "closed" {
                 t.stop("disconnected", true);
             } else if t.closed_here {
-                self.retired_closes.insert(key);
+                self.pending_closes.insert(key);
             }
         }
         self.incoming.clear();
@@ -163,7 +163,7 @@ impl Endpoint {
 
     fn acknowledge_closes(&mut self) {
         for key in self.sent_closes.drain(..) {
-            self.retired_closes.remove(&key);
+            self.pending_closes.remove(&key);
             if let Some(t) = self.threads.get_mut(&key) {
                 t.closed_here = false;
                 t.lost = None;
@@ -313,6 +313,7 @@ impl Hub {
                 {
                     if method == "thread_control" {
                         t.stop("closed_by_user", true);
+                        net.pending_closes.insert(key.into());
                     }
                     let mut data = t.status.clone();
                     t.annotate(&mut data);
@@ -529,7 +530,7 @@ impl Hub {
                 return true;
             }
             if t.closed_here {
-                self.endpoint.retired_closes.insert(key.clone());
+                self.endpoint.pending_closes.insert(key.clone());
             }
             false
         });
@@ -552,7 +553,7 @@ impl Hub {
                 self.interrupt(changed || reply["revoked"] == true);
             }
             if changed {
-                self.endpoint.retired_closes.clear();
+                self.endpoint.pending_closes.clear();
                 self.endpoint.sent_closes.clear();
                 for t in self.endpoint.threads.values_mut() {
                     t.closed_here = false;
@@ -566,7 +567,6 @@ impl Hub {
             }
             self.endpoint.epoch = string(&reply, "epoch").into();
             self.endpoint.link = string(&reply, "link").into();
-            self.endpoint.online = true;
         } else {
             self.endpoint.acknowledge_closes();
             self.endpoint.peers = reply["peers"]
@@ -581,14 +581,11 @@ impl Hub {
             }
         }
         let mut recover = vec![];
-        if reconnect || !self.endpoint.retired_closes.is_empty() {
-            self.endpoint.sent_closes = self.endpoint.retired_closes.iter().cloned().collect();
-        }
         if reconnect {
             recover.extend(self.endpoint.unconfirmed.keys());
             for (key, t) in &self.endpoint.threads {
                 if t.closed_here {
-                    self.endpoint.sent_closes.push(key.clone());
+                    self.endpoint.pending_closes.insert(key.clone());
                 } else if !self.endpoint.unconfirmed.contains_key(key)
                     && (t.status["state"] != "closed" || t.lost.is_some())
                 {
@@ -596,6 +593,14 @@ impl Hub {
                 }
             }
         }
+        self.endpoint.sent_closes = self.endpoint.pending_closes.iter().cloned().collect();
+        if !recover.is_empty() {
+            // Leave the old views disconnected until local closes made while
+            // waiting for this response can travel with the first snapshot.
+            self.endpoint.online = false;
+            return json!({"recover":recover,"closed":self.endpoint.sent_closes});
+        }
+        self.endpoint.online = true;
         let peers: Vec<_> = self
             .peers
             .values()

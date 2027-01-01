@@ -7,7 +7,7 @@ pub(super) struct Endpoint {
     name: String,
     epoch: String,
     pub(super) link: String,
-    pub(super) online: bool,
+    connection: Connection,
     pub(super) peers: Vec<Value>,
     commands: Vec<Value>,
     calls: HashMap<String, Call>,
@@ -21,6 +21,14 @@ pub(super) struct Endpoint {
     pub(super) interrupted: HashSet<String>,
     pending_closes: HashSet<String>,
     sent_closes: Vec<String>,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum Connection {
+    #[default]
+    Offline,
+    Recovering,
+    Online,
 }
 
 enum Drain {
@@ -124,6 +132,44 @@ fn departing_early_replier_releases_body_while_another_screen_stays() -> anyhow:
     hub.network(settled);
     assert_eq!(hub.endpoint.threads[key].status["delivery"], "delivered");
     assert!(hub.endpoint.calls.is_empty() && hub.endpoint.submissions.is_empty());
+    Ok(())
+}
+
+#[test]
+fn lost_recovery_after_last_exit_releases_the_sender() -> anyhow::Result<()> {
+    let mut hub = Hub::default();
+    let (socket, _reader) = UnixStream::pair()?;
+    hub.add(1, socket);
+    hub.input(1, &json!({"product":"dsh"}));
+    hub.join(
+        1,
+        &json!({"service":"web","session":"s","cwd":"/work","proof":"view","binding":"signed"}),
+    );
+    let offline = json!({"offline":true,"id":"phone","name":"phone"});
+    let mut router = Router::default();
+    router.open("desk")?;
+    let hello = json!({"epoch":router.open("phone")?,"id":"phone","name":"phone"});
+    router.exchange("desk","desk",&json!({"peers":[{"id":new_id(),"product":"dsh","cwd":"/desk","views":{"view":1}}],"commands":[]}))?;
+    let peers = router.exchange("phone", "phone", &hub.network(hello.clone()))?;
+    let to = peers["peers"][0]["id"].clone();
+    hub.network(peers);
+    hub.input(
+        1,
+        &json!({"method":"send_message","params":{"to":to,"subject":"s","text":"pending"}}),
+    );
+    router.exchange("phone", "phone", &hub.network(json!({})))?;
+    router.disconnect("phone", false);
+    hub.network(offline.clone());
+    router.open("phone")?;
+    let recovery = hub.network(hello);
+    router.exchange("phone", "phone", &recovery)?;
+    hub.remove(1);
+    assert!(!hub.empty());
+    assert_eq!(hub.endpoint.unconfirmed.len(), 1);
+    router.disconnect("phone", false);
+    hub.network(offline);
+    assert!(hub.empty());
+    assert!(hub.endpoint.unconfirmed.is_empty());
     Ok(())
 }
 
@@ -247,6 +293,10 @@ impl Mirror {
 }
 
 impl Endpoint {
+    pub(super) fn online(&self) -> bool {
+        self.connection == Connection::Online
+    }
+
     fn unconfirmed_control(
         &mut self,
         local: &str,
@@ -271,11 +321,16 @@ impl Endpoint {
     }
 
     pub(super) fn retire(&mut self, local: &str) {
-        self.unconfirmed
-            .retain(|_, group| !group.iter().any(|s| s.local == local));
         self.incoming.retain(|_, input| input.peer != local);
+        if self.connection != Connection::Recovering {
+            self.unconfirmed
+                .retain(|_, group| !group.iter().any(|s| s.local == local));
+        }
         self.threads.retain(|key, t| {
-            if t.local != local || t.status["state"] != "closed" {
+            if t.local != local
+                || t.status["state"] != "closed"
+                || self.unconfirmed.contains_key(key)
+            {
                 return true;
             }
             if t.closed_here {
@@ -286,15 +341,20 @@ impl Endpoint {
     }
 
     pub(super) fn finish(&mut self) {
-        if self.online
-            && (!self.submissions.is_empty()
-                || self
-                    .threads
-                    .values()
-                    .any(|t| t.status["delivery"] == "pending"))
-        {
-            // The current response carries acceptance. The response to the
-            // removal snapshot carries delivery and closes the old threads.
+        let awaiting_result = match self.connection {
+            Connection::Offline => false,
+            Connection::Recovering => true,
+            Connection::Online => {
+                !self.submissions.is_empty()
+                    || self
+                        .threads
+                        .values()
+                        .any(|t| t.status["delivery"] == "pending")
+            }
+        };
+        if awaiting_result {
+            // Both a normal response and a recovery response can confirm an
+            // input before the next snapshot removes the departed views.
             self.draining = Some(Drain::AwaitingSnapshot);
             return;
         }
@@ -517,7 +577,7 @@ impl Hub {
                 self.send(id, result, r);
                 return true;
             };
-            if !net.online
+            if net.connection != Connection::Online
                 || (t.status["state"] == "closed"
                     && (method != "thread_status" || t.lost.is_none() || t.closed_here))
             {
@@ -571,7 +631,7 @@ impl Hub {
         {
             return false;
         }
-        if !net.online {
+        if !net.online() {
             return false;
         }
         let mut request = r.clone();
@@ -710,7 +770,7 @@ impl Hub {
 
     fn interrupt(&mut self, permanent: bool) {
         self.endpoint.draining = None;
-        self.endpoint.online = false;
+        self.endpoint.connection = Connection::Offline;
         self.endpoint.link.clear();
         self.endpoint.interrupted.clear();
         for unsent in self.endpoint.commands.drain(..) {
@@ -852,10 +912,10 @@ impl Hub {
         if !recover.is_empty() {
             // Leave the old views disconnected until local closes made while
             // waiting for this response can travel with the first snapshot.
-            self.endpoint.online = false;
+            self.endpoint.connection = Connection::Recovering;
             return json!({"recover":recover,"closed":self.endpoint.sent_closes});
         }
-        self.endpoint.online = true;
+        self.endpoint.connection = Connection::Online;
         if self.endpoint.draining.is_some() {
             self.endpoint.draining = Some(Drain::AwaitingResponse);
         }

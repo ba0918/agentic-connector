@@ -2,7 +2,8 @@ use super::*;
 
 impl Hub {
     pub(super) fn depart(&mut self, me: &str, id: usize, last: bool, cause: Departure) {
-        if self.routes.is_none() && self.endpoint.online && last && cause == Departure::Disconnect {
+        if self.routes.is_none() && self.endpoint.online() && last && cause == Departure::Disconnect
+        {
             self.endpoint.interrupted.insert(me.into());
         }
         let keys: Vec<_> = self

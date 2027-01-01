@@ -678,8 +678,8 @@ class Network(MessagingCase):
     def test_caller_identifies_lost_response_after_screen_departure(self):
         self.surviving_caller(False)
 
-    def last_client_during_acceptance(self,method):
-        desk,phone,dest=self.reply_loss_pair(method,forward_reply=True)
+    def last_client_during_acceptance(self,method,*,recover=False,delivery="delivered"):
+        desk,phone,dest=self.reply_loss_pair(method,forward_reply=not recover)
         expected=[]
         if method=="reply":
             msg=desk.call("send_message",to=dest,subject="s",text="first")
@@ -691,25 +691,51 @@ class Network(MessagingCase):
             phone.write(method="send_message",params={"to":self.find(phone,"desk"),
                                                       "subject":"s","text":"last"})
         self.assertTrue(self.dropped.wait(5))
-        data=self.accept(desk)
-        expected.append((data["text"],"delivered"))
+        if delivery=="delivered":
+            data=self.accept(desk)
+        else:
+            offer=desk.read()
+            data=desk.call("ready",message=offer["message"])
+        expected.append((data["text"],delivery))
+        if recover:
+            self.release.set()
+            self.assertEqual(desk.read()["delivery"],delivery)
+            self.assertEqual(phone.read()["message"],data["message"])
+            if method=="reply":
+                self.assertEqual(phone.read()["state"],"disconnected")
+            self.drop_reply(pause_recovery=True)
+            self.assertTrue(self.dropped.wait(5))
         phone.proc.stdin.close()
         self.wait_for_exit(phone.proc)
         self.release.set()
-        self.assertEqual(desk.read()["state"],"closed")
+        if delivery=="delivered":
+            self.assertEqual(desk.read()["state"],"closed")
         self.assertTrue(self.departure_processed.wait(5))
         self.machine("phone")
         rpc=self.connect()
         archives=rpc("activities",cwd=str(self.work))["items"]
         self.assertEqual(len(archives),1)
+        self.assertEqual(archives[0]["status"],"closed")
         items=rpc("activity",cwd=str(self.work),id=archives[0]["id"])["items"]
         self.assertEqual([(i["text"],i["status"]) for i in items],expected)
+        if recover:
+            self.run_cli("prune","--id",archives[0]["id"],"--apply")
+            self.assertEqual(rpc("activities",cwd=str(self.work))["items"],[])
 
     def test_last_client_exits_during_proposal_acceptance(self):
         self.last_client_during_acceptance("send_message")
 
     def test_last_client_exits_during_reply_acceptance(self):
         self.last_client_during_acceptance("reply")
+
+    def test_last_client_exits_during_proposal_recovery(self):
+        self.last_client_during_acceptance("send_message",recover=True)
+
+    def test_last_client_exits_during_reply_recovery(self):
+        self.last_client_during_acceptance("reply",recover=True)
+
+    def test_last_client_exits_during_terminal_reply_recovery(self):
+        self.last_client_during_acceptance("reply",recover=True,delivery="unknown")
 
     def test_resume_when_only_the_receipt_response_was_lost(self):
         desk,phone,dest=self.reply_loss_pair("delivered")

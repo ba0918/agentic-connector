@@ -249,9 +249,13 @@ pub fn node(action: NodeCommand) -> Result<()> {
     match action {
         NodeCommand::Join => join()?,
         NodeCommand::Leave => {
-            let _guard = lock()?;
-            ensure!(load(NODE)?.is_some(), "No node registration");
-            fs::remove_file(path()?.join(NODE))?;
+            let node = {
+                let _guard = lock()?;
+                let node = load(NODE)?.context("No node registration")?;
+                fs::remove_file(path()?.join(NODE))?;
+                node
+            };
+            super::transport::admin("network_leave", string(&node, "id"))?;
         }
         NodeCommand::Status => {
             if let Some(c) = load(NODE)?.or(load(HUB)?) {
@@ -534,13 +538,24 @@ fn session(
     ensure!(hello["epoch"].is_string());
     let mut reply =
         json!({"epoch":hello["epoch"],"link":hello["link"],"id":c["id"],"name":c["name"]});
+    socket
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_millis(100)))?;
     loop {
         if settings()?.as_ref() != Some(c) {
             return wire::write(&mut socket, &json!({"leave":true}));
         }
         let batch = exchange(reply).context("Relay stopped")?;
+        if settings()?.as_ref() != Some(c) {
+            return wire::write(&mut socket, &json!({"leave":true}));
+        }
         wire::write(&mut socket, &batch)?;
-        reply = wire::read(&mut socket, crate::MAX_LINE * 4)?;
+        let Some(response) =
+            wire::read_session(&mut socket, || Ok(settings()?.as_ref() != Some(c)))?
+        else {
+            return wire::write(&mut socket, &json!({"leave":true}));
+        };
+        reply = response;
         thread::sleep(Duration::from_millis(30));
     }
 }

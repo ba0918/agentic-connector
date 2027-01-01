@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 #[derive(Default)]
 pub(super) struct Endpoint {
     registration: String,
+    leave_waiters: HashSet<usize>,
     name: String,
     epoch: String,
     pub(super) link: String,
@@ -518,10 +519,18 @@ impl Endpoint {
 }
 
 impl Hub {
+    pub(super) fn wait_for_leave(&mut self, id: usize, registration: &str) {
+        if self.endpoint.registration == registration {
+            self.endpoint.leave_waiters.insert(id);
+        } else {
+            self.send(id, json!({"ok":true}), &Value::Null);
+        }
+    }
     pub(super) fn draining(&self) -> bool {
         self.endpoint.draining.is_some()
     }
     pub(super) fn detach_calls(&mut self, id: usize) {
+        self.endpoint.leave_waiters.remove(&id);
         let net = &mut self.endpoint;
         let mut failed = vec![];
         for call in net.calls.values_mut() {
@@ -876,6 +885,11 @@ impl Hub {
                 self.interrupt(changed || reply["revoked"] == true);
             }
             if changed {
+                if self.endpoint.registration != string(&reply, "id") {
+                    for id in std::mem::take(&mut self.endpoint.leave_waiters) {
+                        self.send(id, json!({"ok":true}), &Value::Null);
+                    }
+                }
                 self.endpoint.pending_closes.clear();
                 self.endpoint.sent_closes.clear();
                 for t in self.endpoint.threads.values_mut() {

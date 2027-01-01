@@ -81,6 +81,10 @@ pub fn write(s: &mut Channel, value: &Value) -> Result<()> {
 }
 
 pub fn read(s: &mut Channel, limit: usize) -> Result<Value> {
+    read_frame(s, limit)
+}
+
+fn read_frame(s: &mut impl Read, limit: usize) -> Result<Value> {
     let mut size = [0; 4];
     s.read_exact(&mut size)?;
     let size = u32::from_be_bytes(size) as usize;
@@ -88,4 +92,51 @@ pub fn read(s: &mut Channel, limit: usize) -> Result<Value> {
     let mut bytes = vec![0; size];
     s.read_exact(&mut bytes)?;
     Ok(serde_json::from_slice(&bytes)?)
+}
+
+// Retry only the unfinished read. Restarting a frame after a timeout would
+// treat a partial payload as the next length prefix.
+struct SessionReader<'a, F> {
+    socket: &'a mut Channel,
+    left: F,
+    cancelled: bool,
+}
+
+impl<F: FnMut() -> Result<bool>> Read for SessionReader<'_, F> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let start = std::time::Instant::now();
+        loop {
+            match self.socket.read(buf) {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) && start.elapsed() < Duration::from_secs(5) =>
+                {
+                    if (self.left)().map_err(io::Error::other)? {
+                        self.cancelled = true;
+                        return Ok(0);
+                    }
+                }
+                result => return result,
+            }
+        }
+    }
+}
+
+pub(super) fn read_session(
+    socket: &mut Channel,
+    left: impl FnMut() -> Result<bool>,
+) -> Result<Option<Value>> {
+    let mut reader = SessionReader {
+        socket,
+        left,
+        cancelled: false,
+    };
+    let result = read_frame(&mut reader, crate::MAX_LINE * 4);
+    if reader.cancelled {
+        Ok(None)
+    } else {
+        result.map(Some)
+    }
 }

@@ -285,6 +285,25 @@ class Network(MessagingCase):
         self.run_cli("network","leave")
         self.assertFalse((path / "node.json").exists())
 
+    def test_leave_disconnects_blocked_relay_before_returning(self):
+        desk,phone,_=self.reply_loss_pair("thread_status",forward_reply=True)
+        remote=self.find(phone,"desk")
+        msg=phone.call("send_message",to=remote,subject="s",text="first")
+        self.accept(desk)
+        self.machine("phone")
+        local=self.screen("local")
+        phone.write(method="thread_status",params={"thread":msg["thread"]})
+        self.assertTrue(self.dropped.wait(5))
+        self.run_cli("network","leave")
+        self.assertEqual([p["id"] for p in local.call("peers")["items"]],[phone.id])
+        self.assertIn("error",local.call("send_message",to=remote,subject="s",text="after leave"))
+        self.assertIn("error",phone.read())
+        self.assertEqual(phone.read()["state"],"closed")
+        self.release.set()
+        self.assertEqual(desk.read()["state"],"closed")
+        self.assertEqual(desk.call("peers")["items"],[])
+        self.assertEqual([p["id"] for p in local.call("peers")["items"]],[phone.id])
+
     def relay_pair(self):
         self.launch()
         desk = self.screen("desk")

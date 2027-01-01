@@ -2,6 +2,9 @@ use super::*;
 
 impl Hub {
     pub(super) fn store_thread(&mut self, t: Thread) {
+        if self.routes.is_some() {
+            self.publish_status(&t);
+        }
         if t.pending.is_some() || t.continuation.is_some() {
             if !self.awaiting.contains_key(&t.record.last) {
                 self.awaiting

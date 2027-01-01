@@ -1,8 +1,8 @@
 mod wire;
 
-use super::{Value, json};
+use super::{Value, json, relay::Router};
 use crate::storage;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::Subcommand;
 use std::{
     fs::{self, File},
@@ -10,6 +10,7 @@ use std::{
     net::{SocketAddr, TcpListener, TcpStream},
     os::unix::fs::MetadataExt,
     path::PathBuf,
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -30,7 +31,7 @@ pub enum HubCommand {
     },
 }
 
-#[derive(Subcommand)]
+#[derive(Subcommand, Clone, Copy)]
 pub enum NodeCommand {
     Join,
     Status,
@@ -251,16 +252,36 @@ pub fn hub(action: HubCommand) -> Result<()> {
             let config = setup(listen, &name)?;
             let listener = TcpListener::bind(listen)?;
             let tls = wire::acceptor(&config)?;
+            let router = Arc::new(Mutex::new(Router::default()));
+            let monitor = router.clone();
+            thread::spawn(move || {
+                loop {
+                    thread::sleep(Duration::from_millis(100));
+                    if let Ok(c) = registry()
+                        && let Some(members) = c["members"].as_object()
+                    {
+                        let ids = members
+                            .values()
+                            .chain([&c])
+                            .filter_map(|v| v["id"].as_str().map(str::to_owned))
+                            .collect();
+                        if let Ok(mut router) = monitor.lock() {
+                            router.maintain(&ids);
+                        }
+                    }
+                }
+            });
             println!("Hub: {listen} ({name})");
             io::stdout().flush()?;
             for socket in listener.incoming() {
                 let socket = socket?;
                 let tls = tls.clone();
+                let router = router.clone();
                 thread::spawn(move || {
                     if wire::configure(&socket).is_ok()
                         && let Ok(mut channel) = tls.accept(socket)
                     {
-                        let _ = serve(&mut channel);
+                        let _ = serve(&mut channel, &router);
                     }
                 });
             }
@@ -328,16 +349,85 @@ fn authenticate(request: &Value) -> Result<String> {
     Ok(string(entry, "id").into())
 }
 
-fn serve(socket: &mut wire::Channel) -> Result<()> {
+fn serve(socket: &mut wire::Channel, router: &Mutex<Router>) -> Result<()> {
     let request = wire::read(socket, 4096)?;
     if request["op"] == "join" {
         return wire::write(socket, &register(&request)?);
     }
-    let Ok(_id) = authenticate(&request) else {
+    let Ok(id) = authenticate(&request) else {
         return wire::write(socket, &json!({"state":"revoked"}));
     };
     if request["op"] == "status" {
         return wire::write(socket, &json!({"state":"connected"}));
     }
-    bail!("Unknown request")
+    ensure!(request["op"] == "connect");
+    let lock = || router.lock().map_err(|_| anyhow::anyhow!("Router stopped"));
+    let epoch = lock()?.open(&id)?.to_owned();
+    let mut permanent = false;
+    let result = (|| -> Result<()> {
+        wire::write(socket, &json!({"epoch":epoch}))?;
+        loop {
+            let packet = wire::read(socket, crate::MAX_LINE * 4)?;
+            if packet["leave"] == true || authenticate(&request).is_err() {
+                permanent = true;
+                return Ok(());
+            }
+            let reply = lock()?.exchange(&id, string(&request, "name"), &packet)?;
+            wire::write(socket, &reply)?;
+        }
+    })();
+    lock()?.disconnect(&id, permanent);
+    result
+}
+
+fn settings() -> Result<Option<Value>> {
+    if let Some(c) = load(NODE)? {
+        return Ok(Some(c));
+    }
+    Ok(load(HUB)?.map(|c|json!({"address":c["address"],"name":c["name"],"pin":c["pin"],"auth":c["auth"],"id":c["id"]})))
+}
+
+// The relay remains the sole owner of local state. Only this worker waits on
+// TLS; each batch is consumed once, even when its response is lost.
+pub(super) fn run(mut exchange: impl FnMut(Value) -> Option<Value>) {
+    loop {
+        let config = settings().ok().flatten();
+        let mut revoked = false;
+        if let Some(c) = &config {
+            let _ = session(c, &mut exchange, &mut revoked);
+        }
+        let current = settings().ok().flatten();
+        if exchange(json!({"offline":true,"revoked":revoked,
+            "id":current.as_ref().map(|v|&v["id"]),"name":current.as_ref().map(|v|&v["name"])}))
+        .is_none()
+        {
+            return;
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn session(
+    c: &Value,
+    exchange: &mut impl FnMut(Value) -> Option<Value>,
+    revoked: &mut bool,
+) -> Result<()> {
+    let mut socket = wire::connect(c)?;
+    wire::write(
+        &mut socket,
+        &json!({"op":"connect","name":c["name"],"auth":c["auth"]}),
+    )?;
+    let hello = wire::read(&mut socket, 4096)?;
+    *revoked = hello["state"] == "revoked";
+    ensure!(hello["epoch"].is_string());
+    let mut reply = json!({"epoch":hello["epoch"],"id":c["id"],"name":c["name"]});
+    loop {
+        if settings()?.as_ref() != Some(c) {
+            return wire::write(&mut socket, &json!({"leave":true}));
+        }
+        let batch = exchange(reply).context("Relay stopped")?;
+        wire::write(&mut socket, &batch)?;
+        reply = wire::read(&mut socket, crate::MAX_LINE * 4)?;
+        thread::sleep(Duration::from_millis(30));
+    }
 }

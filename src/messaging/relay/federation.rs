@@ -1,0 +1,295 @@
+use super::*;
+use anyhow::{Context, Result, ensure};
+
+// Only the authenticated registration contributes the namespace. A node can
+// describe its own screens but cannot create a client for another registration.
+pub(in crate::messaging) struct Router {
+    hub: Hub,
+    next: usize,
+    epoch: String,
+}
+
+impl Default for Router {
+    fn default() -> Self {
+        Self {
+            hub: Hub {
+                routes: Some(HashMap::new()),
+                ..Hub::default()
+            },
+            next: 0,
+            epoch: new_id(),
+        }
+    }
+}
+
+fn owns(reg: &str, id: &str) -> bool {
+    id.split_once(':').is_some_and(|(prefix, _)| prefix == reg)
+}
+
+impl Router {
+    pub(in crate::messaging) fn open(&mut self, reg: &str) -> Result<&str> {
+        let routes = self.hub.routes.as_mut().context("Missing router")?;
+        ensure!(!routes.contains_key(reg));
+        routes.insert(reg.to_owned(), Vec::new());
+        Ok(&self.epoch)
+    }
+
+    pub(in crate::messaging) fn disconnect(&mut self, reg: &str, permanent: bool) {
+        if let Some(routes) = &mut self.hub.routes {
+            routes.remove(reg);
+        }
+        let keys: Vec<_> = self
+            .hub
+            .peers
+            .keys()
+            .filter(|k| owns(reg, k))
+            .cloned()
+            .collect();
+        for key in keys {
+            let mut lost = vec![];
+            if let Some(p) = self.hub.peers.get_mut(&key) {
+                for view in p.views.values_mut() {
+                    if let View::Connected(id) = view {
+                        lost.push(*id);
+                        *view = View::Disconnected(Instant::now());
+                    }
+                }
+            }
+            if permanent {
+                self.hub.peers.remove(&key);
+                self.hub.depart(&key, usize::MAX, true, Departure::Leave);
+            } else if !lost.is_empty() {
+                self.hub
+                    .depart(&key, usize::MAX, true, Departure::Disconnect);
+            }
+            for id in lost {
+                self.hub.clients.remove(&id);
+            }
+        }
+    }
+
+    pub(in crate::messaging) fn maintain(&mut self, registrations: &HashSet<String>) {
+        self.hub.expire();
+        let stale: HashSet<_> = self
+            .hub
+            .peers
+            .keys()
+            .filter_map(|k| k.split_once(':'))
+            .filter(|(id, _)| !registrations.contains(*id))
+            .map(|(id, _)| id.to_owned())
+            .collect();
+        for reg in stale {
+            self.disconnect(&reg, true);
+        }
+    }
+
+    fn screen(&mut self, reg: &str, key: &str, screen: u64, product: Product) -> usize {
+        self.next += 1;
+        self.hub.clients.insert(
+            self.next,
+            Client {
+                out: Output::Network {
+                    registration: reg.into(),
+                    screen,
+                },
+                product: Some(product),
+                disabled: false,
+                peer: key.into(),
+                proof: String::new(),
+                caller: false,
+            },
+        );
+        self.next
+    }
+
+    fn sync(&mut self, reg: &str, name: &str, snapshot: &Value) -> Result<()> {
+        let mut removed: HashSet<_> = self
+            .hub
+            .peers
+            .keys()
+            .filter(|k| owns(reg, k))
+            .cloned()
+            .collect();
+        for item in snapshot.as_array().context("Missing peers")? {
+            let local = string(item, "id");
+            ensure!(uuid::Uuid::parse_str(local).is_ok());
+            let key = format!("{reg}:{local}");
+            removed.remove(&key);
+            let product =
+                Product::from_str(string(item, "product"), false).map_err(anyhow::Error::msg)?;
+            ensure!(item["cwd"].as_str().is_some_and(|s| s.starts_with('/')));
+            let public = json!({"id":key,"machine":name,"product":product.name(),"title":item["title"],"cwd":item["cwd"]});
+            let mut old = self.hub.peers.remove(&key);
+            if let Some(p) = &old {
+                ensure!(
+                    p.public["product"] == public["product"] && p.public["cwd"] == public["cwd"]
+                );
+            }
+            let mut views = HashMap::new();
+            for (proof, screen) in item["views"].as_object().context("Missing views")? {
+                let before = old.as_ref().and_then(|p| p.views.get(proof));
+                let view = if let Some(screen) = screen.as_u64() {
+                    if let Some(View::Connected(id)) = before
+                        && matches!(self.hub.clients.get(id).map(|c|&c.out),Some(Output::Network{screen:s,..}) if *s==screen)
+                    {
+                        View::Connected(*id)
+                    } else {
+                        View::Connected(self.screen(reg, &key, screen, product))
+                    }
+                } else if let Some(View::Disconnected(time)) = before {
+                    View::Disconnected(*time)
+                } else {
+                    View::Disconnected(Instant::now())
+                };
+                views.insert(proof.clone(), view);
+            }
+            let peer = Peer {
+                key: Value::Null,
+                public,
+                views,
+                undo: item["undo"] == true,
+            };
+            let last = peer.screen().is_none();
+            let lost: Vec<_> = old
+                .iter()
+                .flat_map(Peer::screens)
+                .filter(|id| !peer.screens().any(|s| s == *id))
+                .collect();
+            let invalid = old
+                .take()
+                .is_some_and(|p| p.views.keys().any(|k| !peer.views.contains_key(k)));
+            self.hub.peers.insert(key.clone(), peer);
+            if invalid && lost.is_empty() {
+                self.hub
+                    .depart(&key, usize::MAX, false, Departure::Invalidated);
+            }
+            for id in lost {
+                self.hub.depart(&key, id, last, Departure::Disconnect);
+                self.hub.clients.remove(&id);
+            }
+        }
+        for key in removed {
+            if let Some(p) = self.hub.peers.remove(&key) {
+                self.hub.depart(&key, usize::MAX, true, Departure::Leave);
+                for id in p.screens() {
+                    self.hub.clients.remove(&id);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn command(&mut self, reg: &str, command: &Value) -> Result<()> {
+        let key = format!("{reg}:{}", string(command, "peer"));
+        let r = &command["request"];
+        let method = string(r, "method");
+        let params = &r["params"];
+        let control = matches!(
+            method,
+            "send_message" | "thread_status" | "thread_control" | "reply"
+        );
+        ensure!(
+            control
+                || matches!(
+                    method,
+                    "verified"
+                        | "continued"
+                        | "ready"
+                        | "prepare"
+                        | "reject"
+                        | "unknown"
+                        | "delivered"
+                )
+        );
+        let screen = command["screen"].as_u64().context("Missing screen")?;
+        let id = self.hub.views(&key).into_iter().find(
+            |id| matches!(&self.hub.clients[id].out,Output::Network{screen:s,..} if *s==screen),
+        );
+        if let Some(id) = id {
+            if method == "send_message" && owns(reg, string(params, "to")) {
+                self.hub.send(id, error("unavailable"), r);
+            } else {
+                self.hub.input(id, r);
+            }
+        } else if let Some(queue) = self.hub.routes.as_mut().and_then(|r| r.get_mut(reg)) {
+            queue.push(json!({"data":{"tag":r["tag"],"error":"unavailable"}}));
+        }
+        Ok(())
+    }
+
+    pub(in crate::messaging) fn exchange(
+        &mut self,
+        reg: &str,
+        name: &str,
+        packet: &Value,
+    ) -> Result<Value> {
+        self.hub.expire();
+        // Apply offline closes before any original screen can become resumable.
+        for key in packet["closed"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if self
+                .hub
+                .threads
+                .get(key)
+                .is_some_and(|t| t.record.parties.iter().any(|p| owns(reg, p)))
+                && let Some(mut t) = self.hub.threads.remove(key)
+            {
+                self.hub.close(&mut t, "closed_by_user");
+                self.hub.store_thread(t);
+            }
+        }
+        self.sync(reg, name, &packet["peers"])?;
+        for cmd in packet["commands"].as_array().context("Missing commands")? {
+            self.command(reg, cmd)?;
+        }
+        let peers: Vec<_> = self
+            .hub
+            .peers
+            .iter()
+            .filter(|(k, p)| !owns(reg, k) && !p.undo && p.screen().is_some())
+            .map(|(_, p)| &p.public)
+            .collect();
+        let queue = self
+            .hub
+            .routes
+            .as_mut()
+            .and_then(|r| r.get_mut(reg))
+            .context("Disconnected")?;
+        let mut events = std::mem::take(queue);
+        for key in packet["recover"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if let Some(t) = self.hub.threads.get(key)
+                && t.record.parties.iter().any(|p| owns(reg, p))
+            {
+                events.push(json!({"sync":t.status()}));
+            } else if let Some(t) = self.hub.closed.get(key)
+                && t.parties.iter().any(|p| owns(reg, p))
+            {
+                events.push(json!({"sync":t.status("closed",None)}));
+            } else {
+                events.push(json!({"lost":key}));
+            }
+        }
+        Ok(json!({"peers":peers,"events":events}))
+    }
+}
+
+impl Hub {
+    pub(super) fn publish_status(&mut self, t: &Thread) {
+        for party in &t.record.parties {
+            if let Some((reg, _)) = party.split_once(':')
+                && let Some(queue) = self.routes.as_mut().and_then(|r| r.get_mut(reg))
+            {
+                queue.push(json!({"sync":t.status()}));
+            }
+        }
+    }
+}

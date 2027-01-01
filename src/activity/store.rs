@@ -304,7 +304,7 @@ impl Store {
             }
             if meta["thread"].is_string() {
                 threads
-                    .push(json!({"id":entry.id(),"cwd":meta["cwd"],"peer_cwd":meta["peer_cwd"]}));
+                    .push(json!({"id":entry.id(),"cwd":meta["cwd"],"peer_cwd":meta.get("remote_cwd").unwrap_or(&meta["peer_cwd"])}));
             }
             if entry.running {
                 running += 1;

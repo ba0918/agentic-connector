@@ -21,7 +21,7 @@ pub(super) fn live(dir: &Path) -> Result<bool> {
 
 pub fn details(meta: &Value) -> Value {
     json!({"thread":meta["thread"],"status":meta["state"],"subject":meta["subject"],
-        "cwd":meta["cwd"],"peer_cwd":meta["peer_cwd"],"participants":meta["participants"],"mains":meta["mains"]})
+        "cwd":meta["cwd"],"peer_cwd":meta.get("remote_cwd").unwrap_or(&meta["peer_cwd"]),"participants":meta["participants"],"mains":meta["mains"]})
 }
 
 pub struct Archive {
@@ -41,6 +41,10 @@ impl Archive {
         let mut meta = json!({"thread":event["thread"],"id":id,"state":"open","subject":event["subject"],
             "mains":mains,"participants":[mains[0]["product"],mains[1]["product"]],
             "cwd":mains[0]["cwd"],"peer_cwd":mains[1]["cwd"],"jobs":[]});
+        // Only peer_cwd participates in local location lookup and pruning.
+        if mains[1]["machine"].is_string() {
+            meta["remote_cwd"] = meta["peer_cwd"].take();
+        }
         fs::DirBuilder::new().mode(0o700).create(&dir)?;
         // The directory lock protects delivery from pruning. A separate lock
         // detects relay loss without pinning idle threads against retention.

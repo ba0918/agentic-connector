@@ -23,6 +23,9 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("tools.json")).expect("Bundled messaging schemas are JSON")
 });
 mod delivery;
+mod endpoint;
+mod federation;
+pub(super) use federation::Router;
 mod departure;
 mod expiry;
 mod lifecycle;
@@ -41,12 +44,16 @@ enum Departure {
 }
 
 struct Client {
-    out: UnixStream,
+    out: Output,
     product: Option<Product>,
     disabled: bool,
     peer: String,
     proof: String,
     caller: bool,
+}
+enum Output {
+    Local(UnixStream),
+    Network { registration: String, screen: u64 },
 }
 struct Challenge {
     caller: usize,
@@ -160,6 +167,8 @@ impl Peer {
 
 #[derive(Default)]
 pub(super) struct Hub {
+    routes: Option<HashMap<String, Vec<Value>>>,
+    endpoint: endpoint::Endpoint,
     challenges: HashMap<String, Challenge>,
     clients: HashMap<usize, Client>,
     peers: HashMap<String, Peer>,
@@ -175,7 +184,7 @@ impl Hub {
         self.clients.insert(
             id,
             Client {
-                out,
+                out: Output::Local(out),
                 product: None,
                 disabled: false,
                 peer: String::new(),
@@ -204,10 +213,23 @@ impl Hub {
         if let Some(tag) = request.get("tag") {
             data["tag"] = tag.clone();
         }
-        if let Some(c) = self.clients.get_mut(&id)
-            && writeln!(c.out, "{data}").is_err()
-        {
-            let _ = c.out.shutdown(std::net::Shutdown::Both);
+        if let Some(c) = self.clients.get_mut(&id) {
+            match &mut c.out {
+                Output::Local(out) => {
+                    if writeln!(out, "{data}").is_err() {
+                        let _ = out.shutdown(std::net::Shutdown::Both);
+                    }
+                }
+                Output::Network {
+                    registration,
+                    screen,
+                } => {
+                    if let Some(queue) = self.routes.as_mut().and_then(|r| r.get_mut(registration))
+                    {
+                        queue.push(json!({"screen":screen,"peer":c.peer,"data":data}));
+                    }
+                }
+            }
         }
     }
     fn handshake(&mut self, id: usize, r: &Value) {
@@ -259,6 +281,19 @@ impl Hub {
         };
         let params = &r["params"];
         let method = string(r, "method");
+        if self.routes.is_none()
+            && !c.disabled
+            && self
+                .peers
+                .get(&c.peer)
+                .is_some_and(|p| p.screen().is_some())
+            && self.remote_request(id, r)
+        {
+            return;
+        }
+        let Some(c) = self.clients.get(&id) else {
+            return;
+        };
         if method == "verified" && !c.caller {
             self.verified(id, string(params, "challenge"), params["active"] == true);
             return;
@@ -309,12 +344,13 @@ impl Hub {
         {
             error("invalid_arguments")
         } else if method == "peers" {
-            let items: Vec<_> = self
+            let mut items: Vec<_> = self
                 .peers
                 .iter()
                 .filter(|(key, peer)| *key != me && peer.screen().is_some() && !peer.undo)
-                .map(|(_, peer)| &peer.public)
+                .map(|(_, peer)| self.endpoint.local(&peer.public))
                 .collect();
+            items.extend(self.endpoint.peers.iter().cloned());
             json!({"items":items})
         } else {
             let me = me.clone();

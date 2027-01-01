@@ -134,6 +134,7 @@ pub fn connect(product: Product) -> Result<()> {
 }
 
 enum Event {
+    Network(Value, mpsc::SyncSender<Value>),
     Connected(usize, UnixStream),
     Input(usize, Value),
     End(usize),
@@ -146,6 +147,14 @@ pub fn serve() -> Result<()> {
     io::stdout().write_all(b"1")?;
     io::stdout().flush()?;
     let (tx, rx) = mpsc::sync_channel(64);
+    let network = tx.clone();
+    thread::spawn(move || {
+        super::network::run(|data| {
+            let (send, recv) = mpsc::sync_channel(1);
+            network.send(Event::Network(data, send)).ok()?;
+            recv.recv().ok()
+        })
+    });
     thread::spawn(move || {
         for (id, stream) in listener.incoming().flatten().enumerate() {
             let tx = tx.clone();
@@ -169,6 +178,9 @@ pub fn serve() -> Result<()> {
     let mut hub = Hub::default();
     loop {
         match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(Event::Network(data, reply)) => {
+                let _ = reply.send(hub.network(data));
+            }
             Ok(Event::Connected(id, mut out)) => {
                 if out.write_all(&[1]).is_ok() {
                     hub.add(id, out);
@@ -176,15 +188,13 @@ pub fn serve() -> Result<()> {
             }
             Ok(Event::Input(id, data)) => hub.input(id, &data),
             Ok(Event::End(id)) => hub.remove(id),
-            Err(mpsc::RecvTimeoutError::Timeout) if hub.empty() => {
-                if dir.try_lock().is_ok() {
-                    fs::remove_file(path)?;
-                    return Ok(());
-                }
-            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
         }
         hub.expire();
+        if hub.empty() && dir.try_lock().is_ok() {
+            fs::remove_file(path)?;
+            return Ok(());
+        }
     }
 }

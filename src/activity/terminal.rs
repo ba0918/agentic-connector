@@ -32,6 +32,13 @@ fn time(value: &Value) -> String {
         .unwrap_or_default()
 }
 
+fn product(main: &Value) -> String {
+    let product = field(main, "product");
+    main["machine"]
+        .as_str()
+        .map_or_else(|| product.into(), |machine| format!("{machine}:{product}"))
+}
+
 fn header(row: &Value) -> String {
     if row["thread"].is_string() {
         return clean(&format!(
@@ -39,9 +46,9 @@ fn header(row: &Value) -> String {
             field(row, "id"),
             field(row, "status"),
             field(row, "subject"),
-            field(&row["mains"][0], "product"),
+            product(&row["mains"][0]),
             field(row, "cwd"),
-            field(&row["mains"][1], "product"),
+            product(&row["mains"][1]),
             field(row, "peer_cwd"),
             time(&row["time"])
         ))
@@ -177,7 +184,7 @@ fn speaker(row: &Value, id: &str) -> String {
     else {
         return id.to_owned();
     };
-    format!("{} {} ({id})", field(main, "product"), field(main, "cwd")).replace('\n', " ")
+    format!("{} {} ({id})", product(main), field(main, "cwd")).replace('\n', " ")
 }
 
 fn message(row: &Value, item: &Value) -> String {

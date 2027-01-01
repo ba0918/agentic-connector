@@ -15,7 +15,13 @@ impl Hub {
         t.record.reason = "";
         let mut event = json!({"event":"deliver","thread":t.record.id,"message":t.record.last,"from":t.record.parties[side],"to":to,
             "sender":self.peers[&t.record.parties[side]].public,"subject":t.subject,"kind":kind.name(),"text":r["params"]["text"]});
-        if kind == Kind::Proposal {
+        if self.routes.is_some() {
+            self.send(
+                id,
+                json!({"event":"record","payload":event,"recipient":self.peers[to].public}),
+                &Value::Null,
+            );
+        } else if kind == Kind::Proposal {
             t.record.archive = Archive::create(
                 &event,
                 t.record.parties.each_ref().map(|id| &self.peers[id].public),

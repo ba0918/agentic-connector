@@ -1,0 +1,336 @@
+use super::*;
+use sha2::{Digest, Sha256};
+
+#[derive(Default)]
+pub(super) struct Endpoint {
+    registration: String,
+    name: String,
+    epoch: String,
+    online: bool,
+    pub(super) peers: Vec<Value>,
+    commands: Vec<Value>,
+    calls: HashMap<String, (usize, Value)>,
+    threads: HashMap<String, Mirror>,
+    challenges: HashSet<String>,
+    incoming: HashMap<String, String>,
+}
+
+struct Mirror {
+    local: String,
+    status: Value,
+    archive: Option<Archive>,
+    lost: Option<Instant>,
+    closed_here: bool,
+}
+
+impl Mirror {
+    fn annotate(&mut self, data: &mut Value) {
+        if self.archive.as_ref().is_some_and(Archive::removed) {
+            self.archive = None;
+        }
+        data["recorded"] = json!(self.archive.as_ref().is_some_and(Archive::complete));
+        if data.get("state").is_some() {
+            data["activity_id"] = json!(self.archive.as_ref().map(Archive::id));
+        }
+    }
+
+    fn update(&mut self, status: Value) {
+        if self.closed_here || self.status["state"] == "closed" {
+            return;
+        }
+        if let Some(archive) = &mut self.archive
+            && status["delivery"] != "pending"
+            && self.status["message"] == status["message"]
+            && archive
+                .update(string(&status, "state"), string(&status, "delivery"))
+                .is_err()
+        {
+            self.archive = None;
+        }
+        self.status = status;
+    }
+
+    fn stop(&mut self, reason: &str, closed: bool) {
+        let mut status = self.status.clone();
+        if status["delivery"] == "pending" {
+            status["delivery"] = json!("unknown");
+        }
+        status["state"] = json!(if closed { "closed" } else { "disconnected" });
+        status["reason"] = json!(reason);
+        if closed {
+            status["next"] = Value::Null;
+        }
+        self.update(status);
+        self.closed_here = closed;
+    }
+}
+
+impl Endpoint {
+    pub(super) fn local(&self, public: &Value) -> Value {
+        let mut item = public.clone();
+        if !self.name.is_empty() {
+            item["machine"] = json!(self.name);
+        }
+        item
+    }
+
+    fn record(&mut self, event: &Value, local: &str, mains: [&Value; 2]) {
+        let key = string(event, "thread");
+        let status = json!({"thread":key,"state":"open","message":event["message"],"delivery":"pending","next":event["from"],"reason":""});
+        if event["kind"] == "proposal" {
+            self.threads.entry(key.into()).or_insert_with(|| Mirror {
+                local: local.into(),
+                status,
+                archive: Archive::create(event, mains).ok(),
+                lost: None,
+                closed_here: false,
+            });
+        } else if let Some(t) = self.threads.get_mut(key) {
+            t.status = status;
+            if let Some(a) = &mut t.archive
+                && a.append(event).is_err()
+            {
+                t.archive = None;
+            }
+        }
+    }
+}
+
+impl Hub {
+    pub(super) fn remote_request(&mut self, id: usize, r: &Value) -> bool {
+        let c = &self.clients[&id];
+        let me = &c.peer;
+        let method = string(r, "method");
+        let args = &r["params"];
+        let key = string(args, "thread");
+        let message = string(args, "message");
+        let tool = TOOLS
+            .iter()
+            .any(|t| t["name"] == method && crate::tools::valid(args, &t["inputSchema"]));
+        let net = &mut self.endpoint;
+        let screen = if c.caller {
+            self.peers[me].screen()
+        } else {
+            Some(id)
+        };
+        let Some(screen) = screen else { return false };
+        if tool && method == "send_message" && string(args, "to").contains(':') {
+            if !net.peers.iter().any(|p| p["id"] == args["to"]) {
+                self.send(id, error("unavailable"), r);
+                return true;
+            }
+        } else if tool && matches!(method, "thread_control" | "thread_status" | "reply") {
+            let Some(t) = net.threads.get_mut(key).filter(|t| t.local == *me) else {
+                return false;
+            };
+            if !net.online || t.status["state"] == "closed" {
+                let result = if method == "thread_status"
+                    || (method == "thread_control"
+                        && args["action"] == "close"
+                        && t.status["state"] != "closed")
+                {
+                    if method == "thread_control" {
+                        t.stop("closed_by_user", true);
+                    }
+                    let mut data = t.status.clone();
+                    t.annotate(&mut data);
+                    data
+                } else {
+                    error("unavailable")
+                };
+                self.send(id, result, r);
+                return true;
+            }
+        } else if !c.caller
+            && matches!(
+                method,
+                "prepare" | "ready" | "reject" | "unknown" | "delivered"
+            )
+            && net.incoming.contains_key(message)
+        {
+            if matches!(method, "reject" | "unknown" | "delivered") {
+                net.incoming.remove(message);
+            }
+        } else if c.caller
+            || !(method == "verified" && net.challenges.remove(string(args, "challenge"))
+                || method == "continued" && net.threads.contains_key(key))
+        {
+            return false;
+        }
+        if !net.online {
+            return false;
+        }
+        let mut request = r.clone();
+        if tool || r.get("tag").is_some() {
+            let tag = new_id();
+            net.calls.insert(tag.clone(), (id, json!({"tag":r["tag"]})));
+            request["tag"] = json!(tag);
+        }
+        net.commands
+            .push(json!({"peer":me,"screen":screen,"request":request}));
+        true
+    }
+
+    fn network_event(&mut self, mut item: Value) {
+        if let Some(key) = item["lost"].as_str() {
+            if let Some(t) = self.endpoint.threads.get_mut(key) {
+                t.stop("disconnected", true);
+            }
+            return;
+        }
+        if let Some(key) = item["sync"]["thread"].as_str()
+            && let Some(t) = self.endpoint.threads.get_mut(key)
+        {
+            t.update(item["sync"].take());
+            return;
+        }
+        let mut data = item["data"].take();
+        let key = string(&data, "thread").to_owned();
+        let mut screen = item["screen"].as_u64().map(|s| s as usize);
+        let peer = string(&item, "peer")
+            .split_once(':')
+            .map_or("", |(_, local)| local);
+        if let Some((caller, request)) = self.endpoint.calls.remove(string(&data, "tag")) {
+            screen = Some(caller);
+            data["tag"] = request["tag"].clone();
+        } else if screen.is_none_or(|s| self.clients.get(&s).is_none_or(|c| c.peer != peer)) {
+            return;
+        }
+        let Some(id) = screen else { return };
+        match string(&data, "event") {
+            "record" => {
+                let payload = &data["payload"];
+                self.endpoint
+                    .record(payload, peer, [&payload["sender"], &data["recipient"]]);
+                return;
+            }
+            "offer" => {
+                self.endpoint
+                    .incoming
+                    .insert(string(&data, "message").into(), key.clone());
+            }
+            "verify" => {
+                self.endpoint
+                    .challenges
+                    .insert(string(&data, "challenge").into());
+            }
+            "deliver" => {
+                let Some(p) = self.peers.get(peer) else {
+                    return;
+                };
+                let mut recipient = self.endpoint.local(&p.public);
+                recipient["id"] = data["to"].clone();
+                self.endpoint
+                    .record(&data, peer, [&recipient, &data["sender"]]);
+            }
+            _ => {}
+        }
+        if data["to"].is_string() {
+            data["to"] = json!(peer);
+        }
+        if let Some(t) = self.endpoint.threads.get_mut(&key) {
+            if t.closed_here && data["event"].is_string() {
+                return;
+            }
+            if data.get("recorded").is_some() {
+                t.annotate(&mut data);
+            }
+        }
+        self.send(id, data, &Value::Null);
+    }
+
+    fn interrupt(&mut self, permanent: bool) {
+        self.endpoint.online = false;
+        self.endpoint.commands.clear();
+        self.endpoint.peers.clear();
+        self.endpoint.incoming.clear();
+        self.endpoint.challenges.clear();
+        for (_, (id, r)) in std::mem::take(&mut self.endpoint.calls) {
+            self.send(id, error("disconnected"), &r);
+        }
+        let mut notices = vec![];
+        for t in self.endpoint.threads.values_mut() {
+            if t.status["state"] == "closed" {
+                continue;
+            }
+            let expired = t
+                .lost
+                .is_some_and(|at| at.elapsed() >= Duration::from_secs(300));
+            let close = permanent
+                || expired
+                || t.status["delivery"] == "pending"
+                || !self.peers.contains_key(&t.local);
+            if close || t.lost.is_none() {
+                t.lost = Some(Instant::now());
+                t.stop("disconnected", close);
+                let mut notice = t.status.clone();
+                notice["event"] = json!("notice");
+                t.annotate(&mut notice);
+                notices.push((t.local.clone(), notice));
+            }
+        }
+        for (peer, notice) in notices {
+            for id in self.views(&peer) {
+                self.send(id, notice.clone(), &Value::Null);
+            }
+        }
+    }
+
+    pub(in crate::messaging) fn network(&mut self, mut reply: Value) -> Value {
+        let reconnect = reply["epoch"].is_string();
+        if reconnect || reply["offline"] == true {
+            let changed = self.endpoint.registration != string(&reply, "id")
+                || (reconnect && self.endpoint.epoch != string(&reply, "epoch"));
+            if changed || !reconnect {
+                self.interrupt(changed || reply["revoked"] == true);
+            }
+            self.endpoint.registration = string(&reply, "id").into();
+            self.endpoint.name = string(&reply, "name").into();
+            if !reconnect {
+                return Value::Null;
+            }
+            self.endpoint.epoch = string(&reply, "epoch").into();
+            self.endpoint.online = true;
+        } else {
+            self.endpoint.peers = reply["peers"]
+                .take()
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            if let Value::Array(events) = reply["events"].take() {
+                for event in events {
+                    self.network_event(event);
+                }
+            }
+        }
+        let mut closed = vec![];
+        let mut recover = vec![];
+        for (key, t) in &mut self.endpoint.threads {
+            if t.closed_here {
+                closed.push(key);
+            } else if reconnect && t.status["state"] != "closed" {
+                recover.push(key);
+                t.lost = None;
+            }
+        }
+        let peers: Vec<_> = self
+            .peers
+            .values()
+            .map(|p| {
+                let mut public = p.public.clone();
+                let mut views = json!({});
+                for (proof, view) in &p.views {
+                    let hash = openssl::base64::encode_block(&Sha256::digest(proof.as_bytes()));
+                    views[hash] = match view {
+                        View::Connected(id) => json!(id),
+                        View::Disconnected(_) => Value::Null,
+                    };
+                }
+                public["views"] = views;
+                public["undo"] = json!(p.undo);
+                public
+            })
+            .collect();
+        json!({"peers":peers,"commands":std::mem::take(&mut self.endpoint.commands),"closed":closed,"recover":recover})
+    }
+}

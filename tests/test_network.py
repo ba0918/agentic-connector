@@ -5,6 +5,7 @@ import pty
 import select
 import signal
 import socket
+import ssl
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -424,3 +425,56 @@ class Network(MessagingCase):
         self.cut()
         self.assertEqual(desk.read()["delivery"],"unknown")
         self.assertEqual(phone.read()["delivery"],"delivered")
+
+    def test_settings_write_failure_requires_new_invitation(self):
+        self.launch()
+        invitation = self.invite("phone")
+        directory = self.machine("phone")
+        directory.mkdir(mode=0o700,parents=True)
+        sandbox = self.sandbox[:-1]+["--ro-bind",str(directory),str(directory),"--"]
+        p = subprocess.run(sandbox+self.cli+["network","join"],cwd=self.work,env=self.env,
+                           capture_output=True,text=True,input=invitation+"yes\n")
+        self.assertNotEqual(p.returncode,0)
+        self.assertIn("hub revoke phone",p.stderr)
+        self.assertEqual(self.run_cli("network","status"),"Hub: unconfigured")
+        self.command("network","join",data=invitation+"yes\n",success=False)
+        self.machine("desk")
+        self.run_cli("hub","revoke","phone")
+        self.join("phone")
+
+    def test_unread_registration_response_is_not_retried(self):
+        self.launch()
+        invitation = self.invite("phone")
+        c = json.loads((self.machine("desk")/"hub.json").read_text())
+        client = ssl.create_default_context(cadata=c["cert"])
+        invite = json.loads(base64.b64decode(invitation))
+        message = json.dumps(dict(op="join", name="phone",secret=invite["secret"])).encode()
+        with socket.create_connection(("127.0.0.1",int(self.address.split(":")[1]))) as raw:
+            with client.wrap_socket(raw,server_hostname="agentic-connector") as channel:
+                channel.sendall(len(message).to_bytes(4,"big")+message)
+                channel.shutdown(socket.SHUT_WR)
+                while channel.recv(4096):
+                    pass
+        self.machine("phone")
+        result = self.command("network","join",data=invitation+"yes\n",success=False)
+        self.assertIn("hub revoke phone",result)
+        self.assertEqual(self.run_cli("network","status"),"Hub: unconfigured")
+        self.machine("desk")
+        self.run_cli("hub","revoke","phone")
+        self.join("phone")
+
+    def test_already_open_conversation_and_later_screen_while_other_link_is_down(self):
+        desk,phone,dest = self.relay_pair()
+        self.machine("tablet")
+        tablet = self.screen("first")
+        self.assertEqual(tablet.call("peers")["items"],[])
+        self.join("tablet")
+        tablet_id = self.find(desk,"tablet")
+        self.cut()
+        other = self.screen("later")
+        self.assertEqual(self.find(other,"desk"),self.find(tablet,"desk"))
+        msg = desk.call("send_message",to=tablet_id,subject="s",text="for tablet")
+        self.assertEqual(self.accept(tablet)["message"],msg["message"])
+        self.assertIn("error",desk.call("send_message",to=dest,subject="s",text="stale"))
+        self.assertEqual(self.find(tablet,"tablet"),other.id)
+        self.assertEqual(phone.call("peers")["items"],[])

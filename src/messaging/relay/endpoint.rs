@@ -621,7 +621,7 @@ impl Hub {
                 let corrected = t.synchronize(status, self.endpoint.pending_closes.contains(&key));
                 if t.status["state"] == "closed" && !self.peers.contains_key(&t.local) {
                     self.endpoint.threads.remove(&key);
-                } else if !t.closed_here && (confirmed || corrected) {
+                } else if confirmed || corrected {
                     let (local, notice) = t.notice();
                     for id in self.views(&local) {
                         self.send(id, notice.clone(), &Value::Null);
@@ -805,7 +805,6 @@ impl Hub {
             self.endpoint.epoch = string(&reply, "epoch").into();
             self.endpoint.link = string(&reply, "link").into();
         } else {
-            self.endpoint.acknowledge_closes();
             self.endpoint.peers = reply["peers"]
                 .take()
                 .as_array()
@@ -816,6 +815,9 @@ impl Hub {
                     self.network_event(event);
                 }
             }
+            // Settlement and close acknowledgement can share a response.
+            // Keep the provisional delivery until its correction is announced.
+            self.endpoint.acknowledge_closes();
             // Until the Hub has processed the removal, even a queued reply
             // may still be accepted through the old screen.
             for tag in std::mem::take(&mut self.endpoint.retiring) {
@@ -837,7 +839,9 @@ impl Hub {
             for (key, t) in &self.endpoint.threads {
                 if t.closed_here {
                     self.endpoint.pending_closes.insert(key.clone());
-                } else if !self.endpoint.unconfirmed.contains_key(key)
+                }
+                if !self.endpoint.unconfirmed.contains_key(key)
+                    && (!t.closed_here || t.status["delivery"] == "unknown")
                     && (t.status["state"] != "closed" || t.lost.is_some())
                 {
                     recover.push(key);

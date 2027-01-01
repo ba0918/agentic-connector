@@ -342,13 +342,32 @@ class Network(MessagingCase):
         self.assertEqual(desk.read()["delivery"],"undelivered")
 
     def test_sender_recovers_confirmed_non_delivery_before_handoff(self):
+        self.recover_non_delivery("none")
+
+    def test_close_during_recovery_notifies_confirmed_non_delivery(self):
+        self.recover_non_delivery("during")
+
+    def test_close_before_recovery_notifies_confirmed_non_delivery(self):
+        self.recover_non_delivery("before")
+
+    def recover_non_delivery(self,close):
         desk,phone,_ = self.relay_pair()
         msg = phone.call("send_message",to=self.find(phone,"desk"),subject="s",text="body")
         self.assertEqual(desk.read()["event"],"offer")
         self.cut()
         self.assertEqual(desk.read()["delivery"],"undelivered")
-        self.assertEqual(phone.read()["thread"],msg["thread"])
-        self.link()
+        initial=phone.read()
+        self.assertEqual(initial["thread"],msg["thread"])
+        self.assertEqual(initial["delivery"],"unknown")
+        if close=="during":
+            self.drop_reply(pause_recovery=True)
+            self.assertTrue(self.dropped.wait(5))
+        if close!="none":
+            self.assertEqual(phone.call("thread_control",thread=msg["thread"],action="close")["state"],"closed")
+        if close=="during":
+            self.release.set()
+        else:
+            self.link()
         self.find(desk,"phone")
         notice=phone.read()
         self.assertEqual(notice.get("event"),"notice")
@@ -866,6 +885,10 @@ class Network(MessagingCase):
         self.assertEqual(closed["state"],"closed")
         self.release.set()
         self.assertTrue(self.closing.wait(5))
+        notice=phone.read()
+        self.assertEqual(notice["event"],"notice")
+        self.assertEqual(notice["message"],data["message"])
+        self.assertEqual((notice["state"],notice["delivery"]),("closed",delivery))
         self.machine("phone")
         archive=closed["activity_id"]
         rpc=self.connect()

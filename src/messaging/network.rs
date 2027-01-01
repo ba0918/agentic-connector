@@ -73,15 +73,15 @@ fn lock() -> Result<File> {
 fn load(role: &str) -> Result<Option<Value>> {
     let dir = path()?;
     let file = dir.join(role);
-    if !file.try_exists()? {
-        return Ok(None);
-    }
+    let file_meta = match file.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        meta => meta?,
+    };
     let m = dir.symlink_metadata()?;
     ensure!(m.is_dir());
     private(&m)?;
-    let m = file.symlink_metadata()?;
-    ensure!(m.is_file());
-    private(&m)?;
+    ensure!(file_meta.is_file(), "Regular network settings required");
+    private(&file_meta)?;
     Ok(Some(serde_json::from_slice(&fs::read(file)?)?))
 }
 
@@ -168,7 +168,9 @@ fn join() -> Result<()> {
         let node = json!({"address":address.to_string(),"pin":invite["pin"],"name":name,
             "auth":registration["auth"],"id":registration["id"]});
         if let Err(err) = save(NODE, &node) {
-            let _ = fs::remove_file(path()?.join(NODE));
+            if load(NODE)?.as_ref() == Some(&node) {
+                let _ = fs::remove_file(path()?.join(NODE));
+            }
             return Err(err);
         }
         Ok(())
@@ -216,17 +218,17 @@ pub fn node(action: NodeCommand) -> Result<()> {
     Ok(())
 }
 
-fn setup(address: SocketAddr, name: &str) -> Result<Value> {
+fn setup(address: SocketAddr, name: &str) -> Result<(Value, TcpListener)> {
     ensure!(load(NODE)?.is_none(), "Already a node");
     if let Some(c) = load(HUB)? {
         ensure!(
             c["address"] == address.to_string() && c["name"] == name,
             "Different Hub configuration"
         );
-        return Ok(c);
+        return Ok((c, TcpListener::bind(address)?));
     }
-    drop(lock()?);
     consent(address, name)?;
+    let listener = TcpListener::bind(address)?;
     let _guard = lock()?;
     ensure!(
         load(NODE)?.is_none() && load(HUB)?.is_none(),
@@ -239,7 +241,7 @@ fn setup(address: SocketAddr, name: &str) -> Result<Value> {
     c["id"] = json!(token());
     c["members"] = json!({});
     save(HUB, &c)?;
-    Ok(c)
+    Ok((c, listener))
 }
 
 fn unused(entry: &Value, time: u64) -> bool {
@@ -249,8 +251,7 @@ fn unused(entry: &Value, time: u64) -> bool {
 pub fn hub(action: HubCommand) -> Result<()> {
     match action {
         HubCommand::Start { listen, name } => {
-            let config = setup(listen, &name)?;
-            let listener = TcpListener::bind(listen)?;
+            let (config, listener) = setup(listen, &name)?;
             let tls = wire::acceptor(&config)?;
             let router = Arc::new(Mutex::new(Router::default()));
             let monitor = router.clone();
@@ -381,6 +382,11 @@ fn serve(socket: &mut wire::Channel, router: &Mutex<Router>) -> Result<()> {
 }
 
 fn settings() -> Result<Option<Value>> {
+    let dir = match File::open(path()?) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        dir => dir?,
+    };
+    dir.lock_shared()?;
     if let Some(c) = load(NODE)? {
         return Ok(Some(c));
     }

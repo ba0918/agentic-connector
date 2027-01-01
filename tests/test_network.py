@@ -92,6 +92,25 @@ class Network(MessagingCase):
         self.run_cli("network", "leave")
         self.assertFalse((phone / "node.json").exists())
 
+    def test_unavailable_address_does_not_configure_or_publish(self):
+        desk=self.machine("desk")
+        with socket.socket() as occupied:
+            occupied.bind(("127.0.0.1",int(self.address.split(":")[1])))
+            occupied.listen()
+            self.command(*self.start,data="yes\n",success=False)
+            self.assertFalse((desk/"hub.json").exists())
+        self.assertIn("unconfigured",self.run_cli("network","status"))
+
+    def test_registration_storage_conflict_survives_failed_join(self):
+        self.launch()
+        invitation=self.invite("phone")
+        directory=self.machine("phone")
+        directory.mkdir(mode=0o700,parents=True)
+        node=directory/"node.json"
+        node.symlink_to("missing")
+        self.command("network","join",data=invitation+"yes\n",success=False)
+        self.assertTrue(node.is_symlink())
+
     def find(self, screen, machine):
         for _ in range(100):
             peers = screen.call("peers")["items"]

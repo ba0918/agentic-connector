@@ -127,7 +127,7 @@ impl<'a> Turn<'a> {
         }
         // The remaining payload is for the caller only, never the recovery file.
         self.save_progress_or_result(sent)?;
-        for key in ["answer", "messages", "work_status"] {
+        for key in ["answer", "last_message_start", "messages", "work_status"] {
             if let Some(value) = result.get_mut(key) {
                 self.row[key] = value.take()
             }
@@ -163,11 +163,16 @@ mod tests {
         let mut row = json!({});
         let mut turn = Turn::new(&mut row, None, false, &path, &json!({}));
         assert!(
-            turn.finish(true, json!({"status":"answered","answer":"private"}))
-                .is_ok()
+            turn.finish(
+                true,
+                json!({"status":"answered","answer":"private","last_message_start":2})
+            )
+            .is_ok()
         );
         assert_eq!(row["answer"], "private");
+        assert_eq!(row["last_message_start"], 2);
         let saved = records::read(&path).unwrap();
+        assert!(saved.get("last_message_start").is_none());
         assert_eq!(saved["status"], "answered");
         assert!(saved.get("answer").is_none());
     }

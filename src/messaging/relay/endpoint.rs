@@ -201,6 +201,22 @@ fn offline_close_only_goes_to_original_hub_and_registration() {
     }
 }
 impl Mirror {
+    fn earlier_receipt<'a>(
+        &self,
+        receipt: &'a Value,
+        status: &Value,
+        confirmed: bool,
+    ) -> Option<&'a str> {
+        let id = receipt.as_str()?;
+        if self.status["message"] != id || status["message"] == id {
+            return None;
+        }
+        let provisional = self.lost.is_some()
+            && self.status["delivery"] == "unknown"
+            && status["state"] == "closed";
+        (confirmed || provisional).then_some(id)
+    }
+
     fn notice(&mut self) -> (String, Value) {
         let mut notice = super::lifecycle::notice(self.status.clone());
         self.annotate(&mut notice);
@@ -252,7 +268,7 @@ impl Mirror {
             status["state"] = json!("closed");
             status["next"] = Value::Null;
             status["reason"] = json!("closed_by_user");
-        } else if self.status["state"] == "closed" && !resolved {
+        } else if self.status["state"] == "closed" && !resolved && earlier.is_none() {
             return;
         }
         if self.status["message"] != status["message"] {
@@ -692,30 +708,24 @@ impl Hub {
             }
             let key = string(&status, "thread").to_owned();
             let mut confirmed = false;
-            let mut earlier = None;
             if let Some(group) = self.endpoint.unconfirmed.remove(&key)
                 && let Some(accepted) = group.into_iter().find(|s| {
                     s.event["message"] == status["message"] || s.event["message"] == item["receipt"]
                 })
             {
                 self.endpoint.record_submission(&accepted);
-                if accepted.event["message"] != status["message"] {
-                    earlier = Some(accepted.event["message"].clone());
-                }
                 confirmed = true;
             }
             if let Some(t) = self.endpoint.threads.get_mut(&key) {
-                let corrected = t.synchronize(
-                    status,
-                    self.endpoint.pending_closes.contains(&key),
-                    earlier.as_ref().and_then(Value::as_str),
-                );
+                let earlier = t.earlier_receipt(&item["receipt"], &status, confirmed);
+                let corrected =
+                    t.synchronize(status, self.endpoint.pending_closes.contains(&key), earlier);
                 if t.status["state"] == "closed" && !self.peers.contains_key(&t.local) {
                     self.endpoint.threads.remove(&key);
-                } else if confirmed || corrected {
+                } else if confirmed || corrected || earlier.is_some() {
                     let (local, mut notice) = t.notice();
                     if let Some(message) = earlier {
-                        notice["message"] = message;
+                        notice["message"] = json!(message);
                         notice["delivery"] = json!("delivered");
                     }
                     for id in self.views(&local) {

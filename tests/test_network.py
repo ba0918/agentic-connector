@@ -967,6 +967,34 @@ class Network(MessagingCase):
         self.assertEqual(notice["message"],proposal["message"])
         self.assertEqual(notice["delivery"],"delivered")
 
+    def test_archived_proposal_settles_after_unseen_reply(self):
+        desk,phone,dest=self.reply_loss_pair("thread_status")
+        msg=phone.call("send_message",to=self.find(phone,"desk"),subject="s",text="original")
+        self.assertTrue(msg["recorded"])
+        key=msg["thread"]
+        phone.write(method="thread_status",params={"thread":key})
+        self.assertTrue(self.dropped.wait(5))
+        self.accept(desk)
+        answer=desk.call("reply",thread=key,to_message=msg["message"],kind="answer",text="unseen")
+        self.assertEqual(answer["status"],"accepted")
+        self.release.set()
+        self.assertIn("error",phone.read())
+        initial=phone.read()
+        self.assertEqual(initial["message"],msg["message"])
+        self.assertEqual(initial["delivery"],"unknown")
+        self.assertEqual(desk.read()["delivery"],"undelivered")
+        self.link()
+        self.assertEqual(dest,self.find(desk,"phone"))
+        self.machine("phone")
+        rpc=self.connect()
+        items=rpc("activity",cwd=str(self.work),id=initial["activity_id"])["items"]
+        self.assertEqual([(i["text"],i["status"]) for i in items],[("original","delivered")])
+        notice=phone.read()
+        self.assertEqual(notice["message"],msg["message"])
+        self.assertEqual(notice["delivery"],"delivered")
+        self.assertEqual(notice["state"],"closed")
+        self.assertEqual(notice["activity_id"],initial["activity_id"])
+
     def test_reply_without_hub_ack_keeps_identity_and_archive(self):
         self.lost_acceptance("reply")
 

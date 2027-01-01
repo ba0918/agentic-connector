@@ -206,7 +206,7 @@ impl Mirror {
         (self.local.clone(), notice)
     }
 
-    fn synchronize(&mut self, status: Value, closing: bool) -> bool {
+    fn synchronize(&mut self, status: Value, closing: bool, earlier: Option<&str>) -> bool {
         self.closed_here |= closing;
         let previous = self.lost.map(|_| {
             (
@@ -214,7 +214,7 @@ impl Mirror {
                 self.status["state"].clone(),
             )
         });
-        self.update(status);
+        self.update(status, earlier);
         self.lost = None;
         previous.is_some_and(|(delivery, state)| {
             delivery != self.status["delivery"] || state != self.status["state"]
@@ -231,7 +231,7 @@ impl Mirror {
         }
     }
 
-    fn update(&mut self, mut status: Value) {
+    fn update(&mut self, mut status: Value, earlier: Option<&str>) {
         // Only the same Hub can resolve a provisional unknown. It must have
         // settled this exact input before detecting the lost connection.
         let resolved = self.lost.is_some()
@@ -243,7 +243,9 @@ impl Mirror {
         if self.closed_here {
             // A close fixes the turn, but the Hub still owns the outcome of
             // an accepted input whose acknowledgement was lost.
-            if self.status["message"] != status["message"] || status["delivery"] == "pending" {
+            if (self.status["message"] != status["message"] && earlier.is_none())
+                || status["delivery"] == "pending"
+            {
                 return;
             }
             status["state"] = json!("closed");
@@ -262,14 +264,16 @@ impl Mirror {
         if self.status == status {
             return;
         }
+        // The Hub may already be reporting an unseen reply. Only settle
+        // the local submission proven by this registration's receipt.
+        let (message, delivery) = earlier.map_or(
+            (string(&status, "message"), string(&status, "delivery")),
+            |id| (id, "delivered"),
+        );
         if let Some(archive) = &mut self.archive
             && status["delivery"] != "pending"
             && archive
-                .update_message(
-                    string(&status, "state"),
-                    string(&status, "delivery"),
-                    Some(string(&status, "message")),
-                )
+                .update_message(string(&status, "state"), delivery, Some(message))
                 .is_err()
         {
             self.archive = None;
@@ -287,7 +291,7 @@ impl Mirror {
         if closed {
             status["next"] = Value::Null;
         }
-        self.update(status);
+        self.update(status, None);
         self.closed_here = closed;
     }
 }
@@ -679,20 +683,32 @@ impl Hub {
             }
             let key = string(&status, "thread").to_owned();
             let mut confirmed = false;
+            let mut earlier = None;
             if let Some(group) = self.endpoint.unconfirmed.remove(&key)
-                && let Some(accepted) = group
-                    .into_iter()
-                    .find(|s| s.event["message"] == status["message"])
+                && let Some(accepted) = group.into_iter().find(|s| {
+                    s.event["message"] == status["message"] || s.event["message"] == item["receipt"]
+                })
             {
                 self.endpoint.record_submission(&accepted);
+                if accepted.event["message"] != status["message"] {
+                    earlier = Some(accepted.event["message"].clone());
+                }
                 confirmed = true;
             }
             if let Some(t) = self.endpoint.threads.get_mut(&key) {
-                let corrected = t.synchronize(status, self.endpoint.pending_closes.contains(&key));
+                let corrected = t.synchronize(
+                    status,
+                    self.endpoint.pending_closes.contains(&key),
+                    earlier.as_ref().and_then(Value::as_str),
+                );
                 if t.status["state"] == "closed" && !self.peers.contains_key(&t.local) {
                     self.endpoint.threads.remove(&key);
                 } else if confirmed || corrected {
-                    let (local, notice) = t.notice();
+                    let (local, mut notice) = t.notice();
+                    if let Some(message) = earlier {
+                        notice["message"] = message;
+                        notice["delivery"] = json!("delivered");
+                    }
                     for id in self.views(&local) {
                         self.send(id, notice.clone(), &Value::Null);
                     }

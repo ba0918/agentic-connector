@@ -137,6 +137,7 @@ impl Hub {
             turn: Turn::default(),
             pending: None,
             record: ThreadRecord {
+                receipts: Default::default(),
                 id: key,
                 parties: [me.into(), to.into()],
                 archive: None,

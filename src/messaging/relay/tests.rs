@@ -81,6 +81,7 @@ fn expired_view_cannot_reclaim_participation() -> std::io::Result<()> {
         subject: "topic".into(),
         turn: Turn::default(),
         record: ThreadRecord {
+            receipts: Default::default(),
             id: "discussion".into(),
             parties: [string(&before, "id").into(), string(&other, "id").into()],
             last: "proposal".into(),
@@ -124,6 +125,7 @@ fn another_codex_screen_confirms_a_resume_after_the_first_one_exits() -> std::io
         subject: "topic".into(),
         turn,
         record: ThreadRecord {
+            receipts: Default::default(),
             id: "discussion".into(),
             parties: [peers[0].clone(), peers[1].clone()],
             last: "proposal".into(),

@@ -380,13 +380,13 @@ impl Router {
             .filter_map(Value::as_str)
         {
             if let Some(t) = self.hub.threads.get(key)
-                && t.record.parties.iter().any(|p| owns(reg, p))
+                && let Some(side) = t.record.parties.iter().position(|p| owns(reg, p))
             {
-                events.push(json!({"sync":t.status()}));
+                events.push(json!({"sync":t.status(),"receipt":t.record.receipts[side]}));
             } else if let Some(t) = self.hub.closed.get(key)
-                && t.parties.iter().any(|p| owns(reg, p))
+                && let Some(side) = t.parties.iter().position(|p| owns(reg, p))
             {
-                events.push(json!({"sync":t.status("closed",None)}));
+                events.push(json!({"sync":t.status("closed",None),"receipt":t.receipts[side]}));
             } else {
                 events.push(json!({"lost":key}));
             }
@@ -397,11 +397,11 @@ impl Router {
 
 impl Hub {
     pub(super) fn publish_status(&mut self, t: &Thread) {
-        for party in &t.record.parties {
+        for (side, party) in t.record.parties.iter().enumerate() {
             if let Some((reg, _)) = party.split_once(':')
                 && let Some(queue) = self.routes.as_mut().and_then(|r| r.get_mut(reg))
             {
-                queue.push(json!({"sync":t.status()}));
+                queue.push(json!({"sync":t.status(),"receipt":t.record.receipts[side]}));
             }
         }
     }

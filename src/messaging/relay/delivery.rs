@@ -115,6 +115,9 @@ impl Hub {
                 }
             }
             "delivered" if p.unsent.is_none() => {
+                if self.routes.is_some() {
+                    t.record.receipts[t.turn.next] = Some(t.record.last.clone());
+                }
                 t.record.delivery = "delivered";
                 t.turn.delivered(p.kind, &t.record.last);
                 t.record.reason = match t.turn.state {

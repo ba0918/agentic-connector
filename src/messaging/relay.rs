@@ -118,6 +118,7 @@ struct Thread {
 
 // Closed discussions only need participant checks and the final status.
 struct ThreadRecord {
+    receipts: [Option<String>; 2],
     id: String,
     parties: [String; 2],
     last: String,

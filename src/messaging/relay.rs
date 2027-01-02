@@ -392,7 +392,8 @@ impl Hub {
                 .map(|(_, peer)| self.endpoint.local(&peer.public))
                 .collect();
             items.extend(self.endpoint.peers.iter().cloned());
-            json!({"items":items})
+            let caller = self.endpoint.local(&json!({"product": product.name()}));
+            json!({"self": caller, "items": items})
         } else {
             let me = me.clone();
             self.operation(id, &me, r, None);

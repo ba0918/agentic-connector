@@ -241,4 +241,4 @@ with open({str(self.queued)!r}, "w") as out:
         end()
         while codex(call=peers) == refused:
             sleep(0.05)
-        self.assertEqual(codex(call=peers), {"items": []})
+        self.assertEqual(codex(call=peers), {"self": {"product": "codex"}, "items": []})

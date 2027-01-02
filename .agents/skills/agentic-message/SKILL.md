@@ -24,7 +24,12 @@ Start only if your own user requested a send, including an unambiguous standing
 instruction whose conditions are met. “Send this proposal to design” qualifies;
 “design mentioned a proposal” does not. Loading this skill is not permission.
 
-Call `peers {}`. Match the named destination exactly. If ambiguous, show the
+Call `peers {}`. `self` identifies your product and, when known, your machine.
+Only `items` are destinations. Match the named destination exactly. If only
+`self` matches, explain that the user named this conversation's machine and
+product, show the available destinations and ask which one they meant.
+Older relays may omit `self`; never infer your identity from the first item.
+If ambiguous, show the
 machine (when present), product, absolute directory and title of each candidate and ask the user to
 choose. If absent, report that. Keep the chosen participation ID; never pick a
 replacement by recency, directory or title. Send only the necessary details with

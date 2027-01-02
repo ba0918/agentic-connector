@@ -33,10 +33,10 @@ Hubに公開する参加IDは登録ごとに区別し、再登録しても古い
 
 ローカル中継は登録済みなら自動接続する。未設定時はネットワーク通信を行わない。同じマシン内の通信はHubを経由せず、Hub停止中も使える。
 
-ネットワーク参加中の `peers` はローカルを含む各項目に `machine` を加える。例：
+ネットワーク参加中の `peers` は呼び出し元の `self` と、ローカルを含む `items` の各宛先に `machine` を加える。例：
 
 ```json
-{"items":[{"id":"p1","machine":"client","product":"codex","cwd":"/work/app","title":"API"}]}
+{"self":{"machine":"desk","product":"claude"},"items":[{"id":"p1","machine":"client","product":"opencode","cwd":"/work/app","title":"API"}]}
 ```
 
 参加IDはHub内で一意とし、`send_message` の `to` にそのまま渡す。送信元のマシンは認証済みの接続から、会話はそのマシンのローカル中継が製品の呼び出し情報から確定する。別マシンの参加IDを名乗れない。受信時には送信元のマシン名を明示する。相手のパスは自分のマシンの作業場所として扱わない。

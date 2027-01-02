@@ -159,6 +159,23 @@ class Network(MessagingCase):
         self.assertEqual({p["id"]:p["title"] for p in items},titles)
         self.assertIn("error",caller.call("thread_status",thread="absent"))
 
+    def test_peers_identifies_caller_separately_from_destinations(self):
+        self.launch()
+        desk = self.channel("claude")
+        desk.call("join", **self.signed("work", proof="desk-view", product="claude"))
+        self.join("client")
+        client = self.screen("work")
+        for screen, own, other in [
+            (desk, ("desk", "claude"), ("client", "opencode")),
+            (client, ("client", "opencode"), ("desk", "claude")),
+        ]:
+            self.find(screen, other[0])
+            listing = screen.call("peers")
+            self.assertEqual(listing["self"], {"machine": own[0], "product": own[1]})
+            self.assertEqual([(p["machine"], p["product"]) for p in listing["items"]], [other])
+        self.run_cli("network", "leave")
+        self.assertEqual(client.call("peers"), {"self": {"product": "opencode"}, "items": []})
+
     def test_route_and_record_at_each_endpoint(self):
         self.launch()
         hub = self.screen("same")

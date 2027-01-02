@@ -61,7 +61,7 @@ class MessagingCase(Sandbox):
 
     def plugin_dir(self, product):
         if product == "claude":
-            config = Path(self.env.get("CLAUDE_CONFIG_DIR", self.root)) / ".claude.json"
+            config = Path(self.env.get("CLAUDE_CONFIG_DIR", self.env["HOME"])) / ".claude.json"
             server = json.loads(config.read_text())["mcpServers"]["agentic-message"]
             return Path(server["args"][0]).parent
         config = Path(self.env.get("XDG_CONFIG_HOME", self.root / ".config"))

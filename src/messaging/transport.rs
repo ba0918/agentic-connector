@@ -17,6 +17,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod restart;
+pub use restart::restart;
+
 fn socket(dir: &File) -> PathBuf {
     storage::pinned(dir).join("relay.sock")
 }
@@ -34,7 +37,11 @@ fn handshake(mut stream: UnixStream) -> Result<Option<UnixStream>> {
 fn open(start: bool) -> Result<Option<UnixStream>> {
     let dir = directory()?;
     dir.lock()?;
-    let path = socket(&dir);
+    open_locked(&dir, start)
+}
+
+fn open_locked(dir: &File, start: bool) -> Result<Option<UnixStream>> {
+    let path = socket(dir);
     match UnixStream::connect(&path) {
         Ok(s) => return handshake(s),
         Err(e)
@@ -68,10 +75,17 @@ fn open(start: bool) -> Result<Option<UnixStream>> {
         .take()
         .context("Relay startup")?
         .read_exact(&mut ready)?;
+    let pid = child.id();
     thread::spawn(move || {
         let _ = child.wait();
     });
-    handshake(UnixStream::connect(path)?)
+    let stream = UnixStream::connect(path)?;
+    let peer = rustix::net::sockopt::socket_peercred(&stream)?;
+    ensure!(
+        peer.pid.as_raw_pid() as u32 == pid,
+        "Unexpected relay after startup"
+    );
+    handshake(stream)
 }
 
 fn read(input: &mut impl BufRead) -> Option<Value> {

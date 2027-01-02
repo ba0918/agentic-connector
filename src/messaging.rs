@@ -38,6 +38,12 @@ pub enum Command {
         product: Product,
     },
     Status,
+    /// Restart the local relay with this binary. Active message threads will end.
+    Restart {
+        /// Skip the interruption prompt.
+        #[arg(long)]
+        yes: bool,
+    },
     #[command(hide = true)]
     Relay,
     #[command(hide = true)]
@@ -48,6 +54,7 @@ pub enum Command {
 
 pub fn run(action: Command) -> Result<()> {
     match action {
+        Command::Restart { yes } => transport::restart(yes)?,
         Command::Enable { product } => config::set(product, true)?,
         Command::Disable { product } => {
             config::set(product, false)?;

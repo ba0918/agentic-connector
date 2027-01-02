@@ -116,7 +116,7 @@ function request(name, message, timeout = 1500) {
 const OUTDATED = {
   error: 'relay_outdated',
   instruction:
-    'The message relay of an earlier agentic-connector release is still running and cannot serve Codex. Ask your user to close every participating conversation of the other products before reopening any. This session then joins by itself.',
+    'The previous message relay cannot serve Codex. Ask the user to run agentic-connector messaging restart with the updated CLI when it is safe to end active message threads. In-flight delivery may be unknown.',
 };
 
 // Tells a screen that lost its connection from one that never had any, and

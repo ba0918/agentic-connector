@@ -71,7 +71,7 @@ For Codex (tested with 0.180.0), only interactive sessions opened in a terminal 
 - After enabling, no session joins until you trust the added hooks once in Codex's `/hooks`. Removing and re-adding the same hooks keeps that trust.
 - A new session becomes a destination only after its first prompt. A closed one can stay listed for about 60 seconds.
 - Incoming messages are submitted with `codex queue`. A submitted input cannot be withdrawn, and its text is a process argument while the command runs.
-- After an update from a release without Codex support, the previous message relay keeps running while any conversation of another product stays connected to it. Meanwhile Codex cannot join, and its message tools return `relay_outdated`. Close all of those conversations before reopening any; the relay then ends and Codex joins by itself.
+- If Codex reports `relay_outdated`, run `agentic-connector messaging restart` with the updated CLI when it is safe to end active message threads.
 - When Codex runs in a sandbox that cannot write the connector's state directory (`~/.local/state/agentic-connector`), it joins only while a conversation of another product has already started the message relay.
 - If you start `codex` through a wrapper, make sure the wrapper adds no extra arguments to `codex queue`.
 
@@ -83,7 +83,9 @@ After a disconnect or eight questions and answers, ask a participant to resume t
 
 ### Message another machine
 
-Use a build with `hub` and `network` on each machine. Close all conversations using an older relay before reopening them. Enable each product as above. Until you opt in, messaging stays local.
+Use a build with `hub` and `network` on each machine. Enable each product as above. Until you opt in, messaging stays local.
+
+After upgrading, repeat `messaging enable <product>` for the products you use, then run `agentic-connector messaging restart` on each machine. Leave agent windows open. The command replaces the local relay with the invoking CLI version and waits up to ten seconds for participant counts to recover. Check `messaging status` if any are missing. **Active message threads end and in-flight delivery may be unknown.** Confirm with `yes` or pass `--yes`. The Hub stays running.
 
 **Only join a Hub you trust.** One OS account joins one Hub. All members, including the Hub machine, see the titles and absolute paths of every eligible conversation now and in the future. The Hub can read relayed subjects and bodies. TLS protects each connection to the Hub. Arrange private network access and firewall rules yourself.
 

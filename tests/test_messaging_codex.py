@@ -230,6 +230,16 @@ with open({str(self.queued)!r}, "w") as out:
             path.unlink()
         return end
 
+    def test_restart_refuses_an_imitation_relay(self):
+        end = self.replace_relay()
+        try:
+            result = subprocess.run(self.sandbox + self.cli + ["messaging", "restart", "--yes"],
+                                    env=self.env, text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Unexpected relay process", result.stderr)
+        finally:
+            end()
+
     def test_a_relay_of_an_earlier_release_is_reported_until_it_ends(self):
         end = self.replace_relay()
         codex = self.interactive()

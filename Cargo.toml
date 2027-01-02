@@ -19,6 +19,7 @@ jsonc-parser = "0.34.2"
 nix = { version = "0.32.0", features = ["signal", "user", "fs", "term"] }
 openssl = "0.10.80"
 regex-lite = "0.1.9"
+rustix = { version = "1.1.6", features = ["process", "net", "event"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 sha2 = "0.11.3"
 tempfile = "3.27.0"

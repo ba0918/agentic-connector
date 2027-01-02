@@ -1,9 +1,22 @@
 import hmac
 import json
+import subprocess
+import sys
+from pathlib import Path
 from tests.messaging_support import MessagingCase
 
 
 class MessagingViews(MessagingCase):
+    def test_restart_without_relay_does_not_start_one(self):
+        self.assertIn("not running", self.run_cli("messaging", "restart", "--yes"))
+        self.assertFalse(list(self.root.rglob("relay.sock")))
+
+    def test_restart_requires_consent_and_waits_for_reconnection(self):
+        # Sibling user namespaces cannot inspect each other's /proc/PID/exe.
+        subprocess.run(self.sandbox + [sys.executable, "-m", "tests.restart_relay",
+                                       str(self.root)] + self.cli, env=self.env,
+                       cwd=Path(__file__).resolve().parents[1], check=True)
+
     def test_relay_restart_does_not_restore_an_old_thread(self):
         a, b = self.screen("a"), self.screen("b")
         result = a.call("send_message", to=b.id, subject="s", text="start")

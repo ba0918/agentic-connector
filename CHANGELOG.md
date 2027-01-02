@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `agentic-connector messaging restart` switches the local relay to the running CLI version without closing agent windows. It asks for confirmation because active message threads end and in-flight delivery may be unknown. Use `--yes` to skip the prompt.
+
 ## [0.6.0] - 2027-01-02
 
 ### Added

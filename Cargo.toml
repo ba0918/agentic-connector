@@ -1,9 +1,12 @@
 [package]
 name = "agentic-connector"
 rust-version = "1.100.1"
-version = "0.5.2"
+version = "0.6.0"
 edition = "2024"
 license = "MIT"
+
+[features]
+vendored-openssl = ["openssl/vendored"]
 
 [dependencies]
 anyhow = "1.0.105"

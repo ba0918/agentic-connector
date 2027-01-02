@@ -2,17 +2,17 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-02
+
 ### Added
 
+- Open conversations on different machines can exchange messages through a trusted TLS Hub. Joining is optional. All members can see the titles and absolute paths of eligible conversations, and the Hub can read relayed messages. Each endpoint keeps its own archive. Local messaging still works offline.
 - `peers` now identifies the calling product and its machine (when known) in `self`, keeping `items` exclusively for other conversations.
-- Opt in to messaging between machines through a trusted TLS Hub. `hub start` and `network join` ask for consent before sharing all eligible conversation titles and absolute paths with every member. The Hub can read relayed messages. Each endpoint keeps its own archive. Local messaging still works offline. Source builds now require `pkg-config` and OpenSSL development files.
+- Delegation results keep the full `answer` and include `last_message_start` when the final nonblank message starts partway through the answer and ACP message IDs establish its boundary. The offset counts UTF-8 bytes.
 
-### Fixed
+### Changed
 
-- The Hub limits pending connections per IP address and applies one deadline across TLS negotiation and authentication.
-- Temporary settings or registry read failures disconnect messaging and preserve eligible discussions for manual resume.
-- Large batches of messages and conversation listings travel in bounded frames. The relay applies each complete update in order.
-- When the last screen exits, the relay waits up to ten seconds for the Hub to confirm departure. If the Hub no longer has a discussion on reconnect, each remaining screen receives its final delivery status and closure reason.
+- Default source builds require `pkg-config` and OpenSSL development files. The Linux release binary includes OpenSSL.
 
 ## [0.5.2] - 2026-12-28
 
@@ -110,7 +110,8 @@
 - Find consultations by working directory and resume the original session when the agent supports it. The connector keeps recovery metadata without storing prompts or answers. Unconfirmed stops remain `unknown` until you decide how to proceed.
 - Check shared usage limits for Codex, Antigravity CLI, OpenCode Go, and Claude Code from MCP or the command line.
 
-[Unreleased]: https://github.com/ba0918/agentic-connector/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/ba0918/agentic-connector/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/ba0918/agentic-connector/releases/tag/v0.6.0
 [0.5.2]: https://github.com/ba0918/agentic-connector/releases/tag/v0.5.2
 [0.5.1]: https://github.com/ba0918/agentic-connector/releases/tag/v0.5.1
 [0.5.0]: https://github.com/ba0918/agentic-connector/releases/tag/v0.5.0

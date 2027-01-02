@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.1] - 2027-01-02
+
 ### Added
 
 - `agentic-connector messaging restart` switches the local relay to the running CLI version without closing agent windows. It asks for confirmation because active message threads end and in-flight delivery may be unknown. Use `--yes` to skip the prompt.
@@ -114,7 +116,8 @@
 - Find consultations by working directory and resume the original session when the agent supports it. The connector keeps recovery metadata without storing prompts or answers. Unconfirmed stops remain `unknown` until you decide how to proceed.
 - Check shared usage limits for Codex, Antigravity CLI, OpenCode Go, and Claude Code from MCP or the command line.
 
-[Unreleased]: https://github.com/ba0918/agentic-connector/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/ba0918/agentic-connector/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/ba0918/agentic-connector/releases/tag/v0.6.1
 [0.6.0]: https://github.com/ba0918/agentic-connector/releases/tag/v0.6.0
 [0.5.2]: https://github.com/ba0918/agentic-connector/releases/tag/v0.5.2
 [0.5.1]: https://github.com/ba0918/agentic-connector/releases/tag/v0.5.1
